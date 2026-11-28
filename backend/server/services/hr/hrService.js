@@ -134,6 +134,7 @@ async function deleteEmployee(id, ctx) {
     if (used.some(Boolean)) throw new ApiError('This employee has attendance, visit, claim or payroll records, which are kept 5 years. Set the status to Left instead.', 409);
   }
   await doc.deleteOne();
+  await removeRecordFiles('employee', doc._id);
   await audit(ctx, 'employees', doc._id, 'delete', { code: doc.code, name: doc.name }, null);
 }
 
@@ -420,6 +421,7 @@ async function deleteVisit(id, ctx) {
   const doc = await found(M.HrVisit, id, 'Visit');
   if (doc.status === 'Done') await C.assertMonthOpen(doc.date.slice(0, 7));
   await doc.deleteOne();
+  await removeRecordFiles('visit', doc._id);
   await audit(ctx, 'visits', doc._id, 'delete', plain(doc), null);
 }
 
@@ -505,6 +507,7 @@ async function deleteExpense(id, ctx) {
   const doc = await found(M.HrExpense, id, 'Claim');
   if (doc.status === 'Approved') await C.assertMonthOpen(doc.payMonth);
   await doc.deleteOne();
+  await removeRecordFiles('expense', doc._id);
   await audit(ctx, 'expenses', doc._id, 'delete', plain(doc), null);
 }
 
@@ -694,6 +697,7 @@ async function deleteForm(id, ctx) {
   const doc = await found(M.HrForm, id, 'Form');
   if (doc.ft === 'leave') await unpostLeave(String(doc._id), doc.employee, ctx);
   await doc.deleteOne();
+  await removeRecordFiles('form', doc._id);
   await audit(ctx, 'forms', doc._id, 'delete', plain(doc), null);
 }
 
@@ -787,6 +791,8 @@ async function deleteSimple(kind, id, ctx) {
   if (!S) throw new ApiError('Unknown record type.', 404);
   const doc = await found(S.Model, id, S.label);
   await doc.deleteOne();
+  if (kind === 'training') await removeRecordFiles('training', doc._id);
+  if (kind === 'candidates') await removeRecordFiles('candidate', doc._id);
   await audit(ctx, kind, doc._id, 'delete', plain(doc), null);
 }
 
@@ -857,47 +863,160 @@ async function removeExampleTeam(ctx) {
 }
 
 /* ===================== documents on HR records ===================== */
-// Expense receipts (go-live F10), attendance supporting documents (sick notes, signed timesheets,
-// device exports) and site-visit documents (reports, photos) - all in the same private GridFS
-// storage as every other attachment (services/files/attachmentService.js), never public, never a
-// server's temporary disk. Who may see a document = who may see the record it is on
-// (hrCore.assertCanViewEmployee: the employee, their line manager, MD/HR/Finance); who may add one =
-// the employee for their own record, or MD/HR (hrCore.assertCanActOnEmployee).
+// The HR document management (29 Nov 2026): real files on every HR record that asks for a document -
+// expense receipts, attendance supporting documents, site-visit reports and photos, request
+// supporting documents (e.g. a sick-leave medical certificate), training certificates, candidates'
+// CVs, and the employee's own documents (the document checklist - ID copy, contract, medical
+// certificate... -, the personnel file and the exit documents). All in the private attachment storage
+// (services/files/attachmentService.js: a private GridFS bucket, never a public URL, never the
+// serverless function's temporary disk), validated by content.
+//
+// Who may do what, per record kind (checked here on every request, from the authenticated user):
+//   scope 'record'       (expense, visit, attendance, form, training) - see: the record's employee,
+//                        their line manager, MD/HR/Finance (hrCore.canViewEmployee, the same scope as
+//                        the records themselves); add: the employee for their own record, or MD/HR.
+//   scope 'confidential' (the employee's own documents) - see AND add: the employee themself, or
+//                        MD/HR only. Line managers and Finance do NOT see personal documents (the same
+//                        rule that already hides the document checklist from line managers).
+//   scope 'admin'        (candidates) - MD/HR only.
+//   remove / replace     - MD/HR, or the person who uploaded that file while they may still add to
+//                        the record. An expense claim's receipts are fixed once it is decided.
+const DOC_CATEGORIES = () => [...P.DOCS.map(d => `doc:${d.k}`), 'personnel-file', 'exit'];
 const FILE_KINDS = {
-  expense: { ownerKey: 'hr-expenses', Model: M.HrExpense, label: 'Claim' },
-  visit: { ownerKey: 'hr-visits', Model: M.HrVisit, label: 'Visit' },
-  attendance: { ownerKey: 'hr-attendance', Model: M.HrAttendance, label: 'Attendance month' },
+  expense: { ownerKey: 'hr-expenses', Model: M.HrExpense, label: 'Claim', scope: 'record', categories: () => [null] },
+  visit: { ownerKey: 'hr-visits', Model: M.HrVisit, label: 'Visit', scope: 'record', categories: () => [null, 'report', 'photo', 'other'] },
+  attendance: { ownerKey: 'hr-attendance', Model: M.HrAttendance, label: 'Attendance month', scope: 'record', categories: () => [null] },
+  form: { ownerKey: 'hr-forms', Model: M.HrForm, label: 'Request', scope: 'record', categories: () => [null] },
+  training: { ownerKey: 'hr-training', Model: M.HrTraining, label: 'Training record', scope: 'record', categories: () => [null, 'certificate'] },
+  employee: { ownerKey: 'hr-employees', Model: M.HrEmployee, label: 'Employee', scope: 'confidential', categories: DOC_CATEGORIES },
+  candidate: { ownerKey: 'hr-candidates', Model: M.HrCandidate, label: 'Candidate', scope: 'admin', categories: () => [null, 'cv', 'offer', 'other'] },
 };
-const KIND_BY_OWNER = { HrExpense: 'expense', HrVisit: 'visit', HrAttendance: 'attendance' };
+const KIND_BY_OWNER = Object.fromEntries(Object.entries(FILE_KINDS).map(([kind, k]) => [attachmentOwnerType(k.ownerKey), kind]));
+function attachmentOwnerType(ownerKey) {
+  return { 'hr-expenses': 'HrExpense', 'hr-visits': 'HrVisit', 'hr-attendance': 'HrAttendance', 'hr-forms': 'HrForm', 'hr-training': 'HrTraining', 'hr-employees': 'HrEmployee', 'hr-candidates': 'HrCandidate' }[ownerKey];
+}
 const attachments = () => require('../files/attachmentService'); // eslint-disable-line global-require
+const isAdmin = ctx => EDIT_ROLES.includes(ctx.role);
 
 function fileKind(kind) {
   const k = FILE_KINDS[kind];
   if (!k) throw new ApiError('Unknown HR record type.', 404);
   return k;
 }
+const employeeOf = (k, rec) => (k.scope === 'confidential' ? rec._id : rec.employee);
 
-/** The documents on one record, for a caller allowed to see that employee's records. */
-async function listRecordFiles(kind, id, ctx) {
-  const k = fileKind(kind);
-  const doc = await M[k.Model.modelName].findById(oid(id), { employee: 1 }).lean();
-  if (!doc) throw new ApiError(`${k.label} not found.`, 404);
-  await C.assertCanViewEmployee(ctx, doc.employee, k.label);
-  return attachments().listAttachments(k.ownerKey, doc._id);
+async function loadRecord(k, id) {
+  const rec = await M[k.Model.modelName].findById(oid(id), { employee: 1, status: 1, docs: 1 }).lean();
+  if (!rec) throw new ApiError(`${k.label} not found.`, 404);
+  return rec;
 }
 
-/** Adds documents to a record: the employee's own record, or MD/HR for anyone's. */
-async function uploadRecordFiles(kind, id, files, ctx) {
+/** May the caller see this record's documents? (Outside the scope the record "does not exist": 404.) */
+async function canSeeFiles(k, rec, ctx) {
+  if (k.scope === 'admin') return isAdmin(ctx);
+  if (k.scope === 'confidential') {
+    if (isAdmin(ctx)) return true;
+    const me = await C.myEmployee(ctx);
+    return !!me && String(me._id) === String(rec._id);
+  }
+  return C.canViewEmployee(ctx, rec.employee);
+}
+async function assertCanSeeFiles(k, rec, ctx) {
+  if (!(await canSeeFiles(k, rec, ctx))) throw new ApiError(`${k.label} not found.`, 404);
+}
+
+/** May the caller add documents to this record? Throws the reason when not. */
+async function assertCanAddFiles(kind, k, rec, ctx) {
+  if (k.scope === 'admin') return assertRole(ctx, EDIT_ROLES, 'manage candidate documents');
+  await C.assertCanActOnEmployee(ctx, employeeOf(k, rec), 'attach documents');
+  if (kind === 'expense' && rec.status !== 'Pending') throw new ApiError('A decided claim cannot have its receipts changed. Reopen it first.', 409);
+  return undefined;
+}
+
+/** May the caller remove / replace this one file? */
+async function canManageFile(kind, k, rec, attachment, ctx) {
+  if (kind === 'expense' && rec.status !== 'Pending') return false;
+  if (isAdmin(ctx)) return true;
+  if (!attachment.uploadedBy || String(attachment.uploadedBy._id || attachment.uploadedBy) !== String(ctx.user?._id)) return false;
+  try {
+    await assertCanAddFiles(kind, k, rec, ctx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function assertCategory(k, category) {
+  const c = category === undefined || category === '' ? null : String(category);
+  if (!k.categories().includes(c)) throw new ApiError(`Unknown document type "${category}" for this record.`, 400);
+  return c;
+}
+
+const withFlags = async (kind, k, rec, rows, ctx) => Promise.all(rows.map(async a => ({ ...a, canManage: await canManageFile(kind, k, rec, a, ctx) })));
+
+/** The documents on one record (optionally one category), for a caller allowed to see them. */
+async function listRecordFiles(kind, id, ctx, { category } = {}) {
   const k = fileKind(kind);
-  const doc = await M[k.Model.modelName].findById(oid(id), { employee: 1 }).lean();
-  if (!doc) throw new ApiError(`${k.label} not found.`, 404);
+  const rec = await loadRecord(k, id);
+  await assertCanSeeFiles(k, rec, ctx);
+  const rows = await attachments().listAttachments(k.ownerKey, rec._id, category !== undefined ? { category: assertCategory(k, category) } : {});
+  return withFlags(kind, k, rec, rows, ctx);
+}
+
+/**
+ * Adds documents to a record (multipart files and/or staged uploads - the controller merges them).
+ * The same file content may be on a record once: a retried upload is harmless, but the same file
+ * filed as a DIFFERENT document of the same record is refused with the reason.
+ */
+async function uploadRecordFiles(kind, id, files, ctx, { category } = {}) {
+  const k = fileKind(kind);
+  const rec = await loadRecord(k, id);
   // Outside the caller's scope the record does not exist for them (404), the same as list/download.
-  await C.assertCanViewEmployee(ctx, doc.employee, k.label);
-  if (kind === 'expense') return uploadExpenseReceipt(id, files, ctx);
-  await C.assertCanActOnEmployee(ctx, doc.employee, 'attach documents');
-  const uploaded = await attachments().uploadAttachments({ ownerKey: k.ownerKey, ownerId: doc._id, files, userId: ctx.user?._id });
-  await audit(ctx, `${kind}-documents`, doc._id, 'upload', null, { files: uploaded.map(f => f.originalName) });
-  return { attachments: uploaded };
+  await assertCanSeeFiles(k, rec, ctx);
+  await assertCanAddFiles(kind, k, rec, ctx);
+  const cat = assertCategory(k, category);
+  const crypto = require('crypto'); // eslint-disable-line global-require
+  const Attachment = require('../../models/system/attachmentModel'); // eslint-disable-line global-require
+  const hashes = (files || []).filter(x => Buffer.isBuffer(x?.buffer)).map(x => crypto.createHash('sha256').update(x.buffer).digest('hex'));
+  const clash = hashes.length ? await Attachment.findOne({ ownerType: attachmentOwnerType(k.ownerKey), owner: rec._id, sha256: { $in: hashes }, category: { $ne: cat } }).select('originalName category').lean() : null;
+  if (clash) throw new ApiError(`"${clash.originalName}" is already attached to this record as another document (${categoryLabel(clash.category)}).`, 409);
+  // A file whose exact content is already attached here is not stored twice (a retried upload is
+  // harmless) - and the caller is TOLD so, never shown a success for a file that was not added.
+  const sameHere = hashes.length ? await Attachment.find({ ownerType: attachmentOwnerType(k.ownerKey), owner: rec._id, sha256: { $in: hashes } }).select('originalName sha256').lean() : [];
+  const existingBySha = new Map(sameHere.map(a => [a.sha256, a.originalName]));
+  const duplicates = (files || []).map((x, i) => (existingBySha.has(hashes[i]) ? { name: x.originalname, existingName: existingBySha.get(hashes[i]) } : null)).filter(Boolean);
+
+  let uploaded;
+  if (kind === 'expense') uploaded = (await uploadExpenseReceipt(id, files, ctx)).attachments;
+  else uploaded = await attachments().uploadAttachments({ ownerKey: k.ownerKey, ownerId: rec._id, files, userId: ctx.user?._id, category: cat });
+  if (kind === 'expense') uploaded = uploaded.filter(a => (a.category ?? null) === cat);
+
+  // Uploading the actual document means it has been received.
+  if (kind === 'employee' && cat && cat.startsWith('doc:')) await markDocumentReceived(rec._id, cat.slice(4), ctx);
+  if (kind === 'training') await M.HrTraining.updateOne({ _id: rec._id }, { $set: { cert: true, updatedBy: ctx.user?._id } });
+  if (kind !== 'expense') await audit(ctx, `${kind}-documents`, rec._id, 'upload', null, { category: cat, files: (files || []).map(x => x.originalname), duplicates: duplicates.map(d => d.name) });
+  return { attachments: await withFlags(kind, k, rec, uploaded, ctx), duplicates, added: (files || []).length - duplicates.length };
+}
+
+function categoryLabel(category) {
+  if (!category) return 'general';
+  if (category.startsWith('doc:')) return P.DOCS.find(d => d.k === category.slice(4))?.n || category;
+  return { 'personnel-file': 'Personnel file', exit: 'Exit documents', report: 'Visit report', photo: 'Photos', certificate: 'Certificate', cv: 'CV', offer: 'Offer letter', other: 'Other' }[category] || category;
+}
+
+/** The checklist entry of a document whose file was uploaded becomes "Received and filed". */
+async function markDocumentReceived(employeeId, k, ctx) {
+  const def = P.DOCS.find(d => d.k === k);
+  if (!def) return;
+  const emp = await M.HrEmployee.findById(employeeId);
+  if (!emp) return;
+  const before = emp.docs.get(k);
+  if (before?.st === 'ok') return;
+  const rec = { ...(before ? plain(before) : {}), st: 'ok', date: before?.date || C.todayCairo() };
+  emp.docs.set(k, rec);
+  emp.updatedBy = ctx.user?._id;
+  await emp.save();
+  await audit(ctx, 'documents', `${emp._id}:${k}`, 'update', before ? plain(before) : null, rec);
 }
 
 /**
@@ -910,7 +1029,7 @@ async function attendanceMonthFiles(employeeId, month, ctx, { files = null } = {
   const employee = oid(employeeId);
   await C.assertCanViewEmployee(ctx, employee, 'Attendance month');
   let doc = await M.HrAttendance.findOne({ employee, month }, { _id: 1 }).lean();
-  if (!files) return doc ? attachments().listAttachments('hr-attendance', doc._id) : [];
+  if (!files) return doc ? listRecordFiles('attendance', doc._id, ctx) : [];
   await C.assertCanActOnEmployee(ctx, employee, 'attach documents');
   if (!(await M.HrEmployee.exists({ _id: employee }))) throw new ApiError('Employee not found.', 404);
   if (!doc) {
@@ -920,18 +1039,78 @@ async function attendanceMonthFiles(employeeId, month, ctx, { files = null } = {
   return uploadRecordFiles('attendance', doc._id, files, ctx);
 }
 
-/** A document's stored record, after checking the caller may see the HR record it belongs to. */
-async function fileForDownload(attachmentId, ctx) {
+/** A document, its record and kind - after checking the caller may see that record's documents. */
+async function fileContext(attachmentId, ctx) {
   const { attachment } = await attachments().getAttachment(attachmentId);
   const kind = KIND_BY_OWNER[attachment.ownerType];
   if (!kind) throw new ApiError('Document not found.', 404);
-  const rec = await M[FILE_KINDS[kind].Model.modelName].findById(attachment.owner, { employee: 1 }).lean();
-  if (!rec || !(await C.canViewEmployee(ctx, rec.employee))) throw new ApiError('Document not found.', 404);
-  return attachment;
+  const k = FILE_KINDS[kind];
+  const rec = await M[k.Model.modelName].findById(attachment.owner, { employee: 1, status: 1 }).lean();
+  if (!rec || !(await canSeeFiles(k, rec, ctx))) throw new ApiError('Document not found.', 404);
+  return { attachment, kind, k, rec };
+}
+
+/** A document's stored record, after checking the caller may see the HR record it belongs to. */
+async function fileForDownload(attachmentId, ctx) {
+  return (await fileContext(attachmentId, ctx)).attachment;
+}
+
+/** Removes one document (its record and its stored file). */
+async function deleteRecordFile(attachmentId, ctx) {
+  const { attachment, kind, k, rec } = await fileContext(attachmentId, ctx);
+  if (!(await canManageFile(kind, k, rec, attachment, ctx))) {
+    throw new ApiError(kind === 'expense' && rec.status !== 'Pending' ? 'A decided claim cannot have its receipts changed. Reopen it first.' : 'Only HR, the MD or the person who uploaded this document can remove it.', 403);
+  }
+  await attachments().deleteAttachment(attachment);
+  if (kind === 'expense') {
+    const left = await attachments().listAttachments(k.ownerKey, rec._id);
+    if (!left.length) await M.HrExpense.updateOne({ _id: rec._id }, { $set: { receipt: false, updatedBy: ctx.user?._id } });
+  }
+  await audit(ctx, `${kind}-documents`, rec._id, 'delete', { file: attachment.originalName, category: attachment.category ?? null }, null);
+  return { removed: String(attachment._id) };
+}
+
+/** Replaces one document with a new file (the new one is stored before the old one is removed). */
+async function replaceRecordFile(attachmentId, file, ctx) {
+  const { attachment, kind, k, rec } = await fileContext(attachmentId, ctx);
+  if (!file) throw new ApiError('Choose the new file.', 400);
+  if (!(await canManageFile(kind, k, rec, attachment, ctx))) {
+    throw new ApiError(kind === 'expense' && rec.status !== 'Pending' ? 'A decided claim cannot have its receipts changed. Reopen it first.' : 'Only HR, the MD or the person who uploaded this document can replace it.', 403);
+  }
+  const next = await attachments().replaceAttachment(attachment, file, { userId: ctx.user?._id });
+  await audit(ctx, `${kind}-documents`, rec._id, 'replace', { file: attachment.originalName }, { file: next.originalName, category: next.category ?? null });
+  return { attachment: { ...next, canManage: await canManageFile(kind, k, rec, next, ctx) } };
+}
+
+/** Removes every document of a record that is being deleted (no orphaned files in storage). */
+async function removeRecordFiles(kind, id) {
+  return attachments().removeOwnerFiles(FILE_KINDS[kind].ownerKey, id);
+}
+
+/**
+ * For the document register: which employee documents have files, per employee and category
+ * ({ empId: { category: count } }) - for MD/HR all employees, for anyone else only their own record.
+ */
+async function employeeDocumentFiles(ctx) {
+  const Attachment = require('../../models/system/attachmentModel'); // eslint-disable-line global-require
+  const match = { ownerType: 'HrEmployee' };
+  if (!isAdmin(ctx)) {
+    const me = await C.myEmployee(ctx);
+    if (!me) return {};
+    match.owner = me._id;
+  }
+  const rows = await Attachment.aggregate([{ $match: match }, { $group: { _id: { owner: '$owner', category: '$category' }, n: { $sum: 1 } } }]);
+  const out = {};
+  rows.forEach(r => {
+    const e = String(r._id.owner);
+    out[e] = out[e] || {};
+    out[e][r._id.category || 'general'] = r.n;
+  });
+  return out;
 }
 
 module.exports = {
-  listRecordFiles, uploadRecordFiles, attendanceMonthFiles, fileForDownload,
+  listRecordFiles, uploadRecordFiles, attendanceMonthFiles, fileForDownload, deleteRecordFile, replaceRecordFile, removeRecordFiles, employeeDocumentFiles, FILE_KINDS,
   createEmployee, updateEmployee, deleteEmployee, saveDocument, saveExit, saveDay, saveTimesheetDays, fillBlanks, bulkMarkPresent, approveTimesheet, reopenTimesheet,
   saveVisit, deleteVisit, saveExpense, uploadExpenseReceipt, decideExpense, deleteExpense, saveForm, decideForm, deleteForm, setTarget, addAdjustment, deleteAdjustment,
   saveSimple, deleteSimple, hireCandidate, loadExampleTeam, removeExampleTeam, oid,

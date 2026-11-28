@@ -9,7 +9,7 @@ import { systemRoleLabel } from "@/utils/constants/system-roles";
 import "./hr.css";
 import { HrProvider, HrRole, useHr } from "./hr-context";
 import { ModalCtx, ModalSpec } from "./ui";
-import { AssetModal, Assets, CandModal, DocModal, Docs, EmployeeDrawer, Hire, Home, Org, People, usePendingCount } from "./views-people";
+import { AssetModal, Assets, CandModal, DocModal, Docs, EmployeeDrawer, Hire, Home, MyDocs, Org, People, usePendingCount } from "./views-people";
 import { Attendance, ExpenseModal, Expenses, Leave, Timesheets, VisitModal, Visits } from "./views-time";
 import { Erp, PayDrawer, Payroll, Reports } from "./views-pay";
 import { Approvals, FormModal, Forms, PerfModal, Performance, Policy, Settings, Training, TrainingModal } from "./views-admin";
@@ -52,6 +52,8 @@ const VIEWS: View[] = [
   { k: "people", en: "People", ar: "الموظفون", g: "people", roles: ALL, Icon: outlineIcons.Users },
   { k: "org", en: "Org chart", ar: "الهيكل التنظيمي", g: "people", roles: ALL, Icon: outlineIcons.Compass },
   { k: "docs", en: "Documents", ar: "المستندات", g: "people", roles: ED, Icon: outlineIcons.Document },
+  // Self-service: everyone's own documents (ID copy, certificates, contract...) - submit and view.
+  { k: "mydocs", en: "My documents", ar: "مستنداتي", g: "people", roles: EVERYONE, Icon: outlineIcons.Document },
   { k: "hire", en: "Hiring", ar: "التوظيف", g: "people", roles: ED, Icon: outlineIcons.UserCircle },
   { k: "assets", en: "Assets", ar: "العهد", g: "people", roles: ED, Icon: outlineIcons.Computer },
   { k: "att", en: "Attendance", ar: "الحضور", g: "time", roles: TIME, Icon: outlineIcons.Clock },
@@ -159,6 +161,8 @@ function ViewBody({ view, emp }: { view: string; emp?: string }) {
       return <Org />;
     case "docs":
       return <Docs />;
+    case "mydocs":
+      return <MyDocs />;
     case "hire":
       return <Hire />;
     case "assets":

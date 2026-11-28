@@ -242,3 +242,24 @@
   .hr-app .fg { grid-template-columns: minmax(0, 1fr); }
   .hr-app .mnav b { min-width: 104px; }
 }
+
+/* HR document management (record-files.tsx): document rows, drop zone, upload progress. Tokens only. */
+.hr-app .docbox { display: flex; flex-direction: column; gap: 8px; }
+.hr-app .docrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; flex-wrap: wrap; }
+.hr-app .docicon { flex: none; width: 40px; height: 40px; border-radius: var(--mantine-radius-sm); display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; background: var(--neutral-soft); color: var(--ink2); }
+.hr-app .docicon.pdf { background: var(--bad-soft); color: var(--bad); }
+.hr-app .docicon.img { background: var(--info-soft); color: var(--info); }
+.hr-app .docicon.doc { background: var(--mantine-color-blue-light); color: var(--mantine-color-blue-light-color); }
+.hr-app .docicon.xls { background: var(--good-soft); color: var(--good); }
+.hr-app .docmeta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 180px; }
+.hr-app .docname { overflow-wrap: anywhere; font-weight: 600; }
+.hr-app .docacts { display: flex; gap: 6px; flex-wrap: wrap; margin-inline-start: auto; }
+.hr-app .docgroup { display: flex; flex-direction: column; gap: 6px; }
+.hr-app .docgroup-title { font-size: 12px; font-weight: 600; color: var(--ink2); text-transform: uppercase; letter-spacing: 0.03em; }
+.hr-app .dropzone { display: flex; flex-direction: column; gap: 4px; align-items: center; justify-content: center; text-align: center; padding: 18px 14px; border: 1.5px dashed var(--line); border-radius: var(--radius); background: var(--surface2); cursor: pointer; }
+.hr-app .dropzone:hover, .hr-app .dropzone:focus-visible, .hr-app .dropzone.over { border-color: var(--primary); background: var(--info-soft); outline: none; }
+.hr-app .dropzone.busy { cursor: progress; opacity: 0.8; }
+.hr-app .docprogress { display: block; height: 6px; border-radius: 3px; background: var(--neutral-soft); overflow: hidden; }
+.hr-app .docprogress > span { display: block; height: 100%; background: var(--primary); transition: width 0.2s ease; }
+.hr-app .doccat { display: flex; flex-direction: column; gap: 4px; font-size: var(--mantine-font-size-sm); font-weight: 500; max-width: 320px; }
+.hr-app .legacy { font-size: 12px; padding: 6px 10px; border-radius: var(--mantine-radius-sm); background: var(--warn-soft); color: var(--ink); }

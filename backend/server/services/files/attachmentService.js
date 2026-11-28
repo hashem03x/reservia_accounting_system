@@ -57,11 +57,20 @@ const OWNERS = {
   // Go-live Developer Pack F10: HR expense claim receipts - a photo of a paper receipt is the
   // normal case (allowImages: true), gated by middleware/hrAccess.js, not the ERP's resource:
   // action list (resource: null, same reasoning as crm-leads/commercial-projects above).
-  'hr-expenses': { ownerType: 'HrExpense', model: 'HrExpense', resource: null, allowImages: true },
+  'hr-expenses': { ownerType: 'HrExpense', model: 'HrExpense', resource: null, allowImages: true, allowOffice: true },
   // HR attendance supporting documents (sick notes, signed timesheets) and site-visit documents
   // (reports, photos) - same HR gate (services/hr/hrService.js#listRecordFiles / fileForDownload).
-  'hr-attendance': { ownerType: 'HrAttendance', model: 'HrAttendance', resource: null, allowImages: true },
-  'hr-visits': { ownerType: 'HrVisit', model: 'HrVisit', resource: null, allowImages: true },
+  'hr-attendance': { ownerType: 'HrAttendance', model: 'HrAttendance', resource: null, allowImages: true, allowOffice: true },
+  'hr-visits': { ownerType: 'HrVisit', model: 'HrVisit', resource: null, allowImages: true, allowOffice: true },
+  // HR document management (29 Nov 2026): the employee's own documents (the checklist - ID copy,
+  // contract, medical certificate... - the personnel file and exit documents), request forms (e.g.
+  // a sick-leave medical certificate), training certificates and candidates' CVs. Same HR gate
+  // (services/hr/hrService.js), same private storage. HR owners also take Word/Excel (.docx/.xlsx -
+  // verified, macro-free); every other owner keeps exactly its earlier types.
+  'hr-employees': { ownerType: 'HrEmployee', model: 'HrEmployee', resource: null, allowImages: true, allowOffice: true },
+  'hr-forms': { ownerType: 'HrForm', model: 'HrForm', resource: null, allowImages: true, allowOffice: true },
+  'hr-training': { ownerType: 'HrTraining', model: 'HrTraining', resource: null, allowImages: true, allowOffice: true },
+  'hr-candidates': { ownerType: 'HrCandidate', model: 'HrCandidate', resource: null, allowImages: true, allowOffice: true },
 };
 const OWNER_BY_TYPE = Object.fromEntries(Object.values(OWNERS).map(o => [o.ownerType, o]));
 
@@ -98,16 +107,48 @@ function isWebp(head) {
 }
 const IMAGE_MAGIC_CHECKS = { 'image/jpeg': isJpeg, 'image/png': isPng, 'image/webp': isWebp };
 
+// Word / Excel (HR owners only): the Office Open XML formats, checked by content - a ZIP package with
+// [Content_Types].xml and the format's own main part. Macro-enabled packages (a vbaProject.bin
+// inside, or .docm/.xlsm) and the legacy binary .doc/.xls (which can carry macros) are refused.
+const OFFICE = {
+  '.docx': { contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', part: 'word/document.xml', label: 'Word' },
+  '.xlsx': { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', part: 'xl/workbook.xml', label: 'Excel' },
+};
+// Browsers (especially on phones) often send these generic types for Office files.
+const GENERIC_TYPES = ['', 'application/octet-stream', 'application/zip', 'application/x-zip-compressed'];
+function officeCheck(file, label) {
+  const ext = path.extname(String(file.originalname || '')).toLowerCase();
+  const kind = OFFICE[ext];
+  if (!kind) return null;
+  const mimetype = String(file.mimetype || '').toLowerCase();
+  if (mimetype !== kind.contentType && !GENERIC_TYPES.includes(mimetype)) throw new ApiError(`${label}'s file extension does not match its type (${file.mimetype}).`, 400);
+  const buf = file.buffer;
+  const zip = buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  if (!zip || !buf.includes('[Content_Types].xml') || !buf.includes(kind.part)) throw new ApiError(`${label} is not a valid ${kind.label} file (its content does not match).`, 400);
+  if (buf.includes('vbaProject.bin')) throw new ApiError(`${label} contains macros - save it as a macro-free ${ext} (or PDF) and upload that.`, 400);
+  return { name: safeFileName(file.originalname, kind.contentType, `document${ext}`), contentType: kind.contentType };
+}
+
 /**
  * Checks one uploaded file ({ originalname, mimetype, buffer }); returns its cleaned display name
  * and resolved content type. PDF is always accepted; images (jpeg/png/webp) only when `allowImages`
  * is true for this owner (CRM leads - Feature 7: "PDF AND images supported"; purchase orders/sales
  * orders/journal entries stay PDF-only).
  */
-function validateFile(file, { allowImages = false } = {}) {
+function validateFile(file, { allowImages = false, allowOffice = false } = {}) {
   const label = `"${String(file?.originalname || 'file').slice(0, 120)}"`;
   if (!file || !Buffer.isBuffer(file.buffer) || !file.buffer.length) throw new ApiError(`${label} is empty.`, 400);
   if (file.buffer.length > maxBytes()) throw new ApiError(`${label} is larger than the ${Math.round((maxBytes() / 1048576) * 10) / 10} MB limit.`, 413);
+  // HR owners (which accept more types): risky extensions are named as such up front. Other owners
+  // keep their exact earlier behaviour (anything not PDF/image is refused below).
+  if (allowOffice && /\.(docm|xlsm|dotm|xltm|doc|xls|exe|bat|cmd|com|msi|js|vbs|ps1|sh|jar|scr|html?|svg)$/i.test(String(file.originalname || ''))) {
+    throw new ApiError(`${label} is not a supported file type.`, 400);
+  }
+  // Word / Excel are ZIP packages - checked here, before the generic "no archives" rule below.
+  if (allowOffice) {
+    const office = officeCheck(file, label);
+    if (office) return office;
+  }
 
   const head = file.buffer.subarray(0, 1024);
   if (FORBIDDEN_MAGIC.some(magic => head.subarray(0, magic.length).equals(magic))) {
@@ -133,7 +174,11 @@ function validateFile(file, { allowImages = false } = {}) {
   }
 
   throw new ApiError(
-    allowImages ? `${label} is not a supported file (only PDF, JPEG, PNG or WEBP can be attached).` : `${label} is not a PDF file (only .pdf files can be attached).`,
+    allowOffice
+      ? `${label} is not a supported file (PDF, JPEG, PNG, WEBP, Word .docx or Excel .xlsx can be attached).`
+      : allowImages
+        ? `${label} is not a supported file (only PDF, JPEG, PNG or WEBP can be attached).`
+        : `${label} is not a PDF file (only .pdf files can be attached).`,
     400
   );
 }
@@ -155,13 +200,17 @@ const shape = a => ({
   size: a.size,
   sha256: a.sha256,
   uploadedBy: a.uploadedBy,
+  category: a.category ?? null,
   createdAt: a.createdAt,
 });
 
-async function listAttachments(ownerKey, ownerId) {
+/** The record's attachments (oldest first); only one category's when `category` is given. */
+async function listAttachments(ownerKey, ownerId, { category } = {}) {
   const owner = ownerOf(ownerKey);
   const id = await loadOwner(owner, ownerId);
-  const rows = await Attachment.find({ ownerType: owner.ownerType, owner: id }).sort({ createdAt: 1 }).populate({ path: 'uploadedBy', select: 'name' }).lean();
+  const filter = { ownerType: owner.ownerType, owner: id };
+  if (category !== undefined) filter.category = category;
+  const rows = await Attachment.find(filter).sort({ createdAt: 1 }).populate({ path: 'uploadedBy', select: 'name' }).lean();
   return rows.map(shape);
 }
 
@@ -192,12 +241,12 @@ const removeFile = fileId =>
  * this request are removed again (no orphaned files, no half-done request). A file already
  * attached to the record (same content) is not stored twice - a retried upload is harmless.
  */
-async function uploadAttachments({ ownerKey, ownerId, files, userId }) {
+async function uploadAttachments({ ownerKey, ownerId, files, userId, category }) {
   const owner = ownerOf(ownerKey);
   if (!Array.isArray(files) || !files.length) throw new ApiError('Choose at least one file to attach.', 400);
   const ownerObjectId = await loadOwner(owner, ownerId);
   const checked = files.map(file => {
-    const { name, contentType } = validateFile(file, { allowImages: owner.allowImages });
+    const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
     return { name, contentType, buffer: file.buffer, sha256: crypto.createHash('sha256').update(file.buffer).digest('hex') };
   });
 
@@ -229,6 +278,7 @@ async function uploadAttachments({ ownerKey, ownerId, files, userId }) {
         size: file.buffer.length,
         sha256: file.sha256,
         uploadedBy: userId || null,
+        category: category ?? null,
       });
       created.push(doc);
     }
@@ -236,10 +286,46 @@ async function uploadAttachments({ ownerKey, ownerId, files, userId }) {
     await Attachment.deleteMany({ _id: { $in: created.map(d => d._id) } }).catch(() => {});
     await Promise.all(written.map(fileId => removeFile(fileId).catch(() => {})));
     // A concurrent retry of the same upload won the race: the file is attached - not an error.
-    if (err?.code === 11000) return listAttachments(ownerKey, ownerId);
+    if (err?.code === 11000) return listAttachments(ownerKey, ownerId, category !== undefined ? { category } : {});
     throw err instanceof ApiError ? err : new ApiError(`The attachment could not be stored: ${err.message}`, 500);
   }
-  return listAttachments(ownerKey, ownerId);
+  return listAttachments(ownerKey, ownerId, category !== undefined ? { category } : {});
+}
+
+/**
+ * Replaces one attachment with a new file: the new file is validated and stored FIRST (same record,
+ * same category), and only then is the old record and its stored file removed - a failed upload
+ * leaves the original untouched. Returns the new attachment.
+ */
+async function replaceAttachment(attachment, file, { userId } = {}) {
+  const owner = OWNER_BY_TYPE[attachment.ownerType];
+  if (!owner) throw new ApiError('Attachments are not supported for this kind of record.', 400);
+  const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
+  const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+  if (sha256 === attachment.sha256) throw new ApiError('That is the same file that is already attached - nothing to replace.', 400);
+  const clash = await Attachment.findOne({ ownerType: attachment.ownerType, owner: attachment.owner, sha256 }).select('originalName').lean();
+  if (clash) throw new ApiError(`That exact file is already attached to this record (as "${clash.originalName}").`, 409);
+  const fileId = await writeFile(file.buffer, { ownerType: attachment.ownerType, owner: attachment.owner, name, contentType });
+  let doc;
+  try {
+    doc = await Attachment.create({ ownerType: attachment.ownerType, owner: attachment.owner, file: fileId, originalName: name, contentType, size: file.buffer.length, sha256, uploadedBy: userId || null, category: attachment.category ?? null });
+  } catch (err) {
+    await removeFile(fileId).catch(() => {});
+    throw err instanceof ApiError ? err : new ApiError(`The replacement could not be stored: ${err.message}`, 500);
+  }
+  await deleteAttachment(attachment);
+  return shape(await Attachment.findById(doc._id).populate({ path: 'uploadedBy', select: 'name' }).lean());
+}
+
+/** Removes every attachment (records and stored files) of a record that is being deleted. */
+async function removeOwnerFiles(ownerKey, ownerId) {
+  const owner = ownerOf(ownerKey);
+  const rows = await Attachment.find({ ownerType: owner.ownerType, owner: ownerId }).lean();
+  for (const a of rows) {
+    // eslint-disable-next-line no-await-in-loop
+    await deleteAttachment(a);
+  }
+  return rows.length;
 }
 
 /**
@@ -250,7 +336,7 @@ async function uploadAttachments({ ownerKey, ownerId, files, userId }) {
 async function storeGeneratedFile({ ownerKey, ownerId, buffer, name, contentType, userId = null }) {
   const owner = ownerOf(ownerKey);
   const ownerObjectId = await loadOwner(owner, ownerId);
-  const checked = validateFile({ buffer, originalname: name, mimetype: contentType }, { allowImages: owner.allowImages });
+  const checked = validateFile({ buffer, originalname: name, mimetype: contentType }, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const fileId = await writeFile(buffer, { ownerType: owner.ownerType, owner: ownerObjectId, name: checked.name, contentType: checked.contentType });
   try {
@@ -290,4 +376,4 @@ async function deleteAttachment(attachment) {
   await removeFile(attachment.file);
 }
 
-module.exports = { storeGeneratedFile, readFileBuffer, listAttachments, uploadAttachments, getAttachment, openFile, deleteAttachment, validateFile, ownerOf, OWNERS, BUCKET, maxBytes, maxFiles };
+module.exports = { replaceAttachment, removeOwnerFiles, shape, storeGeneratedFile, readFileBuffer, listAttachments, uploadAttachments, getAttachment, openFile, deleteAttachment, validateFile, ownerOf, OWNERS, BUCKET, maxBytes, maxFiles };

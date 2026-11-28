@@ -76,6 +76,7 @@ const multer = require('multer');
 const attachmentService = require('../../services/files/attachmentService');
 const { setFileHeaders } = require('../../utils/contentDisposition');
 const { decodeUploadName } = require('../../utils/uploadFileName');
+const staged = require('../../services/files/stagedUploadService');
 
 exports.receiveReceiptFiles = (req, res, next) => {
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: attachmentService.maxBytes(), files: attachmentService.maxFiles(), fields: 10 } }).array(
@@ -116,12 +117,45 @@ const sendHrFile = async (req, res) => {
 exports.downloadExpenseReceipt = asyncHandler(sendHrFile);
 exports.downloadFile = asyncHandler(sendHrFile);
 
-// Documents on expense claims, site visits and attendance months (kind = expense | visit | attendance).
+// Documents on HR records (kind = expense | visit | attendance | form | training | employee | candidate).
+// Files arrive as multipart "files" (small files) and/or as staged uploads named in `uploadIds`
+// (services/files/stagedUploadService.js - chunks under the hosting request-size limit); the staged
+// data is removed only once the files are stored.
 const uploadedFiles = req => (req.files || []).map(f => ({ ...f, originalname: decodeUploadName(f.originalname) }));
-exports.listFiles = asyncHandler(async (req, res) => ok(res, 'Documents', await svc.listRecordFiles(req.params.kind, req.params.id, ctx(req))));
-exports.uploadFiles = asyncHandler(async (req, res) => ok(res, 'Document uploaded', await svc.uploadRecordFiles(req.params.kind, req.params.id, uploadedFiles(req), ctx(req)), 201));
+const parseIds = v => {
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string' && v.trim()) {
+    try {
+      const j = JSON.parse(v);
+      return Array.isArray(j) ? j : [v];
+    } catch {
+      return v.split(',').map(x => x.trim()).filter(Boolean);
+    }
+  }
+  return [];
+};
+async function withStaged(req, run) {
+  const s = await staged.takeAll(parseIds(req.body?.uploadIds), req.user?._id);
+  const files = [...uploadedFiles(req), ...s.files];
+  if (!files.length) throw new ApiError('Choose at least one file to attach.', 400);
+  const result = await run(files);
+  await s.done().catch(() => {});
+  return result;
+}
+const categoryOf = req => (req.body?.category !== undefined ? req.body.category : req.query.category);
+exports.listFiles = asyncHandler(async (req, res) => ok(res, 'Documents', await svc.listRecordFiles(req.params.kind, req.params.id, ctx(req), req.query.category !== undefined ? { category: req.query.category } : {})));
+exports.uploadFiles = asyncHandler(async (req, res) => ok(res, 'Document uploaded', await withStaged(req, files => svc.uploadRecordFiles(req.params.kind, req.params.id, files, ctx(req), { category: categoryOf(req) })), 201));
 exports.listAttendanceFiles = asyncHandler(async (req, res) => ok(res, 'Documents', await svc.attendanceMonthFiles(req.params.empId, req.params.month, ctx(req))));
-exports.uploadAttendanceFiles = asyncHandler(async (req, res) => ok(res, 'Document uploaded', await svc.attendanceMonthFiles(req.params.empId, req.params.month, ctx(req), { files: uploadedFiles(req) }), 201));
+exports.uploadAttendanceFiles = asyncHandler(async (req, res) => ok(res, 'Document uploaded', await withStaged(req, files => svc.attendanceMonthFiles(req.params.empId, req.params.month, ctx(req), { files })), 201));
+exports.deleteFile = asyncHandler(async (req, res) => ok(res, 'Document removed', await svc.deleteRecordFile(req.params.attachmentId, ctx(req))));
+exports.replaceFile = asyncHandler(async (req, res) => ok(res, 'Document replaced', await withStaged(req, files => {
+  if (files.length !== 1) throw new ApiError('Choose exactly one file to replace the document with.', 400);
+  return svc.replaceRecordFile(req.params.attachmentId, files[0], ctx(req));
+})));
+// Staged uploads (the caller's own; they expire after a day if never attached).
+exports.startUpload = asyncHandler(async (req, res) => ok(res, 'Upload started', await staged.start({ name: req.body?.name, size: req.body?.size, type: req.body?.type, userId: req.user?._id }), 201));
+exports.putUploadChunk = asyncHandler(async (req, res) => ok(res, 'Chunk stored', await staged.putChunk(req.params.uploadId, req.params.index, req.body, req.user?._id)));
+exports.cancelUpload = asyncHandler(async (req, res) => ok(res, 'Upload cancelled', await staged.cancel(req.params.uploadId, req.user?._id)));
 exports.deleteExpense = asyncHandler(async (req, res) => ok(res, 'Claim deleted', await svc.deleteExpense(req.params.id, ctx(req))));
 exports.saveForm = asyncHandler(async (req, res) => ok(res, 'Form saved', await svc.saveForm(req.params.id, req.body || {}, ctx(req))));
 exports.decideForm = asyncHandler(async (req, res) => ok(res, 'Form decided', await svc.decideForm(req.params.id, req.body || {}, ctx(req))));
@@ -185,7 +219,9 @@ exports.formPdf = asyncHandler(async (req, res) => {
   const raw = emp ? await M.HrEmployee.findById(emp.id).lean() : null;
   if (ft === 'exit' && raw?.exit) f = { last: raw.exit.last, reason: raw.exit.reason, steps: C.docsObj(raw.exit.steps) };
   const SL = { ok: 'Received', soon: 'Expiring', exp: 'Expired', miss: 'Missing', na: 'n/a' };
-  const docRows = P.DOCS.map(d => [d.n, emp ? SL[L.engine.docSt(emp, d)] : '', emp ? emp.docs?.[d.k]?.loc || '' : '']);
+  const files = emp ? (await svc.employeeDocumentFiles({ ...c, role: 'md' }))[emp.id] || {} : {};
+  const fileCell = d => (files[`doc:${d.k}`] ? `Uploaded (${files[`doc:${d.k}`]} file${files[`doc:${d.k}`] > 1 ? 's' : ''})` : emp.docs?.[d.k]?.loc ? `Legacy note: ${emp.docs[d.k].loc}` : '');
+  const docRows = P.DOCS.map(d => [d.n, emp ? SL[L.engine.docSt(emp, d)] : '', emp ? fileCell(d) : '']);
   const assets = ft === 'belongings' && emp ? await M.HrAsset.find({ employee: emp.id }).lean() : [];
   const leaveUsed = ft === 'leave' && emp && f.from ? L.engine.leaveUsed(emp.id, String(f.from).slice(0, 4)) : '';
   const buffer = await pdf.formSheet(ft, { f, emp, blank, cfg, docRows, assets, leaveUsed });

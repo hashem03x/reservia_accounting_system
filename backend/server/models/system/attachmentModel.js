@@ -18,7 +18,7 @@ const { Schema, model } = require('mongoose');
 // HrExpense: go-live F10 receipt uploads - same exact class of bug repeated once (registered in
 // attachmentService.js's OWNERS map but forgotten here, so every receipt upload would have failed
 // with a schema validation error, caught only by test/hr/hrGoLive.test.js).
-const OWNER_TYPES = ['PurchaseOrder', 'SalesOrder', 'JournalEntry', 'CrmLead', 'CommercialProject', 'HrExpense', 'HrAttendance', 'HrVisit'];
+const OWNER_TYPES = ['PurchaseOrder', 'SalesOrder', 'JournalEntry', 'CrmLead', 'CommercialProject', 'HrExpense', 'HrAttendance', 'HrVisit', 'HrEmployee', 'HrForm', 'HrTraining', 'HrCandidate'];
 
 const attachmentSchema = new Schema(
   {
@@ -31,6 +31,9 @@ const attachmentSchema = new Schema(
     size: { type: Number, required: true, min: 1 },
     sha256: { type: String, required: true },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    // What the document is, within its record (HR documents: e.g. 'doc:idc' National ID copy,
+    // 'exit', 'report', 'photo'). null = uncategorised (purchase orders, leads, ... - unchanged).
+    category: { type: String, default: null, trim: true, maxlength: 60 },
   },
   { timestamps: true }
 );

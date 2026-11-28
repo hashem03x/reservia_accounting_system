@@ -331,7 +331,7 @@ function formSheet(ft, { f = {}, emp = null, blank = false, cfg = {}, docRows = 
       kvTable(doc, rows);
       if (ft === 'hire') {
         doc.moveDown(0.6);
-        listTable(doc, ['Document', 'Status', 'Kept at'], docRows.map(r => (blank ? [r[0], '[ ]', ''] : r)), [0.5, 0.2, 0.3]);
+        listTable(doc, ['Document', 'Status', 'File'], docRows.map(r => (blank ? [r[0], '[ ]', ''] : r)), [0.5, 0.2, 0.3]);
       }
       if (ft === 'exit') {
         doc.moveDown(0.6);

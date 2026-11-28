@@ -51,7 +51,10 @@ export type HrState = {
   visits: Visit[]; expenses: Expense[]; forms: Form[]; targets: { empId: string; pct: number }[]; adjustments: { _id: string; empId: string; label: string; type: string; amount: number; taxable: boolean }[];
   trainings: Training[]; assets: Asset[]; performance: Review[]; candidates: Candidate[];
   leave: { empId: string; ent: number; used: number; cas: number; sick: number; unp: number; pend: number; left: number }[];
-  docStatus: Record<string, { score: number; docs: Record<string, string> }>; trnStatus: Record<string, Record<string, { s: string; exp: string }>>;
+  docStatus: Record<string, { score: number; docs: Record<string, string> }>;
+  // Uploaded employee documents per employee and category ("doc:idc", "personnel-file", "exit") -
+  // all employees for MD/HR, only the user's own record otherwise (server-side scope).
+  docFiles?: Record<string, Record<string, number>>; trnStatus: Record<string, Record<string, { s: string; exp: string }>>;
   payroll: { status: "draft" | "review" | "approved" | "closed"; log: { s: string; byName: string; at: string; note: string }[]; erp: { at: string; ok: boolean; status?: number; reference?: string; error?: string; byName?: string } | null; version: number; frozen: boolean; rows: PayRow[]; issues: { level: string; view: string; text: string }[] };
   history: { month: string; net: number; cost: number; ot: number; site: number; n: number; closed: boolean }[];
   canSeePay: boolean;

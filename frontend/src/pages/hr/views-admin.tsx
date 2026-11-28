@@ -3,6 +3,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { canDecideHr, canEdit, DN, fmt, Form, mLabel, r1, sum, useHr, canActOn } from "./hr-context";
 import { ArmedButton, Chk, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, statusPill, Top, Txt, useFormVals, useModal } from "./ui";
 import { probationSoon, useEmp, usePendingCount } from "./views-people";
+import RecordFiles from "./record-files";
 
 // Reservia HR Portal - Approvals, Forms (HR-F01 to F06), Training, Performance, Policy and Settings:
 // the reference prototype's vAppr, vForms/frmModal, vTrain, vPerf, vPolicy and vSet.
@@ -252,7 +253,7 @@ export function Forms() {
 }
 
 export function FormModal({ id, ft: ft0, empId }: { id?: string; ft?: string; empId?: string }) {
-  const { state, call, toast, openPdf } = useHr();
+  const { state, call, toast, openPdf, reload } = useHr();
   const { translate } = useLanguage();
   const { close } = useModal();
   const byId = useEmp();
@@ -357,6 +358,19 @@ export function FormModal({ id, ft: ft0, empId }: { id?: string; ft?: string; em
               </table>
             </div>
             <div className="sub">{translate("Tick each step as it is signed off. When all twelve are done, set the employee status to Left in People.", "علّم كل خطوة عند اعتمادها. وعند اكتمال الاثنتي عشرة خطوة، غيّر حالة الموظف إلى ترك الخدمة في صفحة الموظفين.")}</div>
+            {f.v.empId && (canEdit(state.role) || state.me === f.v.empId) && (
+              <RecordFiles
+                key={f.v.empId}
+                listUrl={`files/employee/${f.v.empId}`}
+                uploadUrl={`files/employee/${f.v.empId}`}
+                category="exit"
+                canUpload={canEdit(state.role) || state.me === f.v.empId}
+                title={translate("Exit documents (resignation letter, clearance, termination letter)", "مستندات ترك الخدمة (خطاب الاستقالة، إخلاء الطرف، خطاب إنهاء الخدمة)")}
+                emptyText={translate("No exit documents uploaded yet.", "لم تُرفع مستندات ترك الخدمة بعد.")}
+                onChanged={reload}
+                testId="exit-files"
+              />
+            )}
           </>
         )}
         <div className="row2">
@@ -377,7 +391,7 @@ export function FormModal({ id, ft: ft0, empId }: { id?: string; ft?: string; em
     const lv = state.leave.find((l) => l.empId === f.v.empId);
     if (lv) hints.push(translate(`Used so far this year: ${lv.used} of ${lv.ent}.`, `استُخدم حتى الآن هذا العام: ${lv.used} من ${lv.ent}.`));
     if (f.v.ltype === "Casual leave") hints.push(translate("Casual leave: 2 days at most at a time, 7 a year, taken from the annual balance.", "الإجازة العارضة: يومان على الأكثر في المرة، 7 أيام في العام، تُخصم من رصيد الإجازة السنوية."));
-    if (f.v.ltype === "Sick leave") hints.push(translate("Attach the medical certificate to the personnel file.", "أرفق الشهادة الطبية بملف شؤون الموظف."));
+    if (f.v.ltype === "Sick leave") hints.push(id ? translate("Upload the medical certificate below.", "ارفع الشهادة الطبية أدناه.") : translate("Send the request, then open it to upload the medical certificate.", "أرسل الطلب، ثم افتحه لرفع الشهادة الطبية."));
     if (f.v.ltype === "Unpaid leave") hints.push(translate("Unpaid leave needs the written approval of the MD.", "الإجازة بدون مرتب تحتاج موافقة كتابية من المدير العام."));
     if (f.v.balanceOverride)
       hints.push(
@@ -507,6 +521,18 @@ export function FormModal({ id, ft: ft0, empId }: { id?: string; ft?: string; em
           &bull; {h}
         </div>
       ))}
+      {id && f0 && (
+        // Supporting documents of the request (e.g. a sick-leave medical certificate) - seen by the
+        // employee, their line manager and HR; added by the employee or HR (server-enforced).
+        <RecordFiles
+          listUrl={`files/form/${id}`}
+          uploadUrl={`files/form/${id}`}
+          canUpload={canActOn(state, f0.employee)}
+          title={translate("Supporting documents", "المستندات الداعمة")}
+          emptyText={translate("No supporting documents attached.", "لا توجد مستندات داعمة مرفقة.")}
+          testId="form-files"
+        />
+      )}
       {id && canDecide && (
         <div className="sect">
           <h4>{translate("Decision", "القرار")}</h4>
@@ -669,7 +695,8 @@ export function TrainingModal({ id, empId, course }: { id?: string; empId?: stri
   const { translate } = useLanguage();
   const { close } = useModal();
   const t = id ? state?.trainings.find((x) => x._id === id) : null;
-  const f = useFormVals(t ? { ...t, empId: t.employee } : { empId: empId || "", course: course || "", date: state?.today, cert: true, kind: "Training course" });
+  // `cert` (certificate on file) is set by the server when the certificate is uploaded below.
+  const f = useFormVals(t ? { ...t, empId: t.employee } : { empId: empId || "", course: course || "", date: state?.today, cert: false, kind: "Training course" });
   if (!state || (id && !t)) return null;
   const emps = state.employees.filter((e) => e.status !== "Left").map((e) => [e._id, e.name] as [string, string]);
   return (
@@ -691,8 +718,21 @@ export function TrainingModal({ id, empId, course }: { id?: string; empId?: stri
         <Inp label={translate("Hours", "الساعات")} k="hours" f={f} type="number" />
         <Inp label={translate("Valid until (blank = course default)", "سارٍ حتى (اتركه فارغًا لاستخدام إعداد الدورة)")} k="exp" f={f} type="date" />
         <Inp label={translate("Cost (EGP)", "التكلفة (جنيه)")} k="cost" f={f} type="number" />
-        <Chk label={translate("Certificate on file", "الشهادة محفوظة")} k="cert" f={f} />
       </div>
+      {id && t ? (
+        <RecordFiles
+          listUrl={`files/training/${id}`}
+          uploadUrl={`files/training/${id}`}
+          category="certificate"
+          canUpload={canEdit(state.role)}
+          title={translate("Certificate", "الشهادة")}
+          emptyText={t.cert ? translate("Marked as on file before uploads existed - upload the certificate to keep a copy here.", "مُعلَّمة كمحفوظة قبل إتاحة الرفع - ارفع الشهادة للاحتفاظ بنسخة هنا.") : translate("No certificate uploaded yet.", "لم تُرفع الشهادة بعد.")}
+          onUploaded={() => f.set("cert", true)}
+          testId="training-cert"
+        />
+      ) : (
+        <div className="sub">{translate("Save the record, then open it to upload the certificate.", "احفظ السجل، ثم افتحه لرفع الشهادة.")}</div>
+      )}
       <div className="row2">
         <button className="btn primary" onClick={() => call(id ? "PATCH" : "POST", id ? `records/training/${id}` : "records/training", f.v).then(() => (toast(translate("Saved", "تم الحفظ")), close()))}>
           {translate("Save", "حفظ")}

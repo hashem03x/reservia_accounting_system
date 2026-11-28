@@ -2,6 +2,7 @@ const express = require('express');
 const authController = require('../../controller/user/authController');
 const { requireHrAccess } = require('../../middleware/hrAccess');
 const c = require('../../controller/hr/hrController');
+const { CHUNK_MAX_BYTES } = require('../../services/files/stagedUploadService');
 
 // Reservia HR Portal API (HR Portal Developer Spec). Every route needs a portal login and an active HR
 // membership with one of the spec's roles; each action's role is checked in the services.
@@ -38,8 +39,15 @@ router.post('/expenses/:id/receipts', c.receiveReceiptFiles, c.uploadExpenseRece
 router.get('/expenses/receipts/:attachmentId/download', c.downloadExpenseReceipt);
 // Documents on HR records - every list/download is ownership-checked in services/hr/hrService.js.
 router.get('/files/download/:attachmentId', c.downloadFile);
+// Replace / remove one document (before the generic POST below, which would otherwise match it).
+router.post('/files/:attachmentId/replace', c.receiveReceiptFiles, c.replaceFile);
+router.delete('/files/:attachmentId', c.deleteFile);
 router.get('/files/:kind/:id', c.listFiles);
 router.post('/files/:kind/:id', c.receiveReceiptFiles, c.uploadFiles);
+// Staged (chunked) uploads - each chunk under the hosting request-size limit (Vercel ~4.5 MB).
+router.post('/uploads', c.startUpload);
+router.put('/uploads/:uploadId/chunks/:index', express.raw({ type: 'application/octet-stream', limit: Math.ceil(CHUNK_MAX_BYTES) + 1024 }), c.putUploadChunk);
+router.delete('/uploads/:uploadId', c.cancelUpload);
 router.get('/attendance/:empId/:month/files', c.listAttendanceFiles);
 router.post('/attendance/:empId/:month/files', c.receiveReceiptFiles, c.uploadAttendanceFiles);
 router.post('/forms', c.saveForm);

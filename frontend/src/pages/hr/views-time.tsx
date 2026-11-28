@@ -767,7 +767,7 @@ export function VisitModal({ id, empId }: { id?: string; empId?: string }) {
         <Inp label={translate("CRM lead or project reference", "رقم العميل المحتمل أو مرجع المشروع")} k="ref" f={f} />
         <Chk label={translate("Client or hotel provides all meals (no per diem)", "العميل أو الفندق يوفر كل الوجبات (بدون بدل يومي)")} k="mealsProvided" f={f} full />
         <Txt label={translate("Notes", "ملاحظات")} k="notes" f={f} />
-        <Txt label={translate("Visit report (HR-F04, due within 24 hours of return)", "تقرير الزيارة (HR-F04، يُسلَّم خلال 24 ساعة من العودة)")} k="report" f={f} placeholder={translate("What was done, findings, photos taken, next steps", "ما تم تنفيذه، النتائج، الصور المأخوذة، الخطوات التالية")} />
+        <Txt label={translate("Visit report summary (HR-F04, due within 24 hours of return)", "ملخص تقرير الزيارة (HR-F04، يُسلَّم خلال 24 ساعة من العودة)")} k="report" f={f} placeholder={translate("What was done, findings, next steps - upload the full report and photos below", "ما تم تنفيذه، النتائج، الخطوات التالية - ارفع التقرير الكامل والصور أدناه")} />
       </div>
       {v?.pay && (
         <div className="sub">
@@ -778,15 +778,25 @@ export function VisitModal({ id, empId }: { id?: string; empId?: string }) {
         </div>
       )}
       <div className="sub">{translate("Only visits marked Done are paid. Marking a visit Done also records the working days as Site visit in Attendance.", "تُدفع فقط الزيارات المُعلَّمة كمنتهية. تعليم زيارة كمنتهية يُسجِّل أيضًا أيام العمل كزيارة ميدانية في الحضور.")}</div>
-      {id && v && (
+      {id && v ? (
+        // Site visit documents: the signed report (PDF/Word), site photos and supporting documents,
+        // linked to THIS visit; grouped by type. Seen by the employee, their line manager and HR.
         <RecordFiles
           listUrl={`files/visit/${id}`}
           uploadUrl={`files/visit/${id}`}
           canUpload={canActOn(state, v.employee)}
-          title={translate("Visit documents (report, photos)", "مستندات الزيارة (التقرير، الصور)")}
-          emptyText={translate("No documents on this visit yet.", "لا توجد مستندات لهذه الزيارة بعد.")}
+          categories={[
+            { value: "report", label: translate("Visit report", "تقرير الزيارة") },
+            { value: "photo", label: translate("Site photos", "صور الموقع") },
+            { value: "other", label: translate("Supporting documents", "مستندات داعمة") },
+            { value: "", label: translate("Earlier uploads", "مرفوعات سابقة"), listOnly: true },
+          ]}
+          title={translate("Documents and photos", "المستندات والصور")}
+          emptyText={translate("No report, photos or documents on this visit yet.", "لا يوجد تقرير أو صور أو مستندات لهذه الزيارة بعد.")}
           testId="visit-files"
         />
+      ) : (
+        <div className="sub">{translate("Save the visit, then open it to upload the report and site photos.", "احفظ الزيارة، ثم افتحها لرفع التقرير وصور الموقع.")}</div>
       )}
       <div className="row2">
         {edit && (
@@ -933,6 +943,7 @@ export function ExpenseModal({ id, empId }: { id?: string; empId?: string }) {
           title={translate("Receipts", "الإيصالات")}
           emptyText={translate("No receipt uploaded yet. A claim needs its receipt to be approved.", "لم يُرفع إيصال بعد. تحتاج المطالبة إلى إيصال لاعتمادها.")}
           onUploaded={reload}
+          onChanged={reload}
           testId="expense-receipts"
         />
       ) : (

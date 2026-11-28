@@ -3,6 +3,13 @@ import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, Employee, fmt, grossOf, mLabel, r1, sum, useHr, diffDays } from "./hr-context";
 import { ArmedButton, Chk, Drawer, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, Top, Txt, useFormVals, useModal } from "./ui";
+import RecordFiles from "./record-files";
+
+/** The employee document types (the checklist, plus exit documents) as upload categories. */
+export const employeeDocCategories = (DOCS: { k: string; n: string }[], translate: (en: string, ar: string) => string) => [
+  ...DOCS.map((d) => ({ value: `doc:${d.k}`, label: d.n })),
+  { value: "exit", label: translate("Exit documents (resignation, clearance, termination)", "مستندات ترك الخدمة (استقالة، إخلاء طرف، إنهاء خدمة)") },
+];
 
 // Reservia HR Portal - Overview, People (and the employee drawer), Org chart, Documents, Hiring and
 // Assets: the reference prototype's vHome, vPeople, empDrawer, vOrg, vDocs, vHire and vAssets.
@@ -249,11 +256,14 @@ const addMonths = (s: string, k: number) => {
 };
 
 export function EmployeeDrawer({ id }: { id?: string }) {
-  const { state, call, toast } = useHr();
+  const { state, call, toast, reload } = useHr();
   const { translate } = useLanguage();
   const { close, open, go } = useModal();
   const byId = useEmp();
   const e = id ? byId[id] : undefined;
+  // Personal documents: MD/HR, or the employee themself (never a line manager or Finance - the
+  // server applies the same rule to every request).
+  const seeDocs = !!state && (canEdit(state.role) || (!!id && state.me === id));
   const today = state?.today || "";
   const f = useFormVals(
     e
@@ -301,9 +311,24 @@ export function EmployeeDrawer({ id }: { id?: string }) {
         <Inp label={translate("Email", "البريد الإلكتروني")} k="email" f={f} type="email" disabled={ro} />
         <Inp label={translate("Emergency contact", "جهة الاتصال في حالات الطوارئ")} k="emg" f={f} disabled={ro} />
         <Inp label={translate("Emergency phone", "هاتف الطوارئ")} k="emgp" f={f} disabled={ro} />
-        <Inp label={translate("Personnel file location", "موقع ملف شؤون الموظف")} k="file" f={f} full placeholder={translate("e.g. HR cabinet 1, folder EMP-01, and drive path", "مثال: خزانة الموارد البشرية 1، مجلد EMP-01، ومسار المحرك")} disabled={ro} />
         {edit && <PortalLogin f={f} />}
       </div>
+      {/* HR document management: the personnel file is uploaded, not described. A location typed
+          before uploads existed stays visible as a legacy note (the field itself is kept). */}
+      {id && seeDocs && (
+        <RecordFiles
+          listUrl={`files/employee/${id}`}
+          uploadUrl={`files/employee/${id}`}
+          category="personnel-file"
+          canUpload={seeDocs}
+          title={translate("Personnel file", "ملف شؤون الموظف")}
+          emptyText={translate("No personnel file documents uploaded yet.", "لم تُرفع مستندات ملف شؤون الموظف بعد.")}
+          legacyNote={e?.file || undefined}
+          onChanged={reload}
+          testId="emp-personnel-file"
+        />
+      )}
+      {!id && <div className="sub">{translate("Save the employee first, then upload the personnel file and documents here.", "احفظ الموظف أولاً، ثم ارفع ملف شؤون الموظف والمستندات هنا.")}</div>}
       <div className="sect">
         <h4>{translate("Contract", "العقد")}</h4>
         <div className="fg">
@@ -411,6 +436,18 @@ export function EmployeeDrawer({ id }: { id?: string }) {
             )}
           </div>
         </div>
+      )}
+      {id && seeDocs && (
+        <RecordFiles
+          listUrl={`files/employee/${id}`}
+          uploadUrl={`files/employee/${id}`}
+          categories={employeeDocCategories(state.lists.DOCS, translate)}
+          canUpload={seeDocs}
+          title={translate("Employee documents (ID, contract, certificates, medical, insurance...)", "مستندات الموظف (البطاقة، العقد، الشهادات، الطبية، التأمين...)")}
+          emptyText={translate("No documents uploaded yet. Choose the document type, then drop or choose the file.", "لم تُرفع مستندات بعد. اختر نوع المستند ثم اسحب الملف أو اختره.")}
+          onChanged={reload}
+          testId="emp-documents"
+        />
       )}
       {id && edit && (
         <div className="sect">
@@ -650,6 +687,8 @@ export function Docs() {
   const idx: { e: Employee; d: (typeof state.lists.DOCS)[number]; r: { date?: string; exp?: string; loc?: string } }[] = [];
   E.forEach((e) => state.lists.DOCS.forEach((d) => e.docs?.[d.k]?.st === "ok" && idx.push({ e, d, r: e.docs[d.k] })));
   const shown = idx.filter((x) => !dq || `${x.e.name} ${x.d.n} ${x.r.loc || ""}`.toLowerCase().includes(dq.toLowerCase()));
+  const nFiles = (empId: string, k: string) => state.docFiles?.[empId]?.[`doc:${k}`] || 0;
+  const missingFiles = idx.filter((x) => !nFiles(x.e._id, x.d.k)).length;
   return (
     <>
       <Top title={translate("Documents", "المستندات")}>
@@ -663,7 +702,7 @@ export function Docs() {
             <span className={`dc ${k} s`}>{SL_ICON[k]}</span> {slText(k, translate)} &nbsp;{" "}
           </span>
         ))}
-        <span className="sub">{translate("Select a cell to record the document, its expiry and where it is kept.", "اختر خلية لتسجيل المستند وتاريخ انتهائه ومكان حفظه.")}</span>
+        <span className="sub">{translate("Select a cell to upload the document and record its expiry.", "اختر خلية لرفع المستند وتسجيل تاريخ انتهائه.")}</span>
       </div>
       <div className="tablewrap">
         <table className="matrix">
@@ -703,9 +742,12 @@ export function Docs() {
           </tbody>
         </table>
       </div>
-      <Panel title={translate("Storage index", "فهرس الحفظ")} small={translate(`${idx.length} documents on file`, `${idx.length} مستند محفوظ`)}>
+      <Panel
+        title={translate("Document index", "فهرس المستندات")}
+        small={translate(`${idx.length} documents received${missingFiles ? `, ${missingFiles} without an uploaded file` : ""}`, `${idx.length} مستند مُستلم${missingFiles ? `، ${missingFiles} بدون ملف مرفوع` : ""}`)}
+      >
         <div className="filters" style={{ marginBottom: 10 }}>
-          <input placeholder={translate("Find a document, person or location", "البحث عن مستند أو شخص أو موقع")} value={dq} onChange={(e) => setDq(e.target.value)} />
+          <input placeholder={translate("Find a document or person", "البحث عن مستند أو شخص")} value={dq} onChange={(e) => setDq(e.target.value)} />
         </div>
         {shown.length ? (
           <div className="tablewrap">
@@ -714,7 +756,7 @@ export function Docs() {
                 <tr>
                   <th>{translate("Employee", "الموظف")}</th>
                   <th>{translate("Document", "المستند")}</th>
-                  <th>{translate("Kept at", "محفوظ في")}</th>
+                  <th>{translate("File", "الملف")}</th>
                   <th>{translate("Received", "تاريخ الاستلام")}</th>
                   <th>{translate("Expires", "تاريخ الانتهاء")}</th>
                 </tr>
@@ -724,7 +766,14 @@ export function Docs() {
                   <tr key={`${x.e._id}-${x.d.k}`} onClick={() => open({ type: "doc", id: x.e._id, k: x.d.k })}>
                     <td>{x.e.name}</td>
                     <td>{x.d.n}</td>
-                    <td>{x.r.loc || <span className="warnline">{translate("Add a location", "إضافة موقع")}</span>}</td>
+                    <td data-testid={`doc-file-${x.e.code}-${x.d.k}`}>
+                      {nFiles(x.e._id, x.d.k) ? (
+                        <Pill c="good">{translate(`${nFiles(x.e._id, x.d.k)} file(s) uploaded`, `${nFiles(x.e._id, x.d.k)} ملف مرفوع`)}</Pill>
+                      ) : (
+                        <span className="warnline">{translate("Upload the file", "ارفع الملف")}</span>
+                      )}
+                      {x.r.loc ? <div className="sub">{translate(`Legacy note: ${x.r.loc}`, `ملاحظة سابقة: ${x.r.loc}`)}</div> : null}
+                    </td>
                     <td className="mono">{x.r.date}</td>
                     <td className="mono">{x.r.exp}</td>
                   </tr>
@@ -740,8 +789,51 @@ export function Docs() {
   );
 }
 
+/**
+ * "My documents" - every HR user's own employee documents (the checklist documents, the personnel
+ * file, exit documents): see them, submit missing ones, manage the ones they uploaded. The server
+ * scopes this to the user's own linked employee record (services/hr/hrService.js).
+ */
+export function MyDocs() {
+  const { state, reload } = useHr();
+  const { translate } = useLanguage();
+  if (!state) return null;
+  const me = state.me ? state.employees.find((e) => e._id === state.me) : undefined;
+  if (!state.me || !me)
+    return (
+      <>
+        <Top title={translate("My documents", "مستنداتي")} />
+        <Empty title={translate("No employee record linked", "لا يوجد سجل موظف مرتبط")} text={translate("Your portal login is not linked to an employee record yet. Ask HR to link it.", "حساب الدخول غير مرتبط بسجل موظف بعد. اطلب من الموارد البشرية ربطه.")} />
+      </>
+    );
+  // The checklist statuses are not sent to every role (line managers do not get them) - no banner
+  // then, rather than a wrong "everything is missing".
+  const missing = me.docs ? state.lists.DOCS.filter((d) => me.docs?.[d.k]?.st !== "ok" && me.docs?.[d.k]?.st !== "na" && !state.docFiles?.[me._id]?.[`doc:${d.k}`]) : [];
+  return (
+    <>
+      <Top title={translate("My documents", "مستنداتي")} />
+      {missing.length > 0 && (
+        <div className="banner" data-testid="mydocs-missing">
+          {translate(`Still needed: ${missing.map((d) => d.n).join(", ")}.`, `مطلوب: ${missing.map((d) => d.n).join("، ")}.`)}
+        </div>
+      )}
+      <Panel title={translate("My documents", "مستنداتي")} small={translate("Visible only to you and HR.", "مرئية لك وللموارد البشرية فقط.")}>
+        <RecordFiles
+          listUrl={`files/employee/${me._id}`}
+          uploadUrl={`files/employee/${me._id}`}
+          categories={[...employeeDocCategories(state.lists.DOCS, translate), { value: "personnel-file", label: translate("Personnel file", "ملف شؤون الموظف") }]}
+          canUpload
+          emptyText={translate("You have not uploaded any documents yet. Choose the document type, then drop or choose the file.", "لم ترفع أي مستندات بعد. اختر نوع المستند ثم اسحب الملف أو اختره.")}
+          onChanged={reload}
+          testId="mydocs-files"
+        />
+      </Panel>
+    </>
+  );
+}
+
 export function DocModal({ id, k }: { id: string; k: string }) {
-  const { state, call, toast } = useHr();
+  const { state, call, toast, reload } = useHr();
   const { translate } = useLanguage();
   const { close } = useModal();
   const e = useEmp()[id];
@@ -764,8 +856,25 @@ export function DocModal({ id, k }: { id: string; k: string }) {
         />
         <Inp label={translate("Date received", "تاريخ الاستلام")} k="date" f={f} type="date" />
         {d.exp && <Inp label={translate("Expiry date", "تاريخ الانتهاء")} k="exp" f={f} type="date" />}
-        <Inp label={translate("Where it is kept", "مكان الحفظ")} k="loc" f={f} full placeholder={translate("e.g. HR cabinet 1, folder EMP-01 / Drive: HR/Personnel/EMP-01", "مثال: خزانة الموارد البشرية 1، مجلد EMP-01 / المحرك: HR/Personnel/EMP-01")} />
       </div>
+      <RecordFiles
+        listUrl={`files/employee/${id}`}
+        uploadUrl={`files/employee/${id}`}
+        category={`doc:${k}`}
+        canUpload={canEdit(state.role) || state.me === id}
+        title={translate("The document", "المستند")}
+        emptyText={translate("No file uploaded yet.", "لم يُرفع ملف بعد.")}
+        legacyNote={r.loc || undefined}
+        hint={translate("Uploading the document marks it as received.", "رفع المستند يسجله كمُستلم.")}
+        onUploaded={() => {
+          // The server marks the document received on upload - keep this form in step so a Save
+          // right after does not turn it back.
+          f.set("st", "ok");
+          if (!f.v.date) f.set("date", state.today);
+        }}
+        onChanged={reload}
+        testId="doc-files"
+      />
       <div className="row2">
         {canEdit(state.role) && (
           <button className="btn primary" data-testid="hr-save-doc" onClick={() => call("PUT", `employees/${id}/documents/${k}`, f.v).then(() => (toast(translate("Saved", "تم الحفظ")), close()))}>
@@ -862,6 +971,23 @@ export function CandModal({ id }: { id?: string }) {
         <Inp label={translate("Planned start date", "تاريخ البدء المخطط")} k="start" f={f} type="date" />
         <Txt label={translate("Notes", "ملاحظات")} k="notes" f={f} />
       </div>
+      {id ? (
+        <RecordFiles
+          listUrl={`files/candidate/${id}`}
+          uploadUrl={`files/candidate/${id}`}
+          categories={[
+            { value: "cv", label: translate("CV", "السيرة الذاتية") },
+            { value: "offer", label: translate("Offer letter", "خطاب العرض") },
+            { value: "other", label: translate("Other", "أخرى") },
+          ]}
+          canUpload={canEdit(state.role)}
+          title={translate("Candidate documents", "مستندات المرشَّح")}
+          emptyText={translate("No CV or documents uploaded yet.", "لم تُرفع سيرة ذاتية أو مستندات بعد.")}
+          testId="cand-files"
+        />
+      ) : (
+        <div className="sub">{translate("Save the candidate, then upload the CV here.", "احفظ المرشَّح، ثم ارفع السيرة الذاتية هنا.")}</div>
+      )}
       <div className="row2">
         <button className="btn primary" onClick={save}>
           {translate("Save", "حفظ")}

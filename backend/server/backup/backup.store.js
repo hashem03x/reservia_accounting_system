@@ -62,7 +62,9 @@ async function remove({ storage, fileRef }) {
 
 // The collections that hold backup bookkeeping and files: never backed up, never replaced by a
 // restore (a restore must not erase the history of backups and restores, or the files themselves).
-const BOOKKEEPING = new Set(['backups', 'restorelogs', `${BUCKET}.files`, `${BUCKET}.chunks`, 'backupuploads', 'backupuploadchunks']);
+// (attachmentuploads/attachmentuploadchunks: transient staged attachment uploads -
+// services/files/stagedUploadService.js - never business data.)
+const BOOKKEEPING = new Set(['backups', 'restorelogs', `${BUCKET}.files`, `${BUCKET}.chunks`, 'backupuploads', 'backupuploadchunks', 'attachmentuploads', 'attachmentuploadchunks']);
 const STAGING_PREFIX = '__rs_';
 const OLD_PREFIX = '__old_';
 const isBusinessCollection = name => !BOOKKEEPING.has(name) && !name.startsWith('system.') && !name.startsWith(STAGING_PREFIX) && !name.startsWith(OLD_PREFIX) && name !== '__txn_probe';

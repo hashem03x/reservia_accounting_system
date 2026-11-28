@@ -121,7 +121,11 @@ async function state(month, ctx, { withHistory = false } = {}) {
     });
   }
   const full = C.EDIT_ROLES.includes(ctx.role);
+  // HR documents: which employee documents have uploaded files ({ empId: { category: count } }) -
+  // all employees for MD/HR, only their own record for anyone else (services/hr/hrService.js).
+  const docFiles = await require('./hrService').employeeDocumentFiles(ctx); // eslint-disable-line global-require
   const out = {
+    docFiles,
     month, today: L.today, role: ctx.role, me: me ? String(me._id) : null, cfg: engine.cfg, cfgVersion: L.cfgVersion,
     lists: { DEPTS: P.DEPTS, EMP_STATUS: P.EMP_STATUS, EMP_TYPE: P.EMP_TYPE, PAY_METHODS: P.PAY_METHODS, DOCS: P.DOCS, STAGES: P.STAGES, PURPOSES: P.PURPOSES, VISIT_STATUS: P.VISIT_STATUS, ASSET_TYPES: P.ASSET_TYPES, EXPENSE_TYPES: P.EXPENSE_TYPES, CERT_KINDS: P.CERT_KINDS, LEAVE_TYPES: P.LEAVE_TYPES, OT_KINDS: P.OT_KINDS },
     employees,
