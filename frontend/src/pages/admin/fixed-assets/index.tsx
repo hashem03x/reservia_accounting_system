@@ -81,7 +81,7 @@ export default function FixedAssets() {
   const [createModalOpened, { open: openCreateModal, close: closeCreateModal }] = useDisclosure();
   const [runModalOpened, { open: openRunModal, close: closeRunModal }] = useDisclosure();
 
-  const statuses: FixedAssetStatus[] = ["active", "fully_depreciated", "under_maintenance", "disposed"];
+  const statuses: FixedAssetStatus[] = ["active", "fully_depreciated", "under_maintenance", "disposed", "reversed"];
 
   return (
     <AdminLayoutBox

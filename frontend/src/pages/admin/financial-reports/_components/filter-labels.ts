@@ -47,6 +47,7 @@ const VALUE_LABELS: Record<string, [string, string]> = {
   fully_depreciated: ["Fully depreciated", "مهلك بالكامل"],
   under_maintenance: ["Under maintenance", "تحت الصيانة"],
   disposed: ["Disposed", "مستبعد"],
+  reversed: ["Acquisition reversed", "اقتناء معكوس"],
   tangible: ["Tangible", "ملموس"],
   intangible: ["Intangible", "غير ملموس"],
   date: ["Date (oldest first)", "التاريخ (الأقدم أولاً)"],

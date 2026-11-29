@@ -29,7 +29,8 @@ exports.getFixedAsset = asyncHandler(async (req, res, next) => {
   if (!mongoose.Types.ObjectId.isValid(req.params.id)) return next(new ApiError('Invalid fixed asset id', 400));
   const asset = await FixedAsset.findById(req.params.id)
     .populate({ path: 'createdBy', select: 'name' })
-    .populate({ path: 'acquisitionJournalEntry depreciations.journalEntry', select: 'entryNumber' });
+    .populate({ path: 'acquisitionJournalEntry depreciations.journalEntry acquisitionReversedByEntry', select: 'entryNumber' })
+    .populate({ path: 'acquisitionReversedBy', select: 'name' });
   if (!asset) return next(new ApiError('Fixed asset not found', 404));
   res.status(200).json({ status: 'success', data: asset });
 });

@@ -115,6 +115,14 @@ const fixedAssetSchema = Schema(
       type: Date,
     },
     acquisitionJournalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    // Set when the acquisition entry is reversed (Journal Entries -> Reverse): the reversing entry,
+    // its accounting date, who reversed it and when, and the status the asset had before. The asset
+    // and its history are kept; its status becomes 'reversed' and its Book Value 0.
+    acquisitionReversedByEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    acquisitionReversedOn: { type: Date, default: null },
+    acquisitionReversedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    acquisitionReversedAt: { type: Date, default: null },
+    statusBeforeReversal: { type: String, default: null },
     depreciations: { type: [depreciationSchema], default: [] },
     payments: { type: [assetPaymentSchema], default: [] },
     // Incremented by every payment - a payment is only saved if no other one was saved since the

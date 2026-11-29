@@ -125,7 +125,10 @@ async function updateFixedAsset(id, { name, notes, status }, session) {
   if (!asset) throw new ApiError('Fixed asset not found', 404);
   if (name !== undefined) asset.name = name;
   if (notes !== undefined) asset.notes = notes;
-  if (status !== undefined) {
+  if (status !== undefined && !(asset.status === 'reversed' && status === 'reversed')) {
+    // An asset whose acquisition was reversed is no longer on the books - its status cannot be
+    // set back by hand (it would show in the register again with no acquisition behind it).
+    if (asset.status === 'reversed') throw new ApiError('The acquisition of this asset was reversed, so its status cannot be changed. Create the asset again if it was acquired after all.', 400);
     if (!['active', 'under_maintenance', 'disposed'].includes(status)) throw new ApiError(`Status "${status}" cannot be set manually.`, 400);
     // An asset with nothing left to depreciate stays fully depreciated.
     asset.status = status === 'active' && asset.usefulLifeMonths && asset.bookValue <= 0 ? 'fully_depreciated' : status;
@@ -174,7 +177,9 @@ async function applyDepreciationReversal(originalEntryId, reversalEntryId, sessi
       $set: {
         'depreciations.$.reversed': true,
         'depreciations.$.reversedByEntry': reversalEntryId || null,
-        bookValue,
+        // An asset whose acquisition was reversed is off the books - its Book Value stays 0 (only
+        // reachable with data from before acquisition reversals were tracked).
+        bookValue: asset.status === 'reversed' ? 0 : bookValue,
         accumulatedDepreciation,
         ...(asset.status === 'fully_depreciated' && bookValue > 0 ? { status: 'active' } : {}),
       },
@@ -182,6 +187,90 @@ async function applyDepreciationReversal(originalEntryId, reversalEntryId, sessi
     { session }
   );
   return { asset: asset._id, period: record.period, amount: record.amount };
+}
+
+/**
+ * Keeps the Fixed Assets module in line with the ledger when an asset's ACQUISITION entry
+ * (FIXED_ASSET_ACQUISITION) is reversed - the standard journal entry reversal, in the caller's
+ * transaction, right after the mirror entry was posted. Without this the ledger said the asset was
+ * never acquired while the register still carried it at cost, its vendor still owed the full amount
+ * and every monthly run kept depreciating it.
+ *
+ * For each asset acquired by the entry (normally one):
+ *   - it must have no live depreciation and no posted payment: those entries were made on the
+ *     assumption the asset exists, so they are reversed first (refused with the list otherwise -
+ *     the whole reversal then rolls back, nothing is half done);
+ *   - the asset is KEPT (audit trail) with status 'reversed', Book Value 0, the reversing entry,
+ *     its date, who reversed it and the status it had before;
+ *   - the vendor's balance loses what the acquisition added (the entry's credit to Suppliers -
+ *     the mirror entry debits exactly that back).
+ * Claimed with a conditional update, so two concurrent reversals cannot both apply it; a no-op for
+ * an asset already marked reversed. Returns the assets updated.
+ */
+async function applyAcquisitionReversal(originalEntry, reversalEntry, { userId = null } = {}, session) {
+  if (originalEntry.accountingAction !== 'FIXED_ASSET_ACQUISITION') return [];
+  const JournalEntry = require('../../models/accounting/journalEntryModel'); // eslint-disable-line global-require
+  const assets = await FixedAsset.find({ $or: [{ acquisitionJournalEntry: originalEntry._id }, ...(originalEntry.sourceType === 'FIXED_ASSET' && originalEntry.sourceId ? [{ _id: originalEntry.sourceId, acquisitionJournalEntry: null }] : [])] }).session(session || null);
+  const suppliersId = String(await getAccountIdByCode(AutomaticJournalAccountCodes.suppliers, session));
+  const payableReversed = round2(
+    (originalEntry.lines || []).filter(l => String(l.account?._id || l.account) === suppliersId).reduce((s, l) => s + (l.credit || 0) - (l.debit || 0), 0)
+  );
+  const done = [];
+  for (const asset of assets) {
+    if (asset.status === 'reversed' && asset.acquisitionReversedByEntry) continue;
+    // Everything still live against the asset, named in ONE message (so it is not found one at a time).
+    const live = liveDepreciations(asset);
+    const paymentEntryIds = (asset.payments || []).map(p => p.journalEntry).filter(Boolean);
+    // eslint-disable-next-line no-await-in-loop
+    const [depEntries, postedPayments] = await Promise.all([
+      live.length ? JournalEntry.find({ _id: { $in: live.map(d => d.journalEntry) } }).select('entryNumber').session(session || null).lean() : [],
+      paymentEntryIds.length ? JournalEntry.find({ _id: { $in: paymentEntryIds }, status: 'posted' }).select('entryNumber').session(session || null).lean() : [],
+    ]);
+    if (live.length || postedPayments.length) {
+      const numberOf = new Map(depEntries.map(e => [String(e._id), e.entryNumber]));
+      const blockers = [
+        live.length ? `${live.length} posted depreciation entr${live.length > 1 ? 'ies' : 'y'} (${live.map(d => `#${numberOf.get(String(d.journalEntry)) ?? '?'} for ${d.period}`).join(', ')})` : null,
+        postedPayments.length ? `${postedPayments.length} posted payment${postedPayments.length > 1 ? 's' : ''} to the vendor (${postedPayments.map(e => `#${e.entryNumber}`).join(', ')})` : null,
+      ].filter(Boolean);
+      throw new ApiError(
+        `"${asset.name}" has ${blockers.join(' and ')}. Reverse ${live.length ? 'the depreciation (newest first)' : ''}${live.length && postedPayments.length ? ' and ' : ''}${postedPayments.length ? `the payment${postedPayments.length > 1 ? 's' : ''}` : ''} first, then reverse the acquisition.`,
+        400
+      );
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const { matchedCount } = await FixedAsset.updateOne(
+      { _id: asset._id, status: { $ne: 'reversed' }, acquisitionReversedByEntry: null },
+      {
+        $set: {
+          status: 'reversed',
+          statusBeforeReversal: asset.status,
+          bookValue: 0,
+          acquisitionReversedByEntry: reversalEntry?._id || null,
+          acquisitionReversedOn: reversalEntry?.date || new Date(),
+          acquisitionReversedBy: userId,
+          acquisitionReversedAt: new Date(),
+          ...(asset.acquisitionJournalEntry ? {} : { acquisitionJournalEntry: originalEntry._id }),
+        },
+      },
+      { session }
+    );
+    if (matchedCount !== 1) throw new ApiError(`"${asset.name}" was changed by another request during the reversal. Please try again.`, 409);
+    done.push({ asset: asset._id, name: asset.name, vendor: asset.vendor?._id || asset.vendor || null, totalAmount: round2(asset.totalAmount || 0) });
+  }
+  // The vendor balance: what this ONE entry added (its Suppliers credit), taken off once - however
+  // many assets it acquired (each asset's total when the entry has no Suppliers line).
+  const byVendor = new Map();
+  for (const d of done) {
+    if (!d.vendor) continue;
+    const key = String(d.vendor);
+    byVendor.set(key, round2((byVendor.get(key) || 0) + d.totalAmount));
+  }
+  if (payableReversed > 0 && byVendor.size === 1) byVendor.set([...byVendor.keys()][0], payableReversed);
+  for (const [vendorId, amount] of byVendor) {
+    // eslint-disable-next-line no-await-in-loop
+    if (amount > 0) await Vendor.updateOne({ _id: vendorId }, { $inc: { balance: -amount } }, { session });
+  }
+  return done.map(d => ({ asset: d.asset, name: d.name, vendorBalanceReduced: d.vendor ? byVendor.get(String(d.vendor)) || 0 : 0 }));
 }
 
 /**
@@ -257,7 +346,8 @@ async function runDepreciation({ period, userId }, session) {
     const live = liveDepreciations(asset);
     const done = live.find(d => d.period === period);
     let reason = null;
-    if (asset.status === 'disposed') reason = 'Disposed';
+    if (asset.status === 'reversed') reason = 'Acquisition reversed - not on the books';
+    else if (asset.status === 'disposed') reason = 'Disposed';
     else if (!asset.usefulLifeMonths || !asset.accumulatedAccountId || !asset.depreciationAccountId) reason = 'No useful life or depreciation accounts (an asset created before the Fixed Assets module) - not depreciated';
     else if (done) reason = 'Already depreciated for this month';
     else if (!(asset.bookValue > 0) || asset.status === 'fully_depreciated') reason = 'Fully depreciated';
@@ -302,7 +392,7 @@ async function runDepreciation({ period, userId }, session) {
     }
 
     // Earlier months of its life this asset was never depreciated for (each month is its own run).
-    if (asset.usefulLifeMonths && asset.status !== 'disposed' && live.length < asset.usefulLifeMonths) {
+    if (asset.usefulLifeMonths && asset.status !== 'disposed' && asset.status !== 'reversed' && live.length < asset.usefulLifeMonths) {
       const doneMonths = new Set(live.map(d => d.period));
       const firstMonth = periodOf(asset.acquisitionDate);
       const missing = firstMonth < period ? monthsBetween(firstMonth, period).slice(0, -1).filter(m => !doneMonths.has(m)) : [];
@@ -319,4 +409,4 @@ async function runDepreciation({ period, userId }, session) {
 const listDepreciationRuns = (limit = 50) =>
   FixedAssetDepreciationRun.find({}).sort({ createdAt: -1 }).limit(limit).populate({ path: 'createdBy', select: 'name' }).lean();
 
-module.exports = { createFixedAsset, updateFixedAsset, runDepreciation, periodDate, postingDate, applyDepreciationReversal, syncReversedDepreciations, listDepreciationRuns };
+module.exports = { createFixedAsset, updateFixedAsset, runDepreciation, periodDate, postingDate, applyDepreciationReversal, applyAcquisitionReversal, syncReversedDepreciations, listDepreciationRuns };

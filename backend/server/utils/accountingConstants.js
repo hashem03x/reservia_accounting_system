@@ -191,7 +191,9 @@ exports.DefaultProjectSectors = ['Villa', 'Industrials'];
 
 // 'fully_depreciated' is set by the depreciation run once an asset's Book Value reaches 0 - such an
 // asset never receives further depreciation (services/fixedAssets/fixedAssetService.js).
-exports.FixedAssetStatuses = ['active', 'fully_depreciated', 'disposed', 'under_maintenance'];
+// 'reversed': the asset's acquisition entry was reversed (fixedAssetService.js#applyAcquisitionReversal) -
+// the record is kept for the audit trail, but the asset is no longer on the books.
+exports.FixedAssetStatuses = ['active', 'fully_depreciated', 'disposed', 'under_maintenance', 'reversed'];
 
 // Chart of Accounts groups the Fixed Assets module resolves its accounts from - matched by NAME
 // (an account's own name or its parent group's name, parentGroupNameEn / parentAccount), the same

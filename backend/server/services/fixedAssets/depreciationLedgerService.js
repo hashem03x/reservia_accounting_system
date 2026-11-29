@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const JournalEntry = require('../../models/accounting/journalEntryModel');
 const FixedAsset = require('../../models/fixedAssets');
 
@@ -33,18 +34,44 @@ async function depreciationInPeriod(start, end) {
 }
 
 /**
+ * The reversals, dated on or before `end` (any date when omitted), of the assets' ACQUISITION
+ * entries, keyed by acquisition entry id -> { _id, date, entryNumber }. Read from the ledger, not
+ * from the asset's own reversal fields, so an acquisition reversed before the Fixed Assets module
+ * followed reversals is also seen - from that date the asset is no longer on the books.
+ */
+async function acquisitionReversals(assets, end = null) {
+  const ids = [...new Set(assets.map(a => a.acquisitionJournalEntry && String(a.acquisitionJournalEntry._id || a.acquisitionJournalEntry)).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const reversals = await JournalEntry.collection
+    .find(
+      { reversalOfEntry: { $in: ids.map(id => new mongoose.Types.ObjectId(id)) }, status: LEDGER, ...(end ? { date: { $lte: end } } : {}) },
+      { projection: { date: 1, entryNumber: 1, reversalOfEntry: 1 } }
+    )
+    .toArray();
+  return new Map(reversals.map(r => [String(r.reversalOfEntry), r]));
+}
+
+/** Whether the asset's acquisition is reversed in `reversals` (from acquisitionReversals). */
+const acquisitionReversedIn = (asset, reversals) => !!asset.acquisitionJournalEntry && reversals.has(String(asset.acquisitionJournalEntry._id || asset.acquisitionJournalEntry));
+
+/**
  * Net book value of the assets at `end`: cost less the depreciation posted up to that date (net of
  * reversals up to that date). An asset created before the Fixed Assets module, with no depreciation
- * entries, keeps its recorded Book Value.
+ * entries, keeps its recorded Book Value. An asset whose acquisition was reversed on or before `end`
+ * is not on the books and counts 0.
  */
 async function netBookValueAsOf(end, assetFilter = {}) {
   const [assets, { entries, reversals }] = await Promise.all([FixedAsset.find(assetFilter).lean(), depreciationMovements({ end })]);
+  const acquisitionsReversed = await acquisitionReversals(assets, end);
   const amountByEntry = new Map(entries.map(e => [String(e._id), e.totalDebit || 0]));
   const reversedAmount = new Map();
   reversals.forEach(r => reversedAmount.set(String(r.reversalOfEntry), (reversedAmount.get(String(r.reversalOfEntry)) || 0) + (r.totalDebit || 0)));
   return round2(
     assets.reduce((sum, asset) => {
+      if (acquisitionReversedIn(asset, acquisitionsReversed)) return sum;
       const records = asset.depreciations || [];
+      // Book Value is 0 once the acquisition is reversed; before the reversal date it was at cost.
+      if (!records.length && asset.status === 'reversed' && typeof asset.price === 'number') return sum + asset.price;
       if (!records.length || typeof asset.price !== 'number') return sum + (asset.bookValue || 0);
       const accumulated = records.reduce((s, d) => s + (amountByEntry.get(String(d.journalEntry)) || 0) - (reversedAmount.get(String(d.journalEntry)) || 0), 0);
       return sum + Math.max(0, asset.price - accumulated);
@@ -52,4 +79,4 @@ async function netBookValueAsOf(end, assetFilter = {}) {
   );
 }
 
-module.exports = { depreciationInPeriod, netBookValueAsOf };
+module.exports = { depreciationInPeriod, netBookValueAsOf, acquisitionReversals, acquisitionReversedIn };

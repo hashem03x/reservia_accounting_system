@@ -8,7 +8,7 @@ import handleRequest from "@/utils/helpers/handle-request";
 import { formatDate } from "@/utils/helpers/date-formaters";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import paths from "@/utils/constants/paths";
-import { Badge, Button, Table, Tabs } from "@mantine/core";
+import { Alert, Badge, Button, Table, Tabs } from "@mantine/core";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
@@ -84,6 +84,27 @@ export default function FixedAssetDetail() {
         ),
       }}
     >
+      {asset.status === "reversed" && (
+        <Alert color="dark" variant="light" mb="md" title={translate("Acquisition reversed", "تم عكس الاقتناء")}>
+          <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
+            {translate("The acquisition entry", "قيد الاقتناء")}
+            <JournalEntryLink entry={asset.acquisitionJournalEntry} />
+            {translate("was reversed by", "تم عكسه بالقيد")}
+            <JournalEntryLink entry={asset.acquisitionReversedByEntry} />
+            {asset.acquisitionReversedOn ? `${translate("on", "بتاريخ")} ${formatDate(asset.acquisitionReversedOn, language)}` : ""}
+            {asset.acquisitionReversedBy && typeof asset.acquisitionReversedBy === "object"
+              ? `${translate("by", "بواسطة")} ${asset.acquisitionReversedBy.name}`
+              : ""}
+            .
+          </div>
+          <div className="mt-1">
+            {translate(
+              "The asset is no longer on the books: its Book Value is 0, it is left out of the register and the balance sheet from that date, and it is not depreciated. The record is kept for the audit trail.",
+              "لم يعد الأصل في الدفاتر: قيمته الدفترية صفر، ويُستبعد من السجل والميزانية من ذلك التاريخ، ولا يتم إهلاكه. يُحتفظ بالسجل لأغراض التدقيق."
+            )}
+          </div>
+        </Alert>
+      )}
       <Tabs defaultValue="details" keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="details">{translate("Details", "التفاصيل")}</Tabs.Tab>

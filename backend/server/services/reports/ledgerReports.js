@@ -9,6 +9,7 @@ const ApiError = require('../../utils/apiError');
 const { isPaymentAccountEligible } = require('../../utils/accountingConstants');
 const C = require('./reportCommon');
 const { financialPosition } = require('./financialStatements');
+const { acquisitionReversals, acquisitionReversedIn } = require('../fixedAssets/depreciationLedgerService');
 const { customerBalances, supplierBalances } = require('./partyReports');
 
 const { round2, col, check, note, summaryItem, L } = C;
@@ -177,8 +178,11 @@ function accumulatedAsOf(asset, ledger, end) {
 
 async function loadAssets(query) {
   const filter = {};
-  const status = C.enumParam(query.assetStatus, 'asset status', ['active', 'fully_depreciated', 'disposed', 'under_maintenance']);
-  if (status) filter.status = status;
+  const status = C.enumParam(query.assetStatus, 'asset status', ['active', 'fully_depreciated', 'disposed', 'under_maintenance', 'reversed']);
+  // An asset whose acquisition was reversed after the as-of date was still on the books then, with
+  // the status it had before: it matches that status too (each report applies the date itself).
+  if (status === 'reversed') filter.status = 'reversed';
+  else if (status) filter.$or = [{ status }, { status: 'reversed', statusBeforeReversal: status }];
   const assetClass = C.enumParam(query.assetClass, 'asset class', ['tangible', 'intangible']);
   if (assetClass) filter.assetClass = assetClass;
   const vendor = C.objectIdParam(query.vendor, 'vendor');
@@ -191,7 +195,11 @@ async function fixedAssetRegister(query) {
   const { asOf, end } = C.resolveAsOf(query);
   const all = await loadAssets(query);
   // An asset counts from its Asset Date; legacy assets (created before the module, no date) are listed and flagged.
-  const assets = all.filter(a => !a.acquisitionDate || new Date(a.acquisitionDate) <= end);
+  // One whose acquisition entry was reversed on or before the as-of date is no longer on the books:
+  // left out of the register (and its totals), or listed alone - at 0 - when filtering on "Reversed".
+  const reversedByEnd = await acquisitionReversals(all, end);
+  const wantReversed = query.assetStatus === 'reversed';
+  const assets = all.filter(a => (!a.acquisitionDate || new Date(a.acquisitionDate) <= end) && acquisitionReversedIn(a, reversedByEnd) === wantReversed);
   const ledger = await depreciationLedger(assets, end);
   const acquisitions = await JournalEntry.collection
     .find({ _id: { $in: toIds(assets.map(a => C.idOf(a.acquisitionJournalEntry))) } }, { projection: { entryNumber: 1, status: 1 } })
@@ -202,6 +210,25 @@ async function fixedAssetRegister(query) {
     const legacy = !a.assetAccountId || typeof a.price !== 'number';
     const accumulated = legacy ? null : accumulatedAsOf(a, ledger, end);
     const acquisition = acquisitionById.get(C.idOf(a.acquisitionJournalEntry));
+    const reversal = reversedByEnd.get(C.idOf(a.acquisitionJournalEntry));
+    if (reversal) {
+      return {
+        name: a.name,
+        assetClass: CLASS_LABEL[a.assetClass]?.en || null,
+        assetClassAr: CLASS_LABEL[a.assetClass]?.ar || null,
+        acquisitionDate: a.acquisitionDate || null,
+        cost: 0,
+        assetAccount: accText(a.assetAccountId),
+        accumulatedAccount: accText(a.accumulatedAccountId),
+        accumulated: legacy ? null : accumulated,
+        netBookValue: 0,
+        status: 'reversed',
+        vendor: a.vendor ? `${a.vendor.vendorNumber ?? ''} - ${a.vendor.name}` : null,
+        acquisitionEntry: acquisition ? `${acquisition.entryNumber} (reversed by ${reversal.entryNumber})` : null,
+        _rowType: 'muted',
+        _links: { name: { kind: 'fixedAsset', id: String(a._id) }, ...(acquisition ? { acquisitionEntry: { kind: 'journalEntry', id: String(acquisition._id) } } : {}), ...(a.vendor ? { vendor: { kind: 'vendor', id: String(a.vendor._id) } } : {}) },
+      };
+    }
     return {
       name: a.name,
       assetClass: CLASS_LABEL[a.assetClass]?.en || (legacy ? 'Legacy asset' : null),
@@ -212,7 +239,8 @@ async function fixedAssetRegister(query) {
       accumulatedAccount: accText(a.accumulatedAccountId),
       accumulated,
       netBookValue: legacy ? (typeof a.bookValue === 'number' ? a.bookValue : null) : round2(a.price - accumulated),
-      status: a.status || null,
+      // Reversed after the as-of date: on the books then, with the status it had.
+      status: (a.status === 'reversed' ? a.statusBeforeReversal || 'active' : a.status) || null,
       vendor: a.vendor ? `${a.vendor.vendorNumber ?? ''} - ${a.vendor.name}` : null,
       acquisitionEntry: acquisition ? acquisition.entryNumber : null,
       _rowType: legacy ? 'muted' : undefined,
@@ -268,8 +296,8 @@ async function fixedAssetRegister(query) {
     ],
     notes: [
       note(
-        'Cost is the acquisition cost posted with the asset (excluding VAT). Accumulated depreciation/amortization is rebuilt from the asset\'s depreciation journal entries dated on or before the as-of date, less those reversed by then. Net book value = cost − accumulated. Assets created before the Fixed Assets module ("Legacy asset") have no acquisition entry or accounts: their cost is not available and their stored book value is shown.',
-        'التكلفة هي تكلفة الاقتناء المرحلة مع الأصل (بدون ضريبة القيمة المضافة). يُحتسب مجمع الإهلاك/الاستهلاك من قيود الإهلاك المؤرخة حتى التاريخ المحدد مطروحاً منها ما تم عكسه حتى ذلك التاريخ. صافي القيمة الدفترية = التكلفة − المجمع. الأصول المنشأة قبل وحدة الأصول الثابتة ("أصل قديم") ليس لها قيد اقتناء أو حسابات: التكلفة غير متاحة وتظهر قيمتها الدفترية المسجلة.'
+        'Cost is the acquisition cost posted with the asset (excluding VAT). Accumulated depreciation/amortization is rebuilt from the asset\'s depreciation journal entries dated on or before the as-of date, less those reversed by then. Net book value = cost − accumulated. Assets created before the Fixed Assets module ("Legacy asset") have no acquisition entry or accounts: their cost is not available and their stored book value is shown. An asset whose acquisition entry was reversed on or before the as-of date is not on the books and is left out (filter on status "Reversed" to list those, at 0).',
+        'التكلفة هي تكلفة الاقتناء المرحلة مع الأصل (بدون ضريبة القيمة المضافة). يُحتسب مجمع الإهلاك/الاستهلاك من قيود الإهلاك المؤرخة حتى التاريخ المحدد مطروحاً منها ما تم عكسه حتى ذلك التاريخ. صافي القيمة الدفترية = التكلفة − المجمع. الأصول المنشأة قبل وحدة الأصول الثابتة ("أصل قديم") ليس لها قيد اقتناء أو حسابات: التكلفة غير متاحة وتظهر قيمتها الدفترية المسجلة. الأصل الذي عُكس قيد اقتنائه في التاريخ المحدد أو قبله لم يعد في الدفاتر ويُستبعد (اختر الحالة "معكوس" لعرضه بقيمة صفر).'
       ),
     ],
   };

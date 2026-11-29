@@ -275,6 +275,7 @@ export default function ReportFilters({
             ["fully_depreciated", "Fully depreciated", "مهلك بالكامل"],
             ["under_maintenance", "Under maintenance", "تحت الصيانة"],
             ["disposed", "Disposed", "مستبعد"],
+            ["reversed", "Acquisition reversed", "اقتناء معكوس"],
           ])}
           clearable
         />

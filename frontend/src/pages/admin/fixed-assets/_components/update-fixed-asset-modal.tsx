@@ -62,6 +62,13 @@ export default function UpdateFixedAssetModal({
         <TextInput label={translate("Asset Name", "اسم الأصل")} value={name} onChange={(e) => setName(e.target.value)} required />
         <Select
           label={translate("Status", "الحالة")}
+          // The acquisition was reversed: the asset is off the books and its status is fixed.
+          disabled={asset.status === "reversed"}
+          description={
+            asset.status === "reversed"
+              ? translate("The acquisition entry was reversed, so the status cannot be changed.", "تم عكس قيد الاقتناء، لذا لا يمكن تغيير الحالة.")
+              : undefined
+          }
           value={status}
           onChange={(v) => v && setStatus(v as FixedAssetStatus)}
           data={[...new Set<FixedAssetStatus>([status, ...settable])].map((s) => ({ value: s, label: statusLabel(s), disabled: !settable.includes(s) }))}

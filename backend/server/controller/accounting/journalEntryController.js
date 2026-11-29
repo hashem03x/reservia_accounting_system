@@ -510,6 +510,13 @@ const reverseJournalEntry = asyncHandler(async (req, res, next) => {
         // eslint-disable-next-line global-require
         await require('../../services/fixedAssets/fixedAssetService').applyDepreciationReversal(currentOriginal._id, reversal._id, session);
       }
+      // A reversed acquisition takes the asset off the books in the Fixed Assets module too (status
+      // 'reversed', Book Value 0, vendor balance) - refused, and the whole reversal rolled back, while
+      // the asset still has live depreciation or payments (fixedAssetService.js#applyAcquisitionReversal).
+      if (currentOriginal.accountingAction === 'FIXED_ASSET_ACQUISITION') {
+        // eslint-disable-next-line global-require
+        await require('../../services/fixedAssets/fixedAssetService').applyAcquisitionReversal(currentOriginal, reversal, { userId: req.user._id }, session);
+      }
       // A reversed vendor payment stops counting as paid on its Purchase Order / Expense, and the
       // vendor and warehouse balances it moved are restored.
       // eslint-disable-next-line global-require

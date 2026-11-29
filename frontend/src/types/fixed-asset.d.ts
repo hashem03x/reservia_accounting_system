@@ -1,7 +1,8 @@
 import { ChartOfAccountRef } from "./orders";
 import { VatTreatmentValue } from "@/utils/constants/vat-treatment";
 
-export type FixedAssetStatus = "active" | "fully_depreciated" | "disposed" | "under_maintenance";
+// "reversed": the acquisition journal entry was reversed - kept for history, no longer on the books.
+export type FixedAssetStatus = "active" | "fully_depreciated" | "disposed" | "under_maintenance" | "reversed";
 // Derived from the asset account's Chart of Accounts group: Property, Plant & Equipment
 // (depreciated) or Intangible Assets (amortized).
 export type FixedAssetClass = "tangible" | "intangible";
@@ -44,6 +45,12 @@ export interface FixedAsset {
   acquisitionJournalEntry?: string | JournalEntryRef | null;
   depreciations?: FixedAssetDepreciation[];
   status?: FixedAssetStatus;
+  // Set when the acquisition entry was reversed (status "reversed").
+  acquisitionReversedByEntry?: string | JournalEntryRef | null;
+  acquisitionReversedOn?: string | null;
+  acquisitionReversedBy?: string | { _id: string; name: string } | null;
+  acquisitionReversedAt?: string | null;
+  statusBeforeReversal?: FixedAssetStatus | null;
   // Only on assets created before the Fixed Assets module.
   warehouseId?: { _id: string; name: string } | null;
   notes?: string;

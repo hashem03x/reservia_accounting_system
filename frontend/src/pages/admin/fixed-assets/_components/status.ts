@@ -6,6 +6,7 @@ export const fixedAssetStatusColors: Record<FixedAssetStatus, string> = {
   fully_depreciated: "gray",
   under_maintenance: "yellow",
   disposed: "red",
+  reversed: "dark",
 };
 
 export function useFixedAssetStatusLabel() {
@@ -16,5 +17,6 @@ export function useFixedAssetStatusLabel() {
       fully_depreciated: translate("Fully Depreciated", "مهلك بالكامل"),
       under_maintenance: translate("Under Maintenance", "تحت الصيانة"),
       disposed: translate("Disposed", "مستبعد"),
+      reversed: translate("Acquisition Reversed", "اقتناء معكوس"),
     })[status];
 }
