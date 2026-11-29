@@ -53,12 +53,14 @@ function applyManualOverrides(lines, overridesByComponent = {}) {
 }
 
 async function buildOnGridCatalog(country, region) {
-  const [pvItems, invItems, dcItems, brkItems, adbItems] = await Promise.all([
+  const [pvItems, invItems, dcItems, brkItems, adbItems, acItems, lugItems] = await Promise.all([
     priceBook.getItemsByCategory('PV Modules'),
     priceBook.getItemsByCategory('On-Grid Inverter'),
     priceBook.getItemsByCategory('DC Cable'),
     priceBook.getItemsByCategory('AC Breaker'),
     priceBook.getItemsByCategory('AC Distribution Board'),
+    priceBook.getItemsByCategory('AC Cable'),
+    priceBook.getItemsByCategory('Cable Lug'),
   ]);
   const rates = usesRatesMatrix(country) ? ratesMatrix.toEngineCatalogShape(await ratesMatrix.getActiveRatesConfig(country)) : {};
   return {
@@ -67,6 +69,10 @@ async function buildOnGridCatalog(country, region) {
     DC_CABLES: priceBook.toDcCableShape(dcItems),
     AC_BREAKERS: priceBook.toAcBreakerShape(brkItems),
     AC_DISTRIBUTION_BOARDS: priceBook.toAcDistributionBoardShape(adbItems),
+    // AC parallel-run sizing: Price Book AC cables with size + rated current + price are the
+    // candidates (onGridEngine.js#acCableCandidates); without any, the reference table below is used.
+    AC_CABLES: priceBook.toAcCableShape(acItems),
+    CABLE_LUGS: priceBook.toCableLugShape(lugItems),
     // The AC-cable HP/length matrix and cable-tray roll prices have no per-project variability in
     // either source workbook (they're universal engineering reference tables, not a priced
     // catalog an admin edits item-by-item) - reused directly from the static extraction.
@@ -91,7 +97,21 @@ async function buildOnGridCatalog(country, region) {
   };
 }
 
-async function runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings = null }) {
+/**
+ * The engineering input as it is calculated and stored: "AC Parallel Runs" normalised (blank ->
+ * null = automatic, "3" -> 3) or refused (0, 7, negative, decimal, text). On-Grid / Utility only;
+ * every other category's input is returned unchanged.
+ */
+function normalizeEngineeringInput(category, engineeringInput) {
+  if (!(category === 'On-Grid C&I' || category === 'Utility Scale') || !engineeringInput || typeof engineeringInput !== 'object') return engineeringInput;
+  if (!('acParallelRuns' in engineeringInput)) return engineeringInput;
+  const parsed = onGrid.parseAcParallelRuns(engineeringInput.acParallelRuns);
+  if (parsed.error) throw new ApiError(parsed.error, 400);
+  return { ...engineeringInput, acParallelRuns: parsed.value };
+}
+
+async function runOnGridOrUtility({ category, engineeringInput: rawInput, country, region, manualOverrides, engineSettings = null }) {
+  const engineeringInput = normalizeEngineeringInput(category, rawInput);
   const catalog = await buildOnGridCatalog(country, region);
   const module_ = await priceBook.resolvePvModule(catalog.PV_MODULES, engineeringInput.pvModuleModel);
   const siteCosts = engineeringInput.siteCrew > 0 && engineeringInput.siteDays > 0
@@ -129,10 +149,16 @@ async function runOnGridOrUtility({ category, engineeringInput, country, region,
     'DC Solar Cable': d.dcCable && pick(catalog.DC_CABLES, c => c.brand === d.dcCable.brand && c.sizeMm2 === d.dcCable.cableSizeMm2),
     'AC Circuit Breaker': d.breaker && pick(catalog.AC_BREAKERS, b => b.ratingA === d.breaker.ratingA && b.type === d.breaker.type),
     'AC Distribution Board': d.adb && pick(catalog.AC_DISTRIBUTION_BOARDS, b => b.dimensionsCm === d.adb.dimensionsCm),
+    // A Price Book cable (not the reference table); its price only when no per-metre override applies.
+    'AC Cable': d.acCable && d.acCable.cableKey && !(engineeringInput.acPricePerMOverride > 0) ? pick(catalog.AC_CABLES, c => c.key === d.acCable.cableKey) : null,
+    'AC Cable Lugs': d.acLugs && d.acLugs.lug ? pick(catalog.CABLE_LUGS, l => l.key === d.acLugs.lug.key) : null,
   };
   const priced = result.boq.lines.map(l => {
     const src = sourceFor[l.component];
-    return src && src.priceInfo ? { ...l, ...linePriceFields(src.priceInfo, src.key) } : l;
+    if (src && src.priceInfo) return { ...l, ...linePriceFields(src.priceInfo, src.key) };
+    // Price Book cable priced by the per-metre override: still linked to its item (ERP product match).
+    if (l.component === 'AC Cable' && d.acCable && d.acCable.cableKey) return { ...l, materialItemKey: d.acCable.cableKey };
+    return l;
   });
   const lines = applyManualOverrides(priced, manualOverrides);
   const boqTotal = lines.reduce((s, l) => s + (l.total || 0), 0);
@@ -426,4 +452,62 @@ function priceBoq({ boqTotal, kWp, vatPct, levers = {}, discountAuthorityPct = n
   return pricing;
 }
 
-module.exports = { buildBoq, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines };
+/**
+ * Server-side check of a revision's AC cable sizing before Stage 1 (approvalService.js): the stored
+ * result must be a successful parallel-run sizing, reproduce exactly from the stored engineering
+ * inputs with the CURRENT Pricing Config grouping factors, Rates derating and Price Book cables (so a
+ * stale or hand-edited result cannot be approved), use a cable that still exists with a rating, clear
+ * the breaker, and the BOQ must carry its quantities. Returns { applicable, ok, problems[] }.
+ */
+async function verifyAcCableSizing(revision, project) {
+  const category = project && project.category;
+  if (!(category === 'On-Grid C&I' || category === 'Utility Scale')) return { applicable: false, ok: true, problems: [] };
+  const er = revision.engineeringResult || {};
+  const ei = revision.engineeringInput || {};
+  const ac = er.acCable;
+  const fail = list => ({ applicable: true, ok: false, problems: list });
+  if (!ac) return fail(['The revision has no AC cable sizing result - recalculate it on the Engineering Input tab.']);
+  if (ac.sizingVersion !== onGrid.AC_SIZING_VERSION) return fail(['The revision was calculated before AC parallel-run sizing - recalculate it on the Engineering Input tab.']);
+  const problems = [];
+  if (ac.protectionOk === false || ac.error || !ac.cableSize) problems.push(`The AC cable sizing failed: ${ac.error || ac.flag || 'no cable selected'}`);
+  if (!(ac.ampacityA > 0)) problems.push('The selected AC cable has no rated current.');
+  if (ac.breakerRatingA > 0 && !(ac.effectiveCapacityA >= ac.breakerRatingA)) problems.push(`The AC cable's effective capacity (${ac.effectiveCapacityA} A) does not satisfy the ${ac.breakerRatingA} A breaker.`);
+  if (problems.length) return fail(problems);
+
+  const parsed = onGrid.parseAcParallelRuns(ei.acParallelRuns);
+  if (parsed.error) return fail([parsed.error]);
+  if ((parsed.value ?? null) !== (ac.requestedParallelRuns ?? null) || Number(ei.acLengthM) !== Number(ac.routeLengthM)) {
+    problems.push('The AC cable sizing does not match the stored engineering inputs - recalculate.');
+  }
+  // eslint-disable-next-line global-require
+  const settingsNow = dealEngineSettings.engineSettings(await require('./pricingConfigService').getActiveConfig());
+  const catalog = await buildOnGridCatalog(canonicalCountry(project.country) || project.country, project.region);
+  const redo = er.inverter && er.breaker
+    ? onGrid.sizeAcCable({
+      inverterRatedKw: er.inverter.ratedKw, acLengthM: ei.acLengthM, overridePricePerM: ei.acPricePerMOverride, catalog,
+      breakerRatingA: er.breaker.ratingA, parallelRuns: parsed.value, groupingFactors: settingsNow.acCable && settingsNow.acCable.groupingFactors,
+    })
+    : null;
+  if (!redo) problems.push('The revision has no inverter/breaker result to verify the AC cable against - recalculate.');
+  else if (redo.protectionOk === false) problems.push(`With the current Pricing Config and Price Book the AC cable sizing fails: ${redo.error || redo.flag}`);
+  else if (redo.parallelRuns !== ac.parallelRuns || redo.cableSize !== ac.cableSize || (redo.cableKey || null) !== (ac.cableKey || null) || redo.groupingFactor !== ac.groupingFactor || redo.effectiveCapacityA !== ac.effectiveCapacityA) {
+    problems.push(`The stored AC cable sizing (${ac.parallelRuns} x ${ac.cableSize}, grouping factor ${ac.groupingFactor}) no longer matches the current grouping factors, derating or Price Book cables (now ${redo.parallelRuns} x ${redo.cableSize}, grouping factor ${redo.groupingFactor}) - recalculate.`);
+  }
+  if (ac.cableSource === 'priceBook') {
+    const MaterialItem = require('../../models/commercial/materialItemModel'); // eslint-disable-line global-require
+    if (!(await MaterialItem.exists({ key: ac.cableKey, archived: false }))) problems.push(`The selected AC cable (${ac.cableKey}) is no longer in the Price Book.`);
+  } else if (!(catalog.AC_CABLE_SIZES || []).includes(ac.cableSize)) problems.push(`The selected AC cable (${ac.cableSize}) is not in the reference table.`);
+
+  // The BOQ must carry the configuration: total metres (an override may add, never remove) and lugs.
+  const circuits = ac.circuits || er.inverterQty || 1;
+  const runsText = `${ei.acLengthM} m route x ${ac.parallelRuns} run${ac.parallelRuns > 1 ? 's' : ''}${circuits > 1 ? ` x ${circuits} circuits` : ''}`;
+  const cableLine = (revision.boqLines || []).find(l => l.component === 'AC Cable');
+  const expectedMetres = Math.round(Number(ei.acLengthM) * ac.parallelRuns * circuits * 1000) / 1000;
+  if (!cableLine || !(cableLine.qty >= expectedMetres - 1e-6)) problems.push(`The BOQ AC Cable quantity (${cableLine ? cableLine.qty : 'missing'} m) is below the ${expectedMetres} m the sizing requires (${runsText}).`);
+  const lugLine = (revision.boqLines || []).find(l => l.component === 'AC Cable Lugs');
+  const expectedLugs = ac.parallelRuns * 2 * circuits;
+  if (!lugLine || !(lugLine.qty >= expectedLugs)) problems.push(`The BOQ AC Cable Lugs quantity (${lugLine ? lugLine.qty : 'missing'}) is below the ${expectedLugs} lug sets the sizing requires.`);
+  return { applicable: true, ok: !problems.length, problems };
+}
+
+module.exports = { buildBoq, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };

@@ -21,6 +21,10 @@ const REGIONS = [
 
 type Num = number | "";
 
+const RUNS = [1, 2, 3, 4, 5, 6] as const;
+// Used only when a configuration predates the grouping factors (the backend returns them merged anyway).
+const DEFAULT_GROUPING: Record<number, number> = { 1: 1, 2: 0.88, 3: 0.82, 4: 0.77, 5: 0.77, 6: 0.77 };
+
 /**
  * Deal Engine Changes Required (12 Nov 2026) - the engine rules that are configuration, not code:
  * C1 MC4 rule and price, C2 accessories rate (the two MD decisions, defaulting to today's
@@ -46,6 +50,9 @@ export default function EngineSettingsCard({ engine, canManage, onSaved }: { eng
   const [flagBelow, setFlagBelow] = useState<Num>(engine.dcAcRatio.flagBelow);
   const [flagAbove, setFlagAbove] = useState<Num>(engine.dcAcRatio.flagAbove);
   const [fx, setFx] = useState<Record<string, Num>>({ USD: engine.fxRatesEgp?.USD ?? "", EUR: engine.fxRatesEgp?.EUR ?? "", CNY: engine.fxRatesEgp?.CNY ?? "" });
+  // AC parallel runs: grouping factor per number of runs (all six required, each > 0 and <= 1).
+  const [grouping, setGrouping] = useState<Record<number, Num>>(() => Object.fromEntries(RUNS.map((n) => [n, engine.acCable?.groupingFactors?.[n] ?? DEFAULT_GROUPING[n]])));
+  const groupingError = RUNS.find((n) => { const v = grouping[n]; return v === "" || !(Number(v) > 0) || Number(v) > 1; });
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -53,8 +60,12 @@ export default function EngineSettingsCard({ engine, canManage, onSaved }: { eng
   useEffect(() => setMessage(null), [engine]);
 
   async function save() {
-    setSaving(true);
     setMessage(null);
+    if (groupingError !== undefined) {
+      setMessage({ ok: false, text: translate(`Enter a grouping factor above 0 and no greater than 1 for ${groupingError} parallel run(s) - all six are required.`, `أدخل معامل تجميع أكبر من 0 ولا يزيد عن 1 لعدد ${groupingError} من المسارات - القيم الست مطلوبة.`) });
+      return;
+    }
+    setSaving(true);
     try {
       await privateRequest({
         url: "commercial/pricing-config",
@@ -71,6 +82,7 @@ export default function EngineSettingsCard({ engine, canManage, onSaved }: { eng
             twoPhaseEscalation: { first: tpFirst / 100, years: tpYears, then: tpThen / 100 },
             dcAcRatio: { min: dcMin, max: dcMax, flagBelow, flagAbove },
             fxRatesEgp: Object.fromEntries(Object.entries(fx).map(([c, v]) => [c, v === "" ? null : v])),
+            acCable: { groupingFactors: Object.fromEntries(RUNS.map((n) => [n, grouping[n] === "" ? null : Number(grouping[n])])) },
           },
         },
       });
@@ -127,6 +139,40 @@ export default function EngineSettingsCard({ engine, canManage, onSaved }: { eng
             <PctInput label={translate("Phase 1 (C9)", "المرحلة 1")} value={tpFirst} onChange={setTpFirst} disabled={dis} />
             <NumberInput label={translate("years", "سنوات")} value={tpYears} onChange={(v) => setTpYears(v === "" ? "" : Number(v))} min={1} max={24} disabled={dis} />
             <PctInput label={translate("then", "ثم")} value={tpThen} onChange={setTpThen} disabled={dis} />
+          </div>
+        </div>
+
+        <div data-testid="grouping-factors">
+          <h4 className="mb-1 text-sm font-semibold">{translate("AC cable grouping factors by number of parallel runs", "معاملات التجميع لكابلات التيار المتردد حسب عدد المسارات المتوازية")}</h4>
+          <Alert color="orange" variant="light" p="xs" mb="xs">
+            {translate(
+              "Grouping factors are initial typical values for cables touching on a tray. Engineering must confirm the applicable correction factors against IEC 60364-5-52 and the cable manufacturer's datasheet before approving the design.",
+              "معاملات التجميع قيم أولية نموذجية لكابلات متلامسة على حامل كابلات. يجب على الفريق الهندسي التحقق من معاملات التصحيح المطبقة وفق IEC 60364-5-52 ونشرة بيانات الشركة المصنعة للكابل قبل اعتماد التصميم.",
+            )}
+          </Alert>
+          <p className="mb-2 text-xs text-gray-500">
+            {translate(
+              "Sizing rule: runs x cable rated current x 0.8 derating x grouping factor >= breaker rating. Each value must be above 0 and no greater than 1; new calculations use the saved values.",
+              "قاعدة التحديد: عدد المسارات × التيار المقنن للكابل × 0.8 × معامل التجميع ≥ تيار القاطع. كل قيمة يجب أن تكون أكبر من 0 ولا تزيد عن 1؛ الحسابات الجديدة تستخدم القيم المحفوظة.",
+            )}
+          </p>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+            {RUNS.map((n) => (
+              <NumberInput
+                key={n}
+                size="xs"
+                label={translate(`${n} run${n > 1 ? "s" : ""}`, `${n} مسار`)}
+                value={grouping[n]}
+                onChange={(v) => setGrouping((p) => ({ ...p, [n]: v === "" ? "" : Number(v) }))}
+                min={0.01}
+                max={1}
+                step={0.01}
+                decimalScale={3}
+                error={groupingError === n ? " " : undefined}
+                disabled={dis}
+                data-testid={`grouping-factor-${n}`}
+              />
+            ))}
           </div>
         </div>
 

@@ -52,6 +52,8 @@ export type ApprovalWorkflowStage = {
   revisionNumber: number | null;
   canAct: boolean;
   cannotActReason: string | null;
+  // Stage 1: why Approve is refused (server AC cable sizing check); returning the deal stays possible.
+  approveBlockedReason?: string | null;
 };
 export type ApprovalWorkflowView = {
   revisionId: string;
@@ -141,6 +143,8 @@ export type DealEngineSettings = {
   inverterReplacementYear: number;
   twoPhaseEscalation: { first: number; years: number; then: number };
   fxRatesEgp?: { USD: number | null; EUR: number | null; CNY: number | null };
+  // AC parallel runs: grouping factor per number of runs (1-6).
+  acCable?: { groupingFactors: Record<number, number> };
 };
 
 export type PricingConfigApplied = {

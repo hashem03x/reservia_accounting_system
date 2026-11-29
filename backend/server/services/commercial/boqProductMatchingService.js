@@ -79,7 +79,7 @@ function matchLineToProduct(line, { productById, materialByKey, fuzzyCandidates 
     return { product: null, ambiguous: [], reason: 'unlinked' };
   }
 
-  const byDescription = fuzzyCandidates(String(line.description || '').toLowerCase().trim());
+  const byDescription = fuzzyCandidates(String(line.matchText || line.description || '').toLowerCase().trim());
   const candidates = byDescription.length ? byDescription : fuzzyCandidates(String(line.component || '').toLowerCase().trim());
   if (candidates.length === 1) return { product: candidates[0], ambiguous: [], reason: null };
   if (candidates.length > 1) return { product: null, ambiguous: candidates, reason: 'ambiguous' };

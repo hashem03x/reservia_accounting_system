@@ -25,6 +25,11 @@ const ENGINE_DEFAULTS = Object.freeze({
   // C3 - inverter loading: choose the smallest Price Book inverter giving DC/AC in [min, max];
   // flag below `flagBelow` or above `flagAbove` on the Design tab.
   dcAcRatio: { min: 1.1, max: 1.3, flagBelow: 1.0, flagAbove: 1.35 },
+  // AC parallel runs (Nov 2026): grouping (correction) factor by number of parallel AC cable runs,
+  // applied with the 0.8 derating in onGridEngine.js#sizeAcCable (n x rating x 0.8 x factor >=
+  // breaker). INITIAL TYPICAL values for cables touching on a tray - Engineering confirms them against
+  // IEC 60364-5-52 and the cable datasheet; not certified values.
+  acCable: { groupingFactors: { 1: 1.0, 2: 0.88, 3: 0.82, 4: 0.77, 5: 0.77, 6: 0.77 } },
   // C4 - specific yield. Cairo measured / modelled references: 1,725 to 1,734 kWh/kWp (Spec Part 2,
   // section 2); 1,734 = NREL ATB 2024 Class 1. `byRegion` holds the other regions once the MD sets
   // them; a region without a value uses `defaultKwhPerKwp`.
@@ -160,6 +165,20 @@ function validateEngine(patch, current) {
     for (const k of ['min', 'max', 'flagBelow', 'flagAbove']) if (patch.dcAcRatio[k] !== undefined) next.dcAcRatio[k] = num(`DC/AC ${k}`, patch.dcAcRatio[k], 0.5, 2);
     const r = next.dcAcRatio;
     if (!(r.flagBelow <= r.min && r.min < r.max && r.max <= r.flagAbove)) throw new ApiError('DC/AC limits must satisfy: flag below <= min < max <= flag above.', 400);
+  }
+  if (patch.acCable !== undefined) {
+    if (!isObj(patch.acCable) || !isObj(patch.acCable.groupingFactors)) throw new ApiError('AC cable grouping factors must be given for 1 to 6 parallel runs.', 400);
+    const factors = {};
+    for (let n = 1; n <= 6; n++) {
+      const v = patch.acCable.groupingFactors[n] ?? patch.acCable.groupingFactors[String(n)];
+      if (v === undefined || v === null || v === '') throw new ApiError(`The grouping factor for ${n} parallel run${n > 1 ? 's' : ''} is missing - all six values are required.`, 400);
+      const f = Number(v);
+      if (!Number.isFinite(f) || !(f > 0) || f > 1) throw new ApiError(`The grouping factor for ${n} parallel run${n > 1 ? 's' : ''} must be a positive number no greater than 1.`, 400);
+      factors[n] = f;
+    }
+    const extra = Object.keys(patch.acCable.groupingFactors).filter(k => !['1', '2', '3', '4', '5', '6'].includes(String(k)));
+    if (extra.length) throw new ApiError(`Grouping factors are only for 1 to 6 parallel runs (got "${extra.join('", "')}").`, 400);
+    next.acCable = { ...(next.acCable || {}), groupingFactors: factors };
   }
   if (patch.yield) {
     if (patch.yield.defaultKwhPerKwp !== undefined) next.yield.defaultKwhPerKwp = num('Default specific yield', patch.yield.defaultKwhPerKwp, 800, 2600);

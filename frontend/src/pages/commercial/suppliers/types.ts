@@ -13,6 +13,7 @@ export const PRICE_BOOK_CATEGORIES = [
   "Pump Motor",
   "DC Cable",
   "AC Cable",
+  "Cable Lug",
   "AC Distribution Board",
   "AC Breaker",
   "Cable Tray",

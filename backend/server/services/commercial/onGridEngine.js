@@ -174,9 +174,104 @@ function sizeMountingStructure({ finalModules, module, structureType, structureR
  * table can do so at all, this returns `protectionOk: false, cableSize: null` rather than ship an
  * inadequate cable - see revisionService.js#computeAndSave for where that blocks a proposal.
  */
-function sizeAcCable({ inverterRatedKw, acVoltage = 400, powerFactor = 0.98, acLengthM, overridePricePerM, catalog, breakerRatingA = null }) {
+// AC parallel runs (Deal Engine, Nov 2026). Recorded on every result so a stored sizing decision can
+// be reproduced and re-verified (approvalService.js -> boqService.js#verifyAcCableSizing).
+const AC_SIZING_VERSION = 'AC-PARALLEL-RUNS-2026-11-29';
+const AC_MAX_PARALLEL_RUNS = 6;
+const AC_NO_CONFIGURATION_MESSAGE =
+  'Unable to find a suitable AC cable configuration. No available cable size satisfies the required breaker rating within the maximum of 6 parallel runs. Please review the breaker rating, cable Price Book ratings, or engineering configuration.';
+
+/** "3x50" -> { cores: 3, sizeMm2: 50 }; "3x1.5" -> 1.5. */
+function parseCableDesignation(designation) {
+  const m = String(designation || '').match(/^\s*(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*$/i);
+  return m ? { cores: Number(m[1]), sizeMm2: Number(m[2]) } : { cores: null, sizeMm2: null };
+}
+
+/** The workbook's reference table (On_Grid.xlsx Material Price List) as AC cable candidates. */
+function referenceAcCables(catalog) {
+  const ampacity = catalog.AC_CABLE_AMPACITY_A || {};
+  const prices = catalog.AC_CABLE_PRICE_PER_M || {};
+  return (catalog.AC_CABLE_SIZES || []).map(designation => ({ designation, ...parseCableDesignation(designation), ampacityA: ampacity[designation] ?? null, pricePerM: prices[designation] ?? null, key: null, source: 'reference' }));
+}
+
+/**
+ * The AC cables a design may use, smallest cross-section first: the Price Book's AC Cable items
+ * that carry a size, a RATED CURRENT and a price (priceBookLookup.js#toAcCableShape) - only those,
+ * when there is at least one; otherwise the workbook reference table above (indicative ampacity,
+ * flagged "VERIFY ENGINEERING" as before). Several items of one size: the cheapest (then key)
+ * represents it, so the choice is deterministic. An item without a rating is never a candidate - a
+ * missing rating cannot pass the breaker check by default.
+ */
+function acCableCandidates(catalog) {
+  const priced = (catalog.AC_CABLES || []).filter(c => c.sizeMm2 > 0 && c.ampacityA > 0 && c.pricePerM > 0 && !(c.cores != null && c.cores < 3));
+  const list = priced.length ? priced.map(c => ({ ...c, source: 'priceBook' })) : referenceAcCables(catalog).filter(c => c.sizeMm2 > 0);
+  const bySize = new Map();
+  for (const c of [...list].sort((a, b) => a.sizeMm2 - b.sizeMm2 || (a.pricePerM ?? Infinity) - (b.pricePerM ?? Infinity) || String(a.key || '').localeCompare(String(b.key || '')))) {
+    if (!bySize.has(c.sizeMm2)) bySize.set(c.sizeMm2, c);
+  }
+  return [...bySize.values()];
+}
+
+/**
+ * Normalises the "AC Parallel Runs" engineering input: blank/absent -> null (automatic sizing); an
+ * integer 1..6 -> manual. Anything else (0, 7, negative, decimal, non-numeric) is rejected - 0 is
+ * NOT automatic. Returns { value } or { error }.
+ */
+function parseAcParallelRuns(raw) {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return { value: null };
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(n) || n < 1 || n > AC_MAX_PARALLEL_RUNS) {
+    return { error: `AC Parallel Runs must be a whole number from 1 to ${AC_MAX_PARALLEL_RUNS}, or blank for automatic sizing (got "${raw}").` };
+  }
+  return { value: n };
+}
+
+const fmtA = n => (Math.round(n * 100) / 100).toString();
+
+/** The human-readable sizing decision, generated from the calculation itself (Design checks). */
+function explainAcSizing(r) {
+  const derate = `${Math.round(r.deratingFactor * 100)}% derating`;
+  if (r.protectionOk === false) {
+    const tried = (r.attempts || []).map(a => `${a.runs} run${a.runs > 1 ? 's' : ''}: largest ${a.largestDesignation} gives ${fmtA(a.largestEffectiveA)} A`).join('; ');
+    return `${r.error || r.flag}${tried ? ` (${tried}, against a ${r.breakerRatingA} A breaker after ${derate} and the grouping factor.)` : ''}`;
+  }
+  const config = `${r.parallelRuns} parallel run${r.parallelRuns > 1 ? 's' : ''} of ${r.cableSize} mm2 AC cable`;
+  const capacity = `${r.parallelRuns} x ${fmtA(r.ampacityA)} A x ${r.deratingFactor} x ${r.groupingFactor} = ${fmtA(r.effectiveCapacityA)} A`;
+  if (!(r.breakerRatingA > 0)) return `Selected ${config} (no breaker rating to coordinate with).`;
+  if (r.sizingMode === 'manual') {
+    return `Selected ${config}. The number of runs (${r.parallelRuns}) was specified by the engineer; ${r.cableSize} mm2 is the smallest available size that satisfies the ${r.breakerRatingA} A breaker rating with ${r.parallelRuns} run${r.parallelRuns > 1 ? 's' : ''} after ${derate} and grouping factor ${r.groupingFactor} (${capacity}).`;
+  }
+  const failed = (r.attempts || []).filter(a => !a.passed);
+  const why = failed.length
+    ? ` ${failed.map(a => `${a.runs} run${a.runs > 1 ? 's' : ''}`).join(' and ')} ${failed.length > 1 ? 'were' : 'was'} insufficient to satisfy the breaker rating after applying the ${derate} and grouping factor (largest available: ${failed.map(a => `${fmtA(a.largestEffectiveA)} A`).join(', ')}).`
+    : '';
+  return `Selected ${config}.${why} ${r.parallelRuns} run${r.parallelRuns > 1 ? 's' : ''} of ${r.cableSize} mm2 satisf${r.parallelRuns > 1 ? 'y' : 'ies'} the ${r.breakerRatingA} A breaker rating: ${capacity}.`;
+}
+
+/**
+ * Automatic / manual AC parallel-run sizing (Deal Engine, Nov 2026) - the breaker coordination step
+ * of sizeAcCable, extended:
+ *
+ *   n x cable rated current x derating (0.8, the Rates matrix value - applied ONCE, here) x
+ *   grouping factor(n) (Pricing Config) >= breaker rating
+ *
+ * Automatic: n = 1, 2, ... 6 - the FIRST n with a passing size wins (fewer runs before a smaller
+ * cable), and within it the smallest passing size. Manual: exactly the engineer's n, never more.
+ * Every candidate is at least the length/voltage-drop table's size (the existing E44 rule - kept as
+ * a per-run floor, conservative for n > 1 since each run then carries 1/n of the current).
+ * Without `groupingFactors` (direct callers, the R74 port's tests) only n = 1 is tried with a
+ * factor of 1 - exactly the earlier step-up behaviour.
+ */
+function sizeAcCable({ inverterRatedKw, acVoltage = 400, powerFactor = 0.98, acLengthM, overridePricePerM, catalog, breakerRatingA = null, parallelRuns = null, groupingFactors = null }) {
   const inverterCurrentA = round((inverterRatedKw * 1000) / (SQRT3 * acVoltage * powerFactor), 6); // C44
   const designCurrentA = round(inverterCurrentA * 1.25, 6); // D44
+  const sizingMode = parallelRuns != null ? 'manual' : 'auto';
+  const deratingFactor = catalog.AC_CABLE_DERATING_FACTOR > 0 ? catalog.AC_CABLE_DERATING_FACTOR : 0.8;
+  const base = { inverterCurrentA, designCurrentA, breakerRatingA, deratingFactor, sizingMode, requestedParallelRuns: parallelRuns, routeLengthM: acLengthM, sizingVersion: AC_SIZING_VERSION };
+  const failure = (flag, extra = {}) => {
+    const out = { ...base, cableSize: null, sizeMm2: null, cores: null, cableKey: null, cableSource: null, parallelRuns: null, groupingFactor: null, pricePerM: null, lengthM: null, totalCost: null, ampacityA: null, deratedAmpacityA: null, effectiveCapacityA: null, protectionOk: false, flag, error: flag, ...extra };
+    return { ...out, explanation: explainAcSizing(out) };
+  };
 
   // J44 = LOOKUP(I44, A58:A81) - approximate match on an ascending array: the largest table HP <=
   // the inverter's own kW value used directly as the lookup key (I44 = C14).
@@ -186,49 +281,121 @@ function sizeAcCable({ inverterRatedKw, acVoltage = 400, powerFactor = 0.98, acL
     if (row.hp <= inverterRatedKw) matchedRow = row;
     else break;
   }
-  if (!matchedRow) {
-    return { inverterCurrentA, designCurrentA, cableSize: null, pricePerM: null, totalCost: null, ampacityA: null, deratedAmpacityA: null, breakerRatingA, protectionOk: false, flag: 'ERROR: NO SUITABLE CABLE (below HP table range)' };
-  }
+  if (!matchedRow) return failure('ERROR: NO SUITABLE CABLE (below HP table range)');
   let sizeIndex = -1;
   for (let i = 0; i < matchedRow.lengths.length; i++) {
     if (matchedRow.lengths[i] != null && matchedRow.lengths[i] >= acLengthM) { sizeIndex = i; break; }
   }
-  if (sizeIndex === -1) {
-    return { inverterCurrentA, designCurrentA, cableSize: null, pricePerM: null, totalCost: null, ampacityA: null, deratedAmpacityA: null, breakerRatingA, protectionOk: false, flag: 'ERROR: NO SUITABLE CABLE' };
+  if (sizeIndex === -1) return failure('ERROR: NO SUITABLE CABLE');
+  const lengthBasedSize = catalog.AC_CABLE_SIZES[sizeIndex];
+  const floorMm2 = parseCableDesignation(lengthBasedSize).sizeMm2 || 0;
+
+  const maxRuns = groupingFactors ? AC_MAX_PARALLEL_RUNS : 1;
+  if (parallelRuns != null && !(Number.isInteger(parallelRuns) && parallelRuns >= 1 && parallelRuns <= maxRuns)) {
+    return failure(`AC Parallel Runs must be a whole number from 1 to ${maxRuns}, or blank for automatic sizing.`);
+  }
+  const factorFor = n => (groupingFactors ? Number(groupingFactors[n] ?? groupingFactors[String(n)]) : n === 1 ? 1 : NaN);
+  const candidates = acCableCandidates(catalog).filter(c => c.sizeMm2 >= floorMm2);
+  if (!candidates.length) return failure(`ERROR: NO AC CABLE OF AT LEAST ${lengthBasedSize} (the length/voltage-drop requirement) IS AVAILABLE`);
+  const cableSource = candidates[0].source;
+
+  let chosen = null;
+  const attempts = [];
+  const runsToTry = parallelRuns != null ? [parallelRuns] : Array.from({ length: maxRuns }, (_, i) => i + 1);
+  for (const n of runsToTry) {
+    const gf = factorFor(n);
+    // A missing or invalid factor never sizes anything (Pricing Config validates all six).
+    if (!(Number.isFinite(gf) && gf > 0 && gf <= 1)) return failure(`ERROR: THE GROUPING FACTOR FOR ${n} PARALLEL RUN${n > 1 ? 'S' : ''} IS NOT CONFIGURED (Deal Engine -> Pricing Config)`);
+    const effective = c => round(n * c.ampacityA * deratingFactor * gf, 2);
+    const pass = breakerRatingA > 0 ? candidates.find(c => c.ampacityA > 0 && effective(c) >= breakerRatingA) : candidates[0];
+    const largest = candidates[candidates.length - 1];
+    attempts.push({ runs: n, groupingFactor: gf, passed: !!pass, designation: pass ? pass.designation : null, effectiveA: pass ? effective(pass) : null, largestDesignation: largest.designation, largestEffectiveA: effective(largest) });
+    if (pass) { chosen = { cable: pass, runs: n, gf }; break; }
+  }
+  if (!chosen) {
+    const flag = parallelRuns != null
+      ? `Unable to find a suitable AC cable configuration for the ${parallelRuns} parallel run${parallelRuns > 1 ? 's' : ''} specified by the engineer. No available cable size satisfies the ${breakerRatingA} A breaker rating with ${parallelRuns} run${parallelRuns > 1 ? 's' : ''}. Increase AC Parallel Runs, leave it blank for automatic sizing, or review the breaker rating and the cable Price Book ratings.`
+      : maxRuns > 1
+        ? AC_NO_CONFIGURATION_MESSAGE
+        : `ERROR: NO CABLE IN THE PRICE BOOK PROTECTS A ${breakerRatingA} A BREAKER AFTER ${Math.round(deratingFactor * 100)}% DERATING (largest available is ${candidates[candidates.length - 1].designation}) - use parallel runs or add a larger cable size to the Price Book`;
+    return failure(flag, { attempts, cableSource, lengthBasedSize });
   }
 
-  // Cable-breaker protection coordination (see the function comment above). Skipped entirely when
-  // no breaker rating is supplied (older/direct callers) - never changes their output.
-  const deratingFactor = catalog.AC_CABLE_DERATING_FACTOR > 0 ? catalog.AC_CABLE_DERATING_FACTOR : 0.8;
-  const ampacityTable = catalog.AC_CABLE_AMPACITY_A || {};
-  const lengthBasedSizeIndex = sizeIndex;
-  let finalSizeIndex = sizeIndex;
-  if (breakerRatingA > 0) {
-    while (finalSizeIndex < catalog.AC_CABLE_SIZES.length) {
-      const candidateAmpacity = ampacityTable[catalog.AC_CABLE_SIZES[finalSizeIndex]];
-      if (candidateAmpacity > 0 && round(candidateAmpacity * deratingFactor, 2) >= breakerRatingA) break;
-      finalSizeIndex += 1;
-    }
-    if (finalSizeIndex >= catalog.AC_CABLE_SIZES.length) {
-      const largestSize = catalog.AC_CABLE_SIZES[catalog.AC_CABLE_SIZES.length - 1];
-      return {
-        inverterCurrentA, designCurrentA, cableSize: null, pricePerM: null, totalCost: null,
-        ampacityA: null, deratedAmpacityA: null, breakerRatingA, protectionOk: false,
-        flag: `ERROR: NO CABLE IN THE PRICE BOOK PROTECTS A ${breakerRatingA} A BREAKER AFTER ${Math.round(deratingFactor * 100)}% DERATING (largest available is ${largestSize}) - use parallel runs or add a larger cable size to the Price Book`,
-      };
-    }
-  }
+  const { cable, runs, gf } = chosen;
+  const cableSize = cable.designation; // E44 (or stepped up for protection)
+  const ampacityA = cable.ampacityA ?? null;
+  const deratedAmpacityA = ampacityA != null ? round(ampacityA * deratingFactor, 2) : null; // one run, after derating
+  const effectiveCapacityA = ampacityA != null ? round(runs * ampacityA * deratingFactor * gf, 2) : null;
+  const protectionOk = breakerRatingA > 0 ? effectiveCapacityA >= breakerRatingA : null;
+  const pricePerM = overridePricePerM > 0 ? overridePricePerM : cable.pricePerM; // G44 (override wins, per the Developer Brief's own "price = override if above 0, otherwise Price Book" rule for this exact line)
+  const lengthM = acLengthM * runs; // total cable metres of this circuit = route length x runs
+  const totalCost = round(pricePerM * lengthM, 2); // H44 (x runs)
+  const verify = cableSource === 'reference' ? ' - REFERENCE TABLE SELECTION - VERIFY ENGINEERING' : '';
+  let flag;
+  if (runs > 1) flag = `${runs} PARALLEL RUNS OF ${cableSize} FOR BREAKER PROTECTION (In <= Iz after ${Math.round(deratingFactor * 100)}% derating and grouping factor ${gf})${verify}`;
+  else if (cableSize !== lengthBasedSize) flag = `CABLE SIZE INCREASED FROM ${lengthBasedSize} TO ${cableSize} FOR BREAKER PROTECTION (In <= Iz after ${Math.round(deratingFactor * 100)}% derating)`;
+  else flag = cableSource === 'reference' ? 'REFERENCE TABLE SELECTION - VERIFY ENGINEERING' : 'LENGTH TABLE SELECTION - VERIFY ENGINEERING';
+  const out = {
+    ...base,
+    cableSize, sizeMm2: cable.sizeMm2, cores: cable.cores ?? null, cableKey: cable.key || null, cableSource, lengthBasedSize, outerDiameterMm: cable.outerDiameterMm ?? null,
+    parallelRuns: runs, groupingFactor: gf, attempts,
+    lengthM, pricePerM, totalCost, ampacityA, deratedAmpacityA, effectiveCapacityA, protectionOk, flag, error: null,
+  };
+  return { ...out, explanation: explainAcSizing(out) };
+}
 
-  const cableSize = catalog.AC_CABLE_SIZES[finalSizeIndex]; // E44 (or stepped up for protection)
-  const ampacityA = ampacityTable[cableSize] ?? null;
-  const deratedAmpacityA = ampacityA != null ? round(ampacityA * deratingFactor, 2) : null;
-  const protectionOk = breakerRatingA > 0 ? deratedAmpacityA >= breakerRatingA : null;
-  const pricePerM = overridePricePerM > 0 ? overridePricePerM : catalog.AC_CABLE_PRICE_PER_M[cableSize]; // G44 (override wins, per the Developer Brief's own "price = override if above 0, otherwise Price Book" rule for this exact line)
-  const totalCost = round(pricePerM * acLengthM, 2); // H44
-  const flag = finalSizeIndex !== lengthBasedSizeIndex
-    ? `CABLE SIZE INCREASED FROM ${catalog.AC_CABLE_SIZES[lengthBasedSizeIndex]} TO ${cableSize} FOR BREAKER PROTECTION (In <= Iz after ${Math.round(deratingFactor * 100)}% derating)`
-    : 'REFERENCE TABLE SELECTION - VERIFY ENGINEERING';
-  return { inverterCurrentA, designCurrentA, cableSize, lengthM: acLengthM, pricePerM, totalCost, ampacityA, deratedAmpacityA, breakerRatingA, protectionOk, flag };
+/** BOQ wording that keeps route length and total metres apart: "3 x 3x185 mm2, 100 m each". */
+function acCableDescription(acCable, routeLengthM) {
+  const runs = acCable.parallelRuns || 1;
+  const circuits = acCable.circuits > 1 ? ` per inverter circuit, ${acCable.circuits} circuits` : '';
+  return `${runs} x ${acCable.cableSize} mm2, ${routeLengthM} m each${circuits}`;
+}
+
+/** The proposal's AC feeder specification: "AC feeder: 3 x 185 mm2" (the cross-section per run). */
+function acFeederSpec(acCable) {
+  if (!acCable || !acCable.cableSize) return null;
+  const size = acCable.sizeMm2 != null ? acCable.sizeMm2 : parseCableDesignation(acCable.cableSize).sizeMm2;
+  return `${acCable.parallelRuns || 1} x ${size} mm2`;
+}
+
+/**
+ * Cable lugs for the AC feeder: one lug set per run at EACH end of every inverter circuit, priced
+ * from the Price Book's "Cable Lug" item for the selected cross-section (cheapest, then key). No
+ * matching item: the quantity is still shown, unpriced and flagged - never a guessed price.
+ */
+function sizeAcCableLugs({ acCable, circuits, lugs = [] }) {
+  if (!acCable || !acCable.cableSize || !(acCable.parallelRuns > 0)) return null;
+  const qty = acCable.parallelRuns * 2 * circuits;
+  const match = [...(lugs || [])]
+    .filter(l => l.sizeMm2 === acCable.sizeMm2 && l.price > 0)
+    .sort((a, b) => a.price - b.price || String(a.key || '').localeCompare(String(b.key || '')))[0] || null;
+  return {
+    qty,
+    sizeMm2: acCable.sizeMm2,
+    lug: match,
+    unitPrice: match ? match.price : null,
+    totalCost: match ? round(qty * match.price, 2) : null,
+    flag: match ? null : `PRICE MISSING - no Cable Lug for ${acCable.sizeMm2} mm2 in the Price Book (add it on Deal Engine -> Materials, then recalculate)`,
+  };
+}
+
+/**
+ * The tray must hold every AC cable that shares it. Neither the Price Book nor the workbook gives a
+ * tray width or a fill/spacing rule (the tray is priced by roll length only), so this never invents
+ * one: it reports how many AC cables the tray carries and - when the selected Price Book cable has
+ * an outer diameter - their side-by-side width, and flags the width for engineering review.
+ */
+function trayWidthCheck({ acCable, circuits }) {
+  if (!acCable || !acCable.cableSize) return null;
+  const cables = (acCable.parallelRuns || 1) * circuits;
+  const diameterMm = acCable.outerDiameterMm > 0 ? acCable.outerDiameterMm : null;
+  return {
+    acCables: cables,
+    outerDiameterMm: diameterMm,
+    sideBySideWidthMm: diameterMm ? round(cables * diameterMm, 1) : null,
+    verified: false,
+    flag: `TRAY WIDTH NOT VERIFIED - the tray carries ${cables} AC cable${cables > 1 ? 's' : ''} (${acCable.cableSize})${diameterMm ? `, ${round(cables * diameterMm, 1)} mm side by side before spacing` : ', cable diameter not in the Price Book'}; no tray widths are in the Price Book. Engineering must confirm the tray width.`,
+  };
 }
 
 /**
@@ -518,10 +685,22 @@ function runOnGridDesign(input, catalog) {
   // of the same site-measured length, not one. Conservative by design: never silently underbills
   // the cable/tray a real multi-inverter installation needs (ASSUMPTION - no shared-trunking
   // discount is modelled; flag for engineering review like this file's other ASSUMPTION markers).
-  const acCableUnit = sizeAcCable({ inverterRatedKw: inverter.ratedKw, acLengthM, overridePricePerM: acPricePerMOverride, catalog, breakerRatingA: breaker.ratingA });
+  // AC Parallel Runs (blank = automatic): per inverter circuit, with the Pricing Config grouping
+  // factors. Without them (the R74 port's own callers) only one run is ever tried, as before.
+  const acParallel = !!(engineSettings && engineSettings.acCable && engineSettings.acCable.groupingFactors);
+  const acCableUnit = sizeAcCable({
+    inverterRatedKw: inverter.ratedKw, acLengthM, overridePricePerM: acPricePerMOverride, catalog, breakerRatingA: breaker.ratingA,
+    parallelRuns: acParallel ? input.acParallelRuns ?? null : null,
+    groupingFactors: acParallel ? engineSettings.acCable.groupingFactors : null,
+  });
+  // Total cable metres = route length x runs (sizeAcCable) x inverter circuits. Multiplied ONCE each.
   const totalAcLengthM = acCableUnit.lengthM != null ? acCableUnit.lengthM * inverterQty : null;
-  const acCable = { ...acCableUnit, lengthM: totalAcLengthM, totalCost: acCableUnit.totalCost != null ? round(acCableUnit.totalCost * inverterQty, 2) : null };
-  const tray = sizeCableTray({ dcCableLengthM: dcCable.lengthM, acCableLengthM: totalAcLengthM ?? acLengthM, rolls: catalog.CABLE_TRAY_ROLLS });
+  const acCable = { ...acCableUnit, circuits: inverterQty, lengthM: totalAcLengthM, totalCost: acCableUnit.totalCost != null ? round(acCableUnit.totalCost * inverterQty, 2) : null };
+  // The tray follows the ROUTE (parallel runs lie in the same tray), never route x runs.
+  const acRouteLengthM = acLengthM != null ? acLengthM * inverterQty : null;
+  const tray = sizeCableTray({ dcCableLengthM: dcCable.lengthM, acCableLengthM: acRouteLengthM ?? acLengthM, rolls: catalog.CABLE_TRAY_ROLLS });
+  const acLugs = acParallel ? sizeAcCableLugs({ acCable, circuits: inverterQty, lugs: catalog.CABLE_LUGS }) : null;
+  if (acParallel) tray.widthCheck = trayWidthCheck({ acCable, circuits: inverterQty });
   const mc4 = sizeMc4({
     totalStrings: strings.parallelStrings,
     modules: pv.modulesRequired,
@@ -566,8 +745,15 @@ function runOnGridDesign(input, catalog) {
     { no: 2, component: 'Solar Inverters', description: inverter.model, unit: 'pcs', qty: inverterQty, unitPrice: inverter.price, total: round(inverterQty * inverter.price, 2) },
     { no: 3, component: 'DC Solar Cable', description: `${dcCable.brand} ${dcCable.cableSizeMm2} mm2`, unit: 'm', qty: dcCable.lengthM, unitPrice: dcCable.pricePerM, total: dcCable.totalCost },
     { no: 4, component: 'Mounting Structure', description: `${structureType}`, unit: 'kWp', qty: structure.capacityKwp, unitPrice: structure.ratePerKwp, total: structure.totalCost },
-    { no: 5, component: 'AC Cable', description: acCable.cableSize, unit: 'm', qty: acCable.lengthM ?? null, unitPrice: acCable.pricePerM, total: acCable.totalCost, flag: acCable.flag },
-    { no: 6, component: 'Cable Tray', description: tray.description, unit: 'roll', qty: tray.totalRolls, unitPrice: tray.totalRolls ? round(tray.totalCost / tray.totalRolls, 2) : null, total: tray.totalCost },
+    // With parallel-run sizing: "n x 3x185 mm2, 100 m each" (route length vs the total metres in qty);
+    // `matchText` keeps the bare cable designation the ERP product match has always used.
+    acParallel && acCable.cableSize
+      ? { no: 5, component: 'AC Cable', description: acCableDescription(acCable, acLengthM), matchText: acCable.cableSize, unit: 'm', qty: acCable.lengthM ?? null, unitPrice: acCable.pricePerM, total: acCable.totalCost, flag: acCable.flag, notes: acCable.explanation }
+      : { no: 5, component: 'AC Cable', description: acCable.cableSize, unit: 'm', qty: acCable.lengthM ?? null, unitPrice: acCable.pricePerM, total: acCable.totalCost, flag: acCable.flag },
+    ...(acLugs
+      ? [{ no: '5.1', component: 'AC Cable Lugs', description: `Cable lug set for ${acCable.cableSize} mm2 - ${acCable.parallelRuns} run${acCable.parallelRuns > 1 ? 's' : ''} x 2 ends${inverterQty > 1 ? ` x ${inverterQty} inverter circuits` : ''}`, unit: 'set', qty: acLugs.qty, unitPrice: acLugs.unitPrice, total: acLugs.totalCost, flag: acLugs.flag }]
+      : []),
+    { no: 6, component: 'Cable Tray', description: tray.description, unit: 'roll', qty: tray.totalRolls, unitPrice: tray.totalRolls ? round(tray.totalCost / tray.totalRolls, 2) : null, total: tray.totalCost, ...(tray.widthCheck && acCable.parallelRuns > 1 ? { flag: tray.widthCheck.flag } : {}) },
     { no: 7, component: 'AC Circuit Breaker', description: `${breaker.ratingA} A ${breaker.type}`, unit: 'pcs', qty: inverterQty, unitPrice: breaker.unitPrice, total: breaker.totalCost },
     { no: 8, component: 'MC4 Connectors', description: mc4.rule === 'modulePairs' ? 'MC4 PV Connector pairs - ceil(modules / 2)' : 'MC4 PV Connector', unit: mc4.unit, qty: mc4.quantity, unitPrice: mc4.unitPrice, total: mc4.totalCost },
     { no: 9, component: 'AC Distribution Board', description: adb.dimensionsCm, unit: 'pcs', qty: adb.quantity ?? null, unitPrice: adb.unitPrice, total: adb.totalCost },
@@ -586,7 +772,7 @@ function runOnGridDesign(input, catalog) {
   const perKwp = designKwp ? round(total / designKwp, 10) : null; // BOQ!G24
 
   return {
-    design: { pv, module: { brand: module.brand || null, model: module.model, pmaxW: module.pmaxW }, modulesPerString, strings, layoutCheck, inverter, inverterQty, dcAcRatio, dcAc, dcCable, structure, acCable, tray, breaker, mc4, adb, siteCosts: site },
+    design: { pv, module: { brand: module.brand || null, model: module.model, pmaxW: module.pmaxW }, modulesPerString, strings, layoutCheck, inverter, inverterQty, dcAcRatio, dcAc, dcCable, structure, acCable, ...(acLugs ? { acLugs } : {}), tray, breaker, mc4, adb, siteCosts: site },
     // `finalCapacityKwp` keeps its name for API compatibility; it is now the DESIGN kWp (the basis
     // every per-kWp line and the price per kWp use). The string-layout capacity is in design.layoutCheck.
     boq: { lines, total, perKwp, finalCapacityKwp: designKwp, designKwp },
@@ -607,6 +793,17 @@ module.exports = {
   sizeDcCable,
   sizeMountingStructure,
   sizeAcCable,
+  sizeAcCableLugs,
+  trayWidthCheck,
+  acCableCandidates,
+  parseAcParallelRuns,
+  parseCableDesignation,
+  explainAcSizing,
+  acCableDescription,
+  acFeederSpec,
+  AC_SIZING_VERSION,
+  AC_MAX_PARALLEL_RUNS,
+  AC_NO_CONFIGURATION_MESSAGE,
   sizeCableTray,
   selectAcBreaker,
   sizeMc4,

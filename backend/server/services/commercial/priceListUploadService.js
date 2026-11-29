@@ -59,6 +59,7 @@ const RATED = {
   'Lithium Batteries': 'Ah',
   'DC Cable': 'mm2',
   'AC Cable': 'mm2',
+  'Cable Lug': 'mm2',
 };
 const RATED_ATTR = { W: 'pmaxW', kW: 'ratedKw', Ah: 'capacityAh', mm2: 'sizeMm2' };
 const MAX_ROWS = 2000;

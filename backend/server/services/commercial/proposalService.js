@@ -9,6 +9,7 @@ const { proposalSettings } = require('./dealEngineSettings');
 const { renderProposalPdf } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
 const { releaseBlockers } = require('./supplierPricing');
+const { acFeederSpec } = require('./onGridEngine');
 
 // C20: who may release a proposal past the supplier-price rule ("unless the Commercial Director
 // overrides with a note"); the MD, who signs above the Director, may too.
@@ -95,6 +96,10 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
       moduleBrand: er.module ? er.module.brand || null : null,
       dcAcRatio: er.dcAcRatio ?? null,
       structure: ei.structureType || null,
+      // "3 x 185 mm2" - from THIS revision's AC cable sizing (null when it has none / an older one).
+      acFeeder: er.acCable && er.acCable.protectionOk !== false && er.acCable.sizingVersion ? acFeederSpec(er.acCable) : null,
+      acFeederRuns: er.acCable && er.acCable.sizingVersion ? er.acCable.parallelRuns ?? null : null,
+      acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
     },
     boqLines: plainBoq,
     smallDeal: smallMax != null && p.netExclVat != null && p.netExclVat <= smallMax,
@@ -166,6 +171,10 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
   if (!revision.isCurrent) throw new ApiError('Only the current revision can be issued as a proposal.', 400);
   if (revision.status === 'Draft') {
     throw new ApiError('This revision is in Draft - recalculate it and re-approve it before issuing a proposal.', 400);
+  }
+  // A failed AC cable sizing is never saved (revisionService.js#computeAndSave) - refused here too.
+  if (revision.engineeringResult?.acCable?.protectionOk === false) {
+    throw new ApiError(`This revision's AC cable sizing failed (${revision.engineeringResult.acCable.error || revision.engineeringResult.acCable.flag}) - recalculate it before issuing a proposal.`, 400);
   }
   if (revision.releaseStatus !== 'APPROVED FOR ISSUE') {
     throw new ApiError('This revision is NOT RELEASED - every required approval stage must be Approved before a proposal can be issued.', 400);

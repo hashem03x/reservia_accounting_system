@@ -33,6 +33,9 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   const [structureType, setStructureType] = useState<string>((input.structureType as string) || "Hangar Roof");
   const [acLengthM, setAcLengthM] = useState<number | "">(n("acLengthM") ?? 20);
   const [acPricePerMOverride, setAcPricePerMOverride] = useState<number | "">(n("acPricePerMOverride") ?? "");
+  // AC Parallel Runs: blank = automatic (fewest runs that satisfy the breaker), 1-6 = exactly that many.
+  const [acParallelRuns, setAcParallelRuns] = useState<number | "">(n("acParallelRuns") ?? "");
+  const acRunsInvalid = acParallelRuns !== "" && !(Number.isInteger(acParallelRuns) && acParallelRuns >= 1 && acParallelRuns <= 6);
   const [dcCableBrand, setDcCableBrand] = useState<string>((input.dcCableBrand as string) || "");
   const [modulesPerStringOverride, setModulesPerStringOverride] = useState<number | "">(n("modulesPerStringOverride") ?? "");
   const [siteCrew, setSiteCrew] = useState<number | "">(n("siteCrew") ?? "");
@@ -71,6 +74,7 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   function handleSubmit() {
     handleRequest(language, setLoading, setError, async () => {
       if (!kWp || !pvModuleModel) throw new Error(translate("Capacity and PV module are required.", "القدرة ونوع الوحدة الشمسية مطلوبان."));
+      if (acRunsInvalid) throw new Error(translate("AC Parallel Runs must be a whole number from 1 to 6, or blank for automatic sizing.", "عدد المسارات المتوازية لكابل التيار المتردد يجب أن يكون عدداً صحيحاً من 1 إلى 6، أو فارغاً للتحديد التلقائي."));
       if ((siteCrew === "") !== (siteDays === "")) throw new Error(translate("Enter both crew size and days on site, or neither.", "أدخل عدد الطاقم وعدد الأيام معاً أو اتركهما فارغين."));
       if (yieldKwhPerKwp !== "" && !yieldSourceNote.trim()) throw new Error(translate("Say where the site yield comes from (PVsyst, PVGIS, measured...).", "اذكر مصدر الإنتاجية الخاصة بالموقع (PVsyst أو PVGIS أو قياس فعلي...)."));
       if (tariffEgpPerKwh !== "" && annualBillEgp !== "" && annualConsumptionKwh && !tariffNote.trim()) {
@@ -78,6 +82,8 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
       }
       const engineeringInput = {
         kWp, pvModuleModel, structureType, acLengthM,
+        // Sent explicitly (null = automatic) so the revision stores the chosen mode.
+        acParallelRuns: acParallelRuns === "" ? null : acParallelRuns,
         acPricePerMOverride: acPricePerMOverride === "" ? undefined : acPricePerMOverride,
         dcCableBrand: dcCableBrand || undefined,
         modulesPerStringOverride: modulesPerStringOverride || undefined,
@@ -122,7 +128,24 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
             required
           />
           <Select label={translate("Mounting Structure", "نظام التثبيت")} data={STRUCTURE_TYPES} value={structureType} onChange={(v) => setStructureType(v || "Hangar Roof")} allowDeselect={false} />
-          <NumberInput label={translate("AC Cable Length (m)", "طول كابل التيار المتردد (م)")} value={acLengthM} onChange={(v) => setAcLengthM(v as number)} min={1} />
+          <NumberInput label={translate("AC Cable Length (m)", "طول كابل التيار المتردد (م)")} description={translate("Route length of one run; parallel runs multiply the cable metres, not this.", "طول المسار لمسار واحد؛ المسارات المتوازية تضاعف أمتار الكابل وليس هذه القيمة.")} value={acLengthM} onChange={(v) => setAcLengthM(v as number)} min={1} />
+          <NumberInput
+            label={translate("AC Parallel Runs", "عدد المسارات المتوازية لكابل التيار المتردد")}
+            description={
+              acParallelRuns === ""
+                ? translate("Mode: Automatic - the fewest runs (1 to 6) whose smallest cable satisfies the breaker.", "الوضع: تلقائي - أقل عدد مسارات (1 إلى 6) يحقق أصغر كابل فيه متطلبات القاطع.")
+                : translate(`Mode: Manual - exactly ${acParallelRuns} run(s); clear the field for automatic sizing.`, `الوضع: يدوي - ${acParallelRuns} مسار بالضبط؛ امسح الحقل للتحديد التلقائي.`)
+            }
+            placeholder={translate("Automatic", "تلقائي")}
+            value={acParallelRuns}
+            onChange={(v) => setAcParallelRuns(v === "" ? "" : (v as number))}
+            min={1}
+            max={6}
+            allowDecimal={false}
+            allowNegative={false}
+            error={acRunsInvalid ? translate("Whole number from 1 to 6, or blank", "عدد صحيح من 1 إلى 6، أو فارغ") : undefined}
+            data-testid="ac-parallel-runs"
+          />
           {showMoney && (
           <NumberInput
             label={translate("AC Cable Price Override (EGP/m, optional)", "سعر كابل التيار المتردد (اختياري)")}

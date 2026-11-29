@@ -37,6 +37,20 @@ const ENGINE_SPECS = {
     { key: 'voltageV', label: 'Nominal voltage', unit: 'V', required: true, positive: true },
     { key: 'capacityAh', label: 'Capacity', unit: 'Ah', required: true, positive: true },
   ],
+  // AC parallel-run sizing (onGridEngine.js#sizeAcCable) uses an AC cable only when it has a size, a
+  // RATED CURRENT and a price; without any such item it falls back to the workbook reference table.
+  // Optional (not required) so existing uploads/imports keep their status - a cable without a rating
+  // is simply never a sizing candidate.
+  'AC Cable': [
+    { key: 'sizeMm2', label: 'Conductor cross-section', unit: 'mm2', required: false, positive: true },
+    { key: 'ampacityA', label: 'Rated current (ampacity, installation basis per datasheet)', unit: 'A', required: false, positive: true },
+    { key: 'cores', label: 'Number of cores', unit: '', required: false, positive: true },
+    { key: 'outerDiameterMm', label: 'Overall cable diameter', unit: 'mm', required: false, positive: true },
+  ],
+  // One lug set per AC run per end, matched to the selected cable's cross-section.
+  'Cable Lug': [
+    { key: 'sizeMm2', label: 'For conductor cross-section', unit: 'mm2', required: false, positive: true },
+  ],
 };
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);

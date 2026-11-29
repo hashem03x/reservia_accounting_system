@@ -147,6 +147,13 @@ function refusal(revision, stage, { userId, roles = [], ownerId = null }) {
   return null;
 }
 
+/** boqService.js#verifyAcCableSizing - a no-op ({ ok: true }) for categories without an AC feeder. */
+async function acCableSizingCheck(revision, project) {
+  if (!project) return { applicable: false, ok: true, problems: [] };
+  // eslint-disable-next-line global-require
+  return require('./boqService').verifyAcCableSizing(revision, project);
+}
+
 /** Why the user can NOT decide the stage now (text), or null. */
 function cannotDecideReason(revision, stage, ctx) {
   return refusal(revision, stage, ctx)?.reason || null;
@@ -192,11 +199,17 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
 
   const revision = await CommercialRevision.findById(revisionId);
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  const project = await CommercialProject.findById(revision.project).select('owner').lean();
+  const project = await CommercialProject.findById(revision.project).select('owner category country region').lean();
   const ownerId = project?.owner?._id || project?.owner || null;
 
   const refused = refusal(revision, stage, { userId, roles: userRoles, ownerId });
   if (refused) throw new ApiError(refused.reason, refused.code);
+  // AC cable sizing (On-Grid / Utility): a failed, stale or BOQ-inconsistent sizing never reaches
+  // Stage 1 - checked here on the server, whatever the screen shows (returning the deal stays possible).
+  if (stage === 'STAGE1' && status === 'Approved') {
+    const sizing = await acCableSizingCheck(revision, project);
+    if (!sizing.ok) throw new ApiError(`Stage 1 cannot be approved - AC cable sizing: ${sizing.problems.join(' ')}`, 400, { acCableSizing: sizing });
+  }
   if (status === 'Rejected' && isV2(revision) && !String(note || '').trim()) {
     throw new ApiError('Give the reason for returning the deal (it is recorded and shown to the team).', 400);
   }
@@ -298,12 +311,16 @@ async function getApprovalLog(revisionId) {
 async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const revision = await CommercialRevision.findById(revisionId);
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  const project = await CommercialProject.findById(revision.project).select('owner').lean();
+  const project = await CommercialProject.findById(revision.project).select('owner category country region').lean();
   const ownerId = project?.owner?._id || project?.owner || null;
+  // Same server check as setStageStatus, so the Approve button and the decision always agree.
+  const stage1Sizing = revision.stage1?.status === 'Pending' && revision.isCurrent ? await acCableSizingCheck(revision, project) : null;
   const stages = STAGE_ORDER.filter(s => isV2(revision) || s !== 'MD' || revision.mdRequired || revision.md.status !== 'Pending').map((stage, i) => {
     const st = revision[STAGE_FIELD[stage]] || {};
     const why = cannotDecideReason(revision, stage, { userId, roles, ownerId });
+    const approveBlockedReason = stage === 'STAGE1' && stage1Sizing && !stage1Sizing.ok ? `AC cable sizing: ${stage1Sizing.problems.join(' ')}` : null;
     return {
+      approveBlockedReason,
       key: stage,
       apiStage: stage === 'MD' ? 'STAGE3' : stage,
       number: i + 1,

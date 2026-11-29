@@ -128,8 +128,13 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
                     value={notes[s.key] || ""}
                     onChange={(e) => setNotes((p) => ({ ...p, [s.key]: e.target.value }))}
                   />
+                  {s.approveBlockedReason && (
+                    <p className="text-xs text-red-600" data-testid={`approval-stage-${s.number}-blocked`}>
+                      {s.approveBlockedReason}
+                    </p>
+                  )}
                   <div className="flex gap-2">
-                    <Button size="xs" color="teal" loading={busy === `${s.key}-Approved`} disabled={!!busy} onClick={() => decide(s, "Approved")} data-testid={`approval-stage-${s.number}-approve`}>
+                    <Button size="xs" color="teal" loading={busy === `${s.key}-Approved`} disabled={!!busy || !!s.approveBlockedReason} onClick={() => decide(s, "Approved")} data-testid={`approval-stage-${s.number}-approve`}>
                       {s.key === "MD" ? translate("Final approve", "اعتماد نهائي") : translate("Approve", "موافقة")}
                     </Button>
                     <Button size="xs" color="red" variant="light" loading={busy === `${s.key}-Rejected`} disabled={!!busy} onClick={() => decide(s, "Rejected")} data-testid={`approval-stage-${s.number}-reject`}>

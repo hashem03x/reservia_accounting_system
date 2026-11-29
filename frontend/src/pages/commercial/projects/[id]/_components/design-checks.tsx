@@ -3,6 +3,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import SectionCard from "@/components/ui/section-card";
 import { CommercialRevision } from "@/types/commercial";
 import { ruleVersionLabel } from "../../../_shared/ruleVersion";
+import AcCableSizingRows, { AcCableSizing } from "./ac-cable-sizing";
 
 type DcAc = {
   ratio: number;
@@ -23,7 +24,14 @@ type DcAc = {
 export default function DesignChecks({ revision }: { revision: CommercialRevision | null }) {
   const { translate } = useLanguage();
   if (!revision) return null;
-  const d = revision.engineeringResult as { inverter?: { model: string; brand?: string; ratedKw: number }; dcAc?: DcAc | null; dcAcRatio?: number };
+  const d = revision.engineeringResult as {
+    inverter?: { model: string; brand?: string; ratedKw: number };
+    dcAc?: DcAc | null;
+    dcAcRatio?: number;
+    acCable?: AcCableSizing | null;
+    acLugs?: { qty: number; sizeMm2: number; unitPrice: number | null; flag: string | null } | null;
+    tray?: { widthCheck?: { acCables: number; sideBySideWidthMm: number | null; flag: string } | null };
+  };
   const perf = (revision.feasibility as { performance?: { performanceRatio: number | null; status: string } } | null)?.performance;
   if (!d?.inverter && !perf) return null;
   const dcAc = d.dcAc;
@@ -72,6 +80,7 @@ export default function DesignChecks({ revision }: { revision: CommercialRevisio
             </span>
           </div>
         )}
+        <AcCableSizingRows ac={d.acCable} lugs={d.acLugs} tray={d.tray?.widthCheck} />
         {perf && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-gray-500">{translate("Performance ratio (IEC 61724-1)", "نسبة الأداء (IEC 61724-1)")}</span>

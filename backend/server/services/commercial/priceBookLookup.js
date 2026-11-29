@@ -110,6 +110,30 @@ function toDcCableShape(items) {
   return items.map(it => ({ brand: it.brand, sizeMm2: it.attrs.sizeMm2, pricePerM: it.unitPrice, key: it.key, priceInfo: it.priceInfo }));
 }
 
+/**
+ * 'AC Cable' items as AC parallel-run sizing candidates (onGridEngine.js#acCableCandidates uses the
+ * ones with size + rated current + price). The designation keeps the workbook's "3x50" form when the
+ * number of cores is known.
+ */
+function toAcCableShape(items) {
+  return items.map(it => {
+    const a = it.attrs || {};
+    const sizeMm2 = a.sizeMm2 > 0 ? a.sizeMm2 : null;
+    const cores = a.cores > 0 ? a.cores : null;
+    return {
+      key: it.key, priceInfo: it.priceInfo, brand: it.brand, model: it.model,
+      sizeMm2, cores, ampacityA: a.ampacityA > 0 ? a.ampacityA : null, outerDiameterMm: a.outerDiameterMm > 0 ? a.outerDiameterMm : null,
+      designation: sizeMm2 ? (cores ? `${cores}x${sizeMm2}` : String(sizeMm2)) : null,
+      pricePerM: it.unitPrice > 0 ? it.unitPrice : null,
+    };
+  });
+}
+
+/** 'Cable Lug' items (one lug set per AC run per end), matched by conductor cross-section. */
+function toCableLugShape(items) {
+  return items.map(it => ({ key: it.key, priceInfo: it.priceInfo, brand: it.brand, model: it.model, sizeMm2: it.attrs && it.attrs.sizeMm2 > 0 ? it.attrs.sizeMm2 : null, price: it.unitPrice > 0 ? it.unitPrice : null }));
+}
+
 function toAcBreakerShape(items) {
   return items.map(it => ({ ratingA: it.attrs.ratingA, type: it.attrs.type, price: it.unitPrice, key: it.key, priceInfo: it.priceInfo }));
 }
@@ -120,5 +144,5 @@ function toAcDistributionBoardShape(items) {
 
 module.exports = {
   getItemsByCategory, getItemByKey, findPricedItem, withEffectivePrice, supplierStatuses, currentFxRates, resolvePvModule,
-  toPvModuleShape, toGridInverterShape, toDcCableShape, toAcBreakerShape, toAcDistributionBoardShape,
+  toPvModuleShape, toGridInverterShape, toDcCableShape, toAcBreakerShape, toAcDistributionBoardShape, toAcCableShape, toCableLugShape,
 };

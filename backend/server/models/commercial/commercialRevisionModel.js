@@ -55,6 +55,10 @@ const boqLineSchema = new Schema(
     autoQty: { type: Number, default: null },
     autoUnitPrice: { type: Number, default: null },
     flag: { type: String, default: null }, // e.g. "REFERENCE TABLE SELECTION - VERIFY ENGINEERING"
+    // The text an ERP product is matched on when the line has no Price Book link
+    // (boqProductMatchingService.js) - e.g. the bare cable designation "3x185" while `description`
+    // reads "3 x 3x185 mm2, 100 m each". Absent: the description is used, as before.
+    matchText: { type: String, default: null },
     // Deal Engine C19/C23: where a Price Book line's price came from (supplierPricing.linePriceFields).
     priceSource: { type: String, enum: ['supplier', 'reference', null], default: null },
     supplierCode: { type: String, default: null },

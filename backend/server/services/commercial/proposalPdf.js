@@ -82,6 +82,9 @@ function scopeRows(boqLines, eng = {}) {
         return `Solar DC cable${dc && dc.description ? ` ${dc.description}` : ''}${byComponent(e, /MC4/i) ? ', with MC4 connectors' : ''}`;
       }
       case 'AC cabling':
+        // Parallel-run sizing: "AC feeder 3 x 185 mm2 ..." (the BOQ description now also carries the
+        // route length, which does not belong in the customer scope). Older revisions: as before.
+        if (eng.acFeeder) return `AC feeder ${eng.acFeeder} copper${eng.acFeederRuns > 1 ? ` (${eng.acFeederRuns} parallel runs of ${eng.acFeederCable} mm2)` : ''} to the main distribution board, with cable lugs`;
         return `${first.description ? `${first.description} mm2 ` : ''}copper feeder to the main distribution board`;
       case 'Protection': {
         const adb = byComponent(e, /Distribution Board/i);
@@ -404,6 +407,7 @@ function writeBody(w, d, internal) {
     if (e.moduleCount) rows.push(['Module count', String(e.moduleCount), e.moduleW ? `ceil(${(e.designKwp * 1000).toLocaleString('en-US')} W / ${e.moduleW} W)` : '']);
     if (e.inverterKw) rows.push(['Inverter', `${e.inverterKw} kW AC`, `Price Book selection; DC/AC ratio ${e.dcAcRatio != null ? e.dcAcRatio.toFixed(2) : '-'}`]);
     if (e.structure) rows.push(['Mounting structure', e.structure, '']);
+    if (e.acFeeder) rows.push(['AC feeder', `AC feeder: ${e.acFeeder}`, `${e.acFeederRuns > 1 ? `${e.acFeederRuns} parallel runs of ${e.acFeederCable} mm2` : `${e.acFeederCable} mm2`}, sized to the AC breaker after derating and grouping factor`]);
     if (f) {
       rows.push(['Specific yield', `${kwh(f.assumptions.yieldKwhPerKwp)} kWh per kWp per year`, f.assumptions.yieldBasis || 'Reference value; site-specific simulation on request']);
       rows.push(['Year-1 generation', `${kwh(h.year1GenerationKwh)} kWh`, `${e.designKwp} kWp x ${kwh(f.assumptions.yieldKwhPerKwp)}`]);

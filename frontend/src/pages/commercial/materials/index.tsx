@@ -21,7 +21,7 @@ import { useSystemAccess } from "@/context/SystemAccessContext";
 import { canEditFully, canSeePricing, enginePageAccess } from "../_shared/dealEnginePermissions";
 
 const CATEGORIES = [
-  "PV Modules", "On-Grid Inverter", "Off-Grid Inverter", "Hybrid Inverter", "Lithium Batteries", "DC Cable", "AC Cable", "AC Breaker",
+  "PV Modules", "On-Grid Inverter", "Off-Grid Inverter", "Hybrid Inverter", "Lithium Batteries", "DC Cable", "AC Cable", "Cable Lug", "AC Breaker",
   "Electrical Protection", "MC4 Connectors", "AC Distribution Board", "Metallic Panel", "Mounting Structure",
   "Submersible Pump", "Pump Motor", "Solar Pump Drive", "Pipe", "AC Reactor", "DC Charge Controller",
 ];

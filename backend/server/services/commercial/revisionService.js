@@ -112,7 +112,10 @@ function resolveVat({ project, config, pricingOverrides, revision }) {
   throw new ApiError(`VAT rate is not configured for country "${project.country}" - enter it explicitly.`, 400);
 }
 
-async function computeAndSave(project, engineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false } = {}) {
+async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false } = {}) {
+  // "AC Parallel Runs" is checked (1-6 or blank) and stored normalised, so a recalculation or a
+  // reopened revision keeps exactly the configuration it was sized with.
+  const engineeringInput = boqService.normalizeEngineeringInput(project.category, rawEngineeringInput);
   // An Egyptian project must carry a Rates matrix region before anything is calculated (QA B2).
   const regionCheck = resolveProjectRegion(project.country, project.region);
   if (regionCheck.error && project.category !== 'Agriculture Pumping') throw new ApiError(`${regionCheck.error} Edit the project to set it.`, 400);
@@ -153,8 +156,14 @@ async function computeAndSave(project, engineeringInput, { manualOverrides = {},
   // never let a proposal go out with an AC cable that cannot safely carry its own breaker's rated
   // current after derating. `acCable` only exists on On-Grid/Utility-Scale results, so this is a
   // no-op for every other category.
-  if (built.engineeringResult?.acCable?.protectionOk === false) {
-    throw new ApiError(`Cable protection requirement violated: ${built.engineeringResult.acCable.flag}`, 400);
+  // AC parallel-run sizing failures (no configuration within 6 runs, or the engineer's manual runs
+  // too few) are refused the same way: nothing is saved, so an undersized cable never gets a BOQ, a
+  // price or an approval, and the revision keeps its last valid calculation.
+  const ac = built.engineeringResult?.acCable;
+  if (ac?.protectionOk === false) {
+    const detail = { acCableSizing: { mode: ac.sizingMode, requestedParallelRuns: ac.requestedParallelRuns ?? null, breakerRatingA: ac.breakerRatingA, attempts: ac.attempts || [], explanation: ac.explanation || null } };
+    if (ac.sizingVersion && (ac.attempts || []).length) throw new ApiError(ac.error || ac.flag, 400, detail);
+    throw new ApiError(`Cable protection requirement violated: ${ac.flag}`, 400, detail);
   }
   const pricing = boqService.priceBoq({ boqTotal: built.boqTotal, kWp: built.kWp, vatPct, levers, discountAuthorityPct: applied.discountAuthorityPct ?? config.discountAuthorityPct });
   const { feasibility, dieselComparison } = boqService.computeFeasibility({
