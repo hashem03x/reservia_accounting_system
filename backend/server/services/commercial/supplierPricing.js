@@ -11,6 +11,7 @@
 //   RECHECK PRICE: a price past its validity date, or older than 30 days when it has none.
 
 const STALE_DAYS = 30;
+const COMPARISON_VERSION = 'SUPPLIER-COMPARISON-2026-11-29';
 const DAY = 86400000;
 
 function staleness({ checkedAt, validUntil }, now) {
@@ -34,54 +35,144 @@ function supplierPriceEgp(sp, fxRates) {
   return { egp: sp.unitPrice, fxRate: sp.fxRate ?? null, note: `No ${currency} rate is configured now - converted at the upload-day rate ${sp.fxRate ?? '?'}.` };
 }
 
+// ------------------------------------------------------------------ supplier offer comparison
+//
+// Every supplier price stored on ONE Price Book item (its `supplierPrices`) is an offer for that one
+// product - the item's key is the product identity (brand | model | spec), so a 3x185 cable is never
+// compared with a 3x240 one and a 725 W module never with a 670 W one: they are different items.
+//
+//   eligible - the supplier may price a BOQ (Approved or Conditional; Candidate/Suspended/Removed never)
+//   valid    - eligible, and the quote is usable as it stands: not past its validity date, its foreign
+//              currency converts at a CURRENT Pricing Configuration rate, and its unit is the item's
+//   Best Price (auto-selected), deterministic:
+//     1. the lowest VALID Approved offer, 2. else the lowest VALID Conditional offer (flagged),
+//     3. else (only invalid-but-eligible offers exist) the lowest such offer, Approved first - used as
+//        before, flagged for review, 4. else the item's Reference price.
+//   Equal prices: the lower supplier code wins (then the supplier id); the tie is reported.
+//   Manual selection (boqSupplierSelection.js) may choose any VALID offer.
+
+const UNIT_ALIASES = { pc: 'pcs', piece: 'pcs', pieces: 'pcs', pcs: 'pcs', unit: 'pcs', units: 'pcs', nos: 'pcs', no: 'pcs', ea: 'pcs', each: 'pcs', m: 'm', meter: 'm', meters: 'm', metre: 'm', metres: 'm', mtr: 'm', lm: 'm', set: 'set', sets: 'set', pair: 'pair', pairs: 'pair', roll: 'roll', rolls: 'roll', lot: 'lot', kwp: 'kwp' };
+/** A unit of measure in one spelling ("Meter" / "metres" / "m" -> "m"), or null when blank. */
+function normalizeUnit(u) {
+  const s = String(u ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (!s) return null;
+  return UNIT_ALIASES[s] || s;
+}
+
+const dateText = d => new Date(d).toISOString().slice(0, 10);
+
+/** One supplier offer, scored. Pure. */
+function scoreOffer(sp, sup, item, now, fxRates) {
+  const status = sup?.status || null;
+  const conv = supplierPriceEgp(sp, fxRates);
+  const currency = sp.currency || 'EGP';
+  const eligible = status === 'Approved' || status === 'Conditional';
+  const issues = [];
+  if (!eligible) issues.push(`supplier is ${status || 'not on the supplier list'} - only Approved or Conditional suppliers price the BOQ`);
+  if (sp.validUntil && new Date(sp.validUntil).getTime() < now.getTime()) issues.push(`quote expired on ${dateText(sp.validUntil)}`);
+  if (conv.note) issues.push(`no current ${currency} exchange rate in the Pricing Configuration - not comparable until one is set`);
+  const offerUnit = normalizeUnit(sp.unit);
+  const itemUnit = normalizeUnit(item.unit);
+  if (offerUnit && itemUnit && offerUnit !== itemUnit) issues.push(`quoted per "${sp.unit}" but the item is priced per "${item.unit}" - not comparable`);
+  if (!(conv.egp > 0)) issues.push('no usable price');
+  const st = staleness({ checkedAt: sp.checkedAt, validUntil: sp.validUntil }, now);
+  return {
+    supplier: String(sp.supplier),
+    supplierCode: sp.supplierCode || null,
+    supplierName: sup?.legalName || null,
+    supplierStatus: status,
+    unitPrice: conv.egp,
+    currency,
+    foreignPrice: currency !== 'EGP' ? sp.foreignPrice ?? null : null,
+    fxRate: conv.fxRate,
+    fxNote: conv.note,
+    unit: sp.unit || null,
+    availability: sp.availability || null,
+    leadTimeDays: sp.leadTimeDays ?? null,
+    minQuantity: sp.minQuantity ?? null,
+    checkedAt: sp.checkedAt || null,
+    validUntil: sp.validUntil || null,
+    stale: st.stale,
+    staleReason: st.reason,
+    eligible,
+    valid: eligible && issues.length === 0,
+    issues,
+  };
+}
+
+/** Ranking tier of a scored offer (lower is better), or null when it may never price. */
+function offerTier(o) {
+  if (!o.eligible) return null;
+  return (o.valid ? 0 : 2) + (o.supplierStatus === 'Approved' ? 0 : 1);
+}
+const byRank = (a, b) => offerTier(a) - offerTier(b) || a.unitPrice - b.unitPrice || String(a.supplierCode || '').localeCompare(String(b.supplierCode || '')) || a.supplier.localeCompare(b.supplier);
+
+/**
+ * All supplier offers for one Price Book item, compared.
+ * @returns {{ offers: object[], best: object|null, tie: string[], validCount: number }}
+ *   offers - every offer: the ranked ones first (best first), then the ones that may not price
+ *   best   - the auto-selected offer (null: no eligible offer - the Reference price applies)
+ *   tie    - supplier codes of the other offers in the best one's tier at the same price
+ */
+function compareOffers(item, suppliersById, now = new Date(), fxRates = null) {
+  const scored = (item.supplierPrices || []).map(sp => scoreOffer(sp, suppliersById.get(String(sp.supplier)) || null, item, now, fxRates));
+  const ranked = scored.filter(o => offerTier(o) !== null).sort(byRank);
+  const others = scored.filter(o => offerTier(o) === null).sort((a, b) => a.unitPrice - b.unitPrice);
+  const best = ranked[0] || null;
+  const tie = best ? ranked.slice(1).filter(o => offerTier(o) === offerTier(best) && Math.abs(o.unitPrice - best.unitPrice) < 0.005).map(o => o.supplierCode) : [];
+  return { offers: [...ranked, ...others], best, tie, validCount: ranked.filter(o => o.valid).length };
+}
+
+/** The price info (effectivePrice's shape) of one scored offer. */
+function offerPriceInfo(o, extraNotes = []) {
+  const flags = [];
+  if (o.supplierStatus === 'Conditional') flags.push('CONDITIONAL SUPPLIER');
+  if (o.stale) flags.push('RECHECK PRICE');
+  // Why a review-only offer is not valid (an expired quote is already said by RECHECK PRICE, a missing
+  // exchange rate by fxNote).
+  const reviewIssues = o.valid ? [] : o.issues.filter(t => !/^quote expired|exchange rate/.test(t));
+  return {
+    unitPrice: o.unitPrice,
+    source: 'supplier',
+    supplierId: o.supplier,
+    supplierCode: o.supplierCode,
+    supplierName: o.supplierName,
+    supplierStatus: o.supplierStatus,
+    flags,
+    foreignPrice: o.foreignPrice,
+    currency: o.currency,
+    fxRate: o.fxRate,
+    checkedAt: o.checkedAt,
+    validUntil: o.validUntil,
+    stale: o.stale,
+    staleReason: o.staleReason,
+    note: [o.fxNote, ...reviewIssues.map(t => `${o.supplierCode}: ${t}`), ...extraNotes].filter(Boolean).join('; ') || null,
+  };
+}
+
 /**
  * @param {object} item - a CommercialMaterialItem (lean)
  * @param {Map<string,{status:string,code:string,legalName?:string}>} suppliersById
  * @param {Date} [now]
  * @param {{USD?:number,EUR?:number,CNY?:number}} [fxRates] - EGP per unit, from the active Pricing Configuration
  * @returns {{ unitPrice:number, source:'supplier'|'reference', supplierCode:string|null, supplierName:string|null, supplierStatus:string|null,
- *   flags:string[], foreignPrice:number|null, currency:string, fxRate:number|null, checkedAt:Date|null, validUntil:Date|null, stale:boolean, staleReason:string|null, note:string|null }}
+ *   flags:string[], foreignPrice:number|null, currency:string, fxRate:number|null, checkedAt:Date|null, validUntil:Date|null, stale:boolean, staleReason:string|null, note:string|null,
+ *   comparison: ReturnType<typeof compareOffers> }}
  */
 function effectivePrice(item, suppliersById, now = new Date(), fxRates = null) {
-  const all = (item.supplierPrices || []).map(sp => {
-    const sup = suppliersById.get(String(sp.supplier)) || null;
-    return { sp, status: sup?.status || null, name: sup?.legalName || null, ...supplierPriceEgp(sp, fxRates) };
-  });
-  const usable = all.filter(x => x.status === 'Approved' || x.status === 'Conditional').sort((a, b) => a.egp - b.egp);
+  const comparison = compareOffers(item, suppliersById, now, fxRates);
   // Prices from a supplier that may not price (Candidate, Suspended, Removed) are kept on the item but
   // never used - said on the line, so "I uploaded a price and nothing changed" has a visible answer.
-  const notUsed = all
-    .filter(x => !(x.status === 'Approved' || x.status === 'Conditional'))
-    .map(x => `${x.sp.supplierCode}${x.name ? ` (${x.name})` : ''} quoted ${x.egp} EGP but is ${x.status || 'not on the supplier list'} - only Approved or Conditional suppliers price the BOQ`);
-  const approved = usable.filter(x => x.status === 'Approved');
-  const pick = approved[0] || usable[0] || null;
-  if (pick) {
-    const st = staleness({ checkedAt: pick.sp.checkedAt, validUntil: pick.sp.validUntil }, now);
-    const flags = [];
-    if (pick.status === 'Conditional') flags.push('CONDITIONAL SUPPLIER');
-    if (st.stale) flags.push('RECHECK PRICE');
-    return {
-      unitPrice: pick.egp,
-      source: 'supplier',
-      supplierCode: pick.sp.supplierCode,
-      supplierName: pick.name,
-      supplierStatus: pick.status,
-      flags,
-      foreignPrice: pick.sp.currency && pick.sp.currency !== 'EGP' ? pick.sp.foreignPrice : null,
-      currency: pick.sp.currency || 'EGP',
-      fxRate: pick.fxRate,
-      checkedAt: pick.sp.checkedAt || null,
-      validUntil: pick.sp.validUntil || null,
-      stale: st.stale,
-      staleReason: st.reason,
-      note: [pick.note, ...notUsed].filter(Boolean).join('; ') || null,
-    };
-  }
+  const notUsed = comparison.offers
+    .filter(o => !o.eligible)
+    .map(o => `${o.supplierCode}${o.supplierName ? ` (${o.supplierName})` : ''} quoted ${o.unitPrice} EGP but is ${o.supplierStatus || 'not on the supplier list'} - only Approved or Conditional suppliers price the BOQ`);
+  if (comparison.best) return withComparison(offerPriceInfo(comparison.best, notUsed), comparison);
   const checkedAt = item.referenceCheckedAt || item.effectiveDate || null;
   const st = staleness({ checkedAt, validUntil: item.referenceValidUntil || null }, now);
-  return {
+  return withComparison({
     unitPrice: item.unitPrice,
     source: 'reference',
+    supplierId: null,
     supplierCode: null,
     supplierName: null,
     supplierStatus: null,
@@ -94,7 +185,18 @@ function effectivePrice(item, suppliersById, now = new Date(), fxRates = null) {
     stale: st.stale,
     staleReason: st.reason,
     note: notUsed.join('; ') || null,
-  };
+  }, comparison);
+}
+
+/**
+ * The comparison rides on the price info NON-enumerably: it reaches linePriceFields (the BOQ line keeps
+ * it, pricing roles only) but is never serialized with the catalog objects the engines copy into the
+ * engineering result (an inverter or module carries its priceInfo there) - so every supplier's name and
+ * price is not stored on, nor sent with, the engineering result.
+ */
+function withComparison(info, comparison) {
+  Object.defineProperty(info, 'comparison', { value: comparison, enumerable: false, writable: true, configurable: true });
+  return info;
 }
 
 /**
@@ -109,6 +211,12 @@ function releaseBlockers(revision) {
     return reasons;
   }
   for (const l of revision.boqLines || []) {
+    // A manual supplier choice whose offer is no longer valid must be replaced (or reset to Best Price)
+    // before release - the line is priced at the Best Price meanwhile (boqSupplierSelection.js).
+    if (l.supplierComparison && l.supplierComparison.status === 'selection-invalid') {
+      reasons.push(`${l.component} (${l.description}): the manually selected supplier is no longer valid - ${l.supplierComparison.selection?.invalidReason || 'choose another supplier or reset to Best Price'}`);
+      continue;
+    }
     if (!l.priceSource) continue; // not a Price Book line (rates, site costs, manual)
     if (l.priceSource === 'reference' && (l.priceFlags || []).includes('RECHECK PRICE')) {
       reasons.push(`${l.component} (${l.description}): Reference price ${l.priceStaleReason || 'is stale'}.`);
@@ -138,7 +246,22 @@ function linePriceFields(info, key) {
     priceValidUntil: info.validUntil,
     priceStaleReason: info.staleReason,
     priceNote: info.note || null,
+    // Every offer for this item, compared (supplier price comparison); the selection state is added by
+    // boqSupplierSelection.js. Absent on lines priced before the comparison existed.
+    ...(info.comparison ? { supplierComparison: lineComparison(info.comparison, key) } : {}),
   };
 }
 
-module.exports = { effectivePrice, supplierPriceEgp, releaseBlockers, linePriceFields, staleness, STALE_DAYS };
+/** The comparison as stored on a BOQ line (plain data, dates kept). */
+function lineComparison(comparison, key) {
+  return {
+    version: COMPARISON_VERSION,
+    materialItemKey: key || null,
+    best: comparison.best ? { ...comparison.best } : null,
+    tie: [...comparison.tie],
+    validCount: comparison.validCount,
+    offers: comparison.offers.map(o => ({ ...o })),
+  };
+}
+
+module.exports = { effectivePrice, supplierPriceEgp, releaseBlockers, linePriceFields, staleness, STALE_DAYS, compareOffers, scoreOffer, offerTier, offerPriceInfo, normalizeUnit, lineComparison, COMPARISON_VERSION };

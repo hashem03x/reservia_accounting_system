@@ -9,6 +9,18 @@ const { proposalSettings } = require('./dealEngineSettings');
 const { renderProposalPdf } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
 const { releaseBlockers } = require('./supplierPricing');
+
+/**
+ * BOQ lines as a proposal keeps them: without the supplier offer comparison (every supplier's purchase
+ * price) - a proposal is a customer document; its snapshot keeps the line prices it was issued with.
+ */
+function withoutSupplierOffers(lines) {
+  return (lines || []).map(l => {
+    const o = l && typeof l.toObject === 'function' ? l.toObject() : { ...l };
+    delete o.supplierComparison;
+    return o;
+  });
+}
 const { acFeederSpec } = require('./onGridEngine');
 
 // C20: who may release a proposal past the supplier-price rule ("unless the Commercial Director
@@ -70,7 +82,7 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
   const approvals = approvalsOf(revision);
   const validUntil = new Date(issueDate.getTime() + settings.validityDays * 86400000);
   const smallMax = settings.paymentTerms.smallDealMaxNetEgp;
-  const plainBoq = (revision.boqLines || []).map(l => (l.toObject ? l.toObject() : { ...l }));
+  const plainBoq = withoutSupplierOffers(revision.boqLines);
   return {
     proposalNumber,
     dealNumber: project.dealNumber || null,
@@ -216,7 +228,7 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
       proposalNumber,
       issuedAt: issueDate,
       validUntil: data.validUntil,
-      boqLinesSnapshot: revision.boqLines,
+      boqLinesSnapshot: withoutSupplierOffers(revision.boqLines),
       pricingSnapshot: revision.pricing,
       feasibilitySnapshot: revision.feasibility,
       documentSnapshot: JSON.parse(JSON.stringify(data)),
@@ -272,4 +284,4 @@ async function releaseCheck(revisionId) {
   return { blockers: releaseBlockers(revision), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
 }
 
-module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData };
+module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers };

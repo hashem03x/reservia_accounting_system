@@ -11,7 +11,8 @@ const CommercialRevision = require('../../models/commercial/commercialRevisionMo
 const pricingConfigService = require('./pricingConfigService');
 const { engineSettings } = require('./dealEngineSettings');
 const { assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
-const { canonicalMaterialKey } = require('../../utils/commercial/materialKey');
+const { canonicalMaterialKey, canonicalizePart } = require('../../utils/commercial/materialKey');
+const { normalizeUnit } = require('./supplierPricing');
 
 // Deal Engine C21-C24 / Spec Part 2 section 5 - supplier price list upload. Nothing is written to the
 // Price Book without a preview; the confirm writes only the rows shown as Update (and New rows the
@@ -189,7 +190,7 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
 
   const config = await pricingConfigService.getActiveConfig();
   const fx = engineSettings(config).fxRatesEgp || {};
-  const items = await MaterialItem.find({ archived: false }).select('key keyNorm category unitPrice currency supplierPrices status').lean();
+  const items = await MaterialItem.find({ archived: false }).select('key keyNorm category model unit unitPrice currency supplierPrices status').lean();
   // 2026 QA fix: matched by the canonical key (utils/commercial/materialKey.js - case, whitespace,
   // punctuation and common unit-format insensitive), not a bare lowercase/trim of the display
   // `key` string, so "SUN2000-60KTL-M0"/"60 kW" and "sun2000 60ktl m0"/"60kw" resolve to the SAME
@@ -198,6 +199,18 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
   const byKey = new Map(items.map(it => [it.keyNorm || canonicalMaterialKey({ brand: it.key.split('|')[0], model: it.key.split('|')[1], spec: it.key.split('|')[2] }), it]));
   const seen = new Map();
   const get = (row, f) => (mapping[f] ? row[mapping[f]] : undefined);
+  // Same-model check: a row whose brand or spec is written differently from the existing item is
+  // not matched by the key above and would CREATE a second Price Book item for what is usually the
+  // same product - two items sharing one model text (the cause of the Engineering tab's duplicate
+  // Select option crash). Warned on the row, never blocked: different products can share a model.
+  const byModel = new Map();
+  for (const it of items) {
+    if (!it.model) continue;
+    const mk = `${it.category}|${canonicalizePart(it.model)}`;
+    if (!byModel.has(mk)) byModel.set(mk, []);
+    byModel.get(mk).push(it.key);
+  }
+  const newByModel = new Map();
 
   const out = rows.map((row, i) => {
     const errors = [];
@@ -219,6 +232,9 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
     if (rawPrice === undefined || rawPrice === null || String(rawPrice).trim() === '') errors.push('Missing price');
     else if (price === null) errors.push(`Price "${String(rawPrice).slice(0, 40)}" is not a number`);
     else if (price <= 0) errors.push('Price must be greater than 0');
+    // Whether the file states the unit (a blank or unmapped unit column defaults to pcs for a NEW item,
+    // but is never recorded on a supplier offer - supplierPricing.js compares offers by unit).
+    const unitGiven = !!(mapping.unit && String(get(row, 'unit') ?? '').trim());
     const unitRaw = norm(get(row, 'unit') || 'pcs');
     const unit = unitRaw === 'pc' ? 'pcs' : unitRaw;
     if (!UNITS.includes(unit)) errors.push(`Unknown unit "${get(row, 'unit')}"`);
@@ -258,11 +274,23 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
     else if (!item) status = 'New';
     else if (previous && Math.abs(previous.unitPrice - egp) < 0.005 && String(previous.validUntil || '') === String(rowValidity || '') && previous.availability === availability) status = 'Unchanged';
     else status = 'Update';
+    const warnings = [];
+    if (status === 'New') {
+      const mk = `${category}|${canonicalizePart(model)}`;
+      const existing = byModel.get(mk) || [];
+      if (existing.length) warnings.push(`The Price Book already has an item with this model (${existing.slice(0, 3).map(k => `"${k}"`).join(', ')}). If it is the same product, correct the brand/spec in the file so this price updates that item instead of creating a second one.`);
+      const otherRow = newByModel.get(mk);
+      if (otherRow) warnings.push(`Row ${otherRow} has the same model with a different brand or spec - check they are different products.`);
+      else newByModel.set(mk, headerRowNo + 1 + i);
+    }
+    if (item && unitGiven && (status === 'Update' || status === 'Unchanged') && normalizeUnit(unit) !== normalizeUnit(item.unit)) {
+      warnings.push(`Quoted per "${unit}" but the Price Book item is priced per "${item.unit}" - this offer will not be compared with the others (or auto-selected) until the units agree.`);
+    }
     return {
       rowNo: headerRowNo + 1 + i, key, itemId: item ? item._id : null, category, brand, model, spec, unit,
       price, currency, fxRate: rate, egp, current, currentSource: previous ? 'this supplier' : item ? 'Price Book' : null, changePct,
       availability, leadTimeDays, minQuantity, ratedValue, ratedUnit: ratedUnitNeeded || ratedUnit || null, validUntil: rowValidity,
-      status, errors,
+      status, errors, warnings, unitGiven,
     };
   });
   const summary = out.reduce((s, r) => ({ ...s, [r.status]: (s[r.status] || 0) + 1 }), { total: out.length });
@@ -331,6 +359,8 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
       const entry = {
         supplier: supplier._id, supplierCode: supplier.code, unitPrice: row.egp, foreignPrice: row.currency !== 'EGP' ? row.price : null, currency: row.currency, fxRate: row.fxRate,
         availability: row.availability, leadTimeDays: row.leadTimeDays, minQuantity: row.minQuantity, checkedAt, validUntil: row.validUntil || null, sourceFile: upload.fileName, upload: upload._id,
+        // The quoted unit only when the file stated one (offers are compared by unit).
+        unit: row.unitGiven ? row.unit : null,
       };
       let item;
       let before = null;

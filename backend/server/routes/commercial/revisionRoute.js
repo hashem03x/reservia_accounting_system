@@ -13,6 +13,7 @@ router.get('/:id/boq-export', revisionController.exportBoq);
 router.patch('/:id', revisionController.recomputeRevision);
 router.post('/project/:projectId', revisionController.createRevisionForProject);
 router.patch('/:id/boq-lines/:component/vendor', revisionController.setBoqLineVendor);
+router.patch('/:id/boq-lines/:component/supplier', revisionController.selectBoqLineSupplier);
 router.get('/:id/boq-lines/:component/procurement-status', revisionController.getBoqLineProcurementStatus);
 router.post('/:id/boq-lines/:component/create-pr', revisionController.createPr);
 

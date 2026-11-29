@@ -14,8 +14,11 @@ import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "
 import { canEdit, canSeePricing, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
+import BoqSupplierSummary from "./boq-supplier-summary";
+import SupplierComparisonDrawer from "./supplier-comparison-drawer";
+import { canChooseSupplier, lineSupplierState, stateLabel, STATE_COLOR } from "../../../_shared/boqSupplier";
 
-// Feature 2/3 - who may select/change a BOQ line's vendor (mirrors backend
+// Feature 2/3 - who may select/change a BOQ line's procurement vendor (mirrors backend
 // revisionService.js#BOQ_VENDOR_ROLES).
 const BOQ_VENDOR_ROLES = ["md", "commercial_director", "procurement"];
 // Go-live Developer Pack 5.4: who may Create PR from a BOQ line - a WIDER, separate list (mirrors
@@ -24,31 +27,35 @@ const BOQ_VENDOR_ROLES = ["md", "commercial_director", "procurement"];
 // diverged - do not collapse them back into one constant here.
 const BOQ_CREATE_PR_ROLES = ["md", "commercial_director", "procurement", "bdm", "sales"];
 
-// Every BOQ line distinguishes automatic vs. manually-overridden values (source badge) - an
-// override is applied on top of the live recalculation without discarding the auto-calculated
-// baseline (shown via the "auto: X" tooltip), per the project's own explicit rule.
+const money = (v: number | null | undefined, currency: string) => formatAmount(typeof v === "number" ? Math.round(v * 100) / 100 : v, currency);
+
+// Supplier-aware BOQ. For pricing roles every Price Book line shows its Best Price (the lowest eligible
+// supplier offer, chosen by the server) next to the supplier actually selected, the difference, and a
+// comparison drawer to change it; the summary above compares the Best-Price cost with the selected
+// cost. Automatic vs manually-overridden quantities/prices are still distinguished (source badge, the
+// "auto: X" baseline kept), per the project's own explicit rule. Non-pricing roles get the technical
+// BOQ - the API never sends them a price, an offer or the summary.
 export default function BoqTab({ project, revision, onChanged }: { project: CommercialProject; revision: CommercialRevision; onChanged: () => void }) {
   const { translate, language } = useLanguage();
   const { systems } = useSystemAccess();
   const role = (systems?.COMMERCIAL?.role || "") as CommercialRole | "";
+  const roles = role ? [role as CommercialRole] : [];
   const canSetVendor = BOQ_VENDOR_ROLES.includes(role);
   const canCreatePr = BOQ_CREATE_PR_ROLES.includes(role);
   // Go-live audit: qty/unit price overrides need EDIT-level BOQ access (backend
   // assertEngineeringInputWriteAllowed/boqLines row) - Sales and Procurement are 'view' only and
   // would always get a 403 on save, so the inputs below must not invite them to try.
-  const canEditBoq = canEdit(projectTabAccess(role ? [role as CommercialRole] : [], "boqLines"));
-  // Pricing confidentiality: roles outside MD / S&C Director / Sales get the TECHNICAL BOQ - no price
-  // or total column, no supplier pricing, no price recalculation, a technical-only export. The API
-  // already omits those fields; this keeps the screen from showing empty columns for them.
-  const costs = canSeePricing(role ? [role as CommercialRole] : []);
+  const canEditBoq = canEdit(projectTabAccess(roles, "boqLines"));
+  // Pricing confidentiality: roles outside MD / S&C Director / Sales get the TECHNICAL BOQ.
+  const costs = canSeePricing(roles);
   const [overrides, setOverrides] = useState<Record<string, { qty?: number; unitPrice?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
 
-  // Feature 2 - the Approved/Conditional supplier list to pick from (small, fetched once - no
-  // keyword-search endpoint exists for Suppliers, same as requisition-select's own precedent).
+  // Feature 2 - the Approved/Conditional supplier list to pick a procurement vendor from.
   const [suppliers, setSuppliers] = useState<{ _id: string; code: string; legalName: string; status: string }[]>([]);
   const [vendorBusy, setVendorBusy] = useState<string | null>(null);
   const [prLine, setPrLine] = useState<BoqLine | null>(null);
+  const [compareFor, setCompareFor] = useState<string | null>(null);
   useEffect(() => {
     if (!canSetVendor && !canCreatePr) return;
     privateRequest({ url: "commercial/suppliers", language })
@@ -76,7 +83,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
 
   // One write path for every BOQ action: the revision is recalculated from its stored engineering
   // input with the LATEST Price Book / supplier prices and Rates matrix, saved, and reloaded. Saved
-  // overrides are kept by the server (revisionService.js#carriedOverrides); `null` resets one.
+  // overrides and supplier selections are kept by the server; `null` resets one override.
   const [busy, setBusy] = useState<string | null>(null);
   function recalculate(manualOverrides: Record<string, { qty?: number; unitPrice?: number } | null> | undefined, key: string) {
     setBusy(key);
@@ -117,7 +124,11 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     }
   }
   const hasLines = revision.boqLines.length > 0;
-  const isLocked = !revision.isCurrent;
+  const isLocked = !revision.isCurrent || project.outcome === "Won";
+  const compareLine = compareFor ? revision.boqLines.find((l) => l.component === compareFor) || null : null;
+  const comparedBefore = costs && hasLines && revision.boqLines.some((l) => l.materialItemKey && l.priceSource) && !revision.boqLines.some((l) => l.supplierComparison);
+  const invalidSelections = costs ? revision.boqLines.filter((l) => l.supplierComparison?.status === "selection-invalid") : [];
+  const columns = costs ? 9 : 5;
 
   return (
     <div className="flex flex-col gap-3">
@@ -140,8 +151,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           {costs && canEditBoq && !isLocked && (
             <Tooltip
               label={translate(
-                "Re-runs this revision with its engineering inputs and the latest Price Book, supplier prices and rates, keeps your overrides, and saves it.",
-                "يعيد حساب هذه النسخة بمدخلاتها الفنية وأحدث الأسعار وأسعار الموردين والمعدلات مع الإبقاء على تعديلاتك ويحفظها."
+                "Re-runs this revision with its engineering inputs and the latest Price Book, supplier prices and rates, keeps your overrides and supplier selections, and saves it.",
+                "يعيد حساب هذه النسخة بمدخلاتها الفنية وأحدث الأسعار وأسعار الموردين والمعدلات مع الإبقاء على تعديلاتك واختيارات الموردين ويحفظها."
               )}
               multiline
               w={300}
@@ -168,6 +179,26 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           </Menu>
         </div>
       </div>
+
+      {costs && revision.supplierSummary && <BoqSupplierSummary summary={revision.supplierSummary} boqTotal={revision.boqTotal} currency={project.currency} />}
+      {comparedBefore && (
+        <Alert color="gray" variant="light" data-testid="boq-not-compared">
+          {translate("This revision was calculated before supplier price comparison - recalculate the BOQ to compare supplier offers for each item.", "حُسبت هذه النسخة قبل مقارنة أسعار الموردين - أعد حساب الجدول لمقارنة عروض الموردين لكل صنف.")}
+        </Alert>
+      )}
+      {invalidSelections.length > 0 && (
+        <Alert color="red" variant="light" title={translate("A manually selected supplier is no longer valid", "مورد مختار يدوياً لم يعد صالحاً")} data-testid="boq-invalid-selection">
+          {invalidSelections.map((l) => (
+            <div key={l.component}>
+              <button type="button" className="font-medium underline" onClick={() => setCompareFor(l.component)}>
+                {l.component}
+              </button>
+              : {l.supplierComparison?.selection?.invalidReason}
+            </div>
+          ))}
+          <div className="mt-1 text-xs">{translate("Those lines are priced at the Best Price meanwhile. Choose a valid supplier or reset to Best Price - Stage 2 approval and proposal release are blocked until then.", "هذه البنود مسعّرة بأفضل سعر مؤقتاً. اختر مورداً صالحاً أو أعد الضبط - الموافقة الثانية وإصدار العرض موقوفان حتى ذلك.")}</div>
+        </Alert>
+      )}
       {costs && revision.priceChangedSinceCalculation && (
         // Deal Engine C24 - a price this revision uses changed (supplier price list, supplier approval,
         // Materials edit, workbook import). Nothing recalculates on its own: the figures below stay the
@@ -190,138 +221,203 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           {translate("This revision has no BOQ lines yet - calculate it on the Engineering Input tab.", "لا توجد بنود في هذه النسخة بعد - احسبها من تبويب المدخلات الفنية.")}
         </Alert>
       )}
+
       <DataTableContainer>
-        <DataTable className="min-w-[900px]">
+        <DataTable className={costs ? "min-w-[1180px]" : "min-w-[760px]"}>
           <Table.Thead className={dataTableHeadClassName}>
             <Table.Tr>
-              <Table.Th>{translate("Component", "البند")}</Table.Th>
-              <Table.Th>{translate("Description", "الوصف")}</Table.Th>
-              <Table.Th>{translate("Unit", "الوحدة")}</Table.Th>
+              <Table.Th>{translate("Item", "البند")}</Table.Th>
+              <Table.Th>{translate("Category", "الفئة")}</Table.Th>
               <Table.Th className="text-right">{translate("Qty", "الكمية")}</Table.Th>
-              {costs && <Table.Th className="text-right">{translate("Unit Price", "سعر الوحدة")}</Table.Th>}
-              {costs && <Table.Th className="text-right">{translate("Total", "الإجمالي")}</Table.Th>}
-              <Table.Th>{translate("Source", "المصدر")}</Table.Th>
-              <Table.Th>{translate("Vendor", "المورد")}</Table.Th>
+              <Table.Th>{translate("Unit", "الوحدة")}</Table.Th>
+              {costs && <Table.Th>{translate("Best price", "أفضل سعر")}</Table.Th>}
+              {costs && <Table.Th>{translate("Selected supplier", "المورد المختار")}</Table.Th>}
+              {costs && <Table.Th className="text-right">{translate("Unit price", "سعر الوحدة")}</Table.Th>}
+              {costs && <Table.Th className="text-right">{translate("Line total", "إجمالي البند")}</Table.Th>}
               <Table.Th>{translate("Procurement", "التوريد")}</Table.Th>
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {revision.boqLines.map((line, i) => (
-              <Table.Tr key={i}>
-                <Table.Td className="font-medium">
-                  {line.component}
-                  {line.flag && (
-                    <Tooltip label={line.flag}>
-                      <solidIcons.ExclamationCircle className="ms-1 inline text-amber-500" size={14} />
-                    </Tooltip>
-                  )}
-                </Table.Td>
-                <Table.Td className="max-w-[320px] text-xs text-gray-500">
-                  <div className="truncate">{line.description}</div>
-                  {costs && line.priceSource && (
-                    // Deal Engine C19/C23: price source, flags, foreign price and the EGP price used.
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px]" data-testid="boq-price-source">
-                      <span className="text-gray-500" data-testid="boq-line-supplier">
-                        {line.priceSource === "supplier"
-                          ? `${line.supplierName || line.supplierCode}${line.supplierName && line.supplierCode ? ` (${line.supplierCode})` : ""}`
-                          : translate("Price Book reference price", "سعر مرجعي من دليل الأسعار")}
-                      </span>
-                      {line.foreignPrice != null && (
-                        <span className="text-gray-500">
-                          ({line.foreignPrice.toLocaleString("en-US")} {line.priceCurrency} x {line.fxRate})
-                        </span>
-                      )}
-                      {(line.priceFlags || []).map((f) => (
-                        <Tooltip key={f} label={f === "RECHECK PRICE" ? line.priceStaleReason || f : translate("No Approved supplier price - a Conditional supplier is used", "لا يوجد سعر من مورد معتمد - يُستخدم مورد مشروط")}>
-                          <Badge size="xs" color={f === "RECHECK PRICE" ? "red" : "yellow"} variant="light">
-                            {f}
-                          </Badge>
+            {revision.boqLines.map((line, i) => {
+              const cmp = line.supplierComparison || null;
+              const state = lineSupplierState(line);
+              const offerCount = cmp ? cmp.offers.length : 0;
+              return (
+                <Table.Tr key={`${line.component}-${i}`} data-testid={`boq-line-${line.component}`}>
+                  {/* Item: name, description, flags, and the auto/override source with "reset to auto". */}
+                  <Table.Td className="max-w-[320px] align-top">
+                    <div className="font-medium">
+                      {line.component}
+                      {line.flag && (
+                        <Tooltip label={line.flag} multiline w={280}>
+                          <solidIcons.ExclamationCircle className="ms-1 inline text-amber-500" size={14} />
                         </Tooltip>
-                      ))}
+                      )}
+                      {line.source !== "auto" && (
+                        <Badge size="xs" ml={6} color={line.source === "override" ? "orange" : "gray"} variant="light">
+                          {line.source}
+                        </Badge>
+                      )}
                     </div>
-                  )}
-                  {costs && line.priceNote && (
-                    <div className="whitespace-normal text-[11px] text-amber-700" data-testid="boq-line-price-note">
-                      {line.priceNote}
+                    <div className="truncate text-xs text-gray-500" title={line.description}>
+                      {line.description}
                     </div>
+                    {line.source === "override" && (
+                      <div className="mt-0.5 text-[10px] text-gray-400">
+                        {translate("auto", "تلقائي")}: {line.autoQty}
+                        {costs ? ` x ${line.autoUnitPrice}` : ""}
+                        {canEditBoq && !isLocked && (
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            color="gray"
+                            ml={4}
+                            disabled={!!busy}
+                            loading={busy === `reset-${line.component}`}
+                            onClick={() => recalculate({ [line.component]: null }, `reset-${line.component}`)}
+                          >
+                            {translate("reset to auto", "إعادة للتلقائي")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {costs && line.priceNote && (
+                      <div className="whitespace-normal text-[11px] text-amber-700" data-testid="boq-line-price-note">
+                        {line.priceNote}
+                      </div>
+                    )}
+                    {line.notes && <div className="whitespace-normal text-[11px] text-amber-700">{line.notes}</div>}
+                  </Table.Td>
+                  <Table.Td className="align-top text-xs text-gray-600">{line.costGroup}</Table.Td>
+                  <Table.Td className="text-right align-top">
+                    <NumberInput size="xs" value={overrides[line.component]?.qty ?? line.qty ?? undefined} onChange={(v) => setOverride(line.component, "qty", v as number)} w={90} disabled={!canEditBoq || isLocked} />
+                  </Table.Td>
+                  <Table.Td className="align-top">{line.unit}</Table.Td>
+
+                  {costs && (
+                    <Table.Td className="align-top text-xs" data-testid="boq-line-best">
+                      {cmp?.best ? (
+                        <>
+                          <div className="font-medium tabular-nums">{money(cmp.best.unitPrice, project.currency)}</div>
+                          <div className="text-gray-500">
+                            {cmp.best.supplierName || cmp.best.supplierCode} ({cmp.best.supplierCode})
+                          </div>
+                          {cmp.tie.length > 0 && (
+                            <Badge size="xs" color="blue" variant="light">
+                              {translate(`tie: ${cmp.tie.join(", ")}`, `تعادل: ${cmp.tie.join("، ")}`)}
+                            </Badge>
+                          )}
+                        </>
+                      ) : cmp ? (
+                        <span className="text-gray-500">{translate("No supplier price available", "لا يوجد سعر مورد")}</span>
+                      ) : (
+                        <span className="text-gray-400">-</span>
+                      )}
+                    </Table.Td>
                   )}
-                  {line.notes && <div className="whitespace-normal text-[11px] text-amber-700">{line.notes}</div>}
-                </Table.Td>
-                <Table.Td>{line.unit}</Table.Td>
-                <Table.Td className="text-right">
-                  <NumberInput size="xs" value={overrides[line.component]?.qty ?? line.qty ?? undefined} onChange={(v) => setOverride(line.component, "qty", v as number)} w={90} disabled={!canEditBoq} />
-                </Table.Td>
-                {costs && (
-                <Table.Td className="text-right">
-                  <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!canEditBoq} />
-                </Table.Td>
-                )}
-                {costs && <Table.Td className="text-right font-medium">{formatAmount(line.total, project.currency)}</Table.Td>}
-                <Table.Td>
-                  <Badge size="sm" color={line.source === "override" ? "orange" : line.source === "manual" ? "gray" : "teal"} variant="light">
-                    {line.source}
-                  </Badge>
-                  {line.source === "override" && (
-                    <div className="mt-0.5 text-[10px] text-gray-400">
-                      {translate("auto", "تلقائي")}: {line.autoQty}
-                      {costs ? ` x ${line.autoUnitPrice}` : ""}
-                      {canEditBoq && !isLocked && (
-                        <Button
-                          size="compact-xs"
-                          variant="subtle"
-                          color="gray"
-                          ml={4}
-                          disabled={!!busy}
-                          loading={busy === `reset-${line.component}`}
-                          onClick={() => recalculate({ [line.component]: null }, `reset-${line.component}`)}
-                        >
-                          {translate("reset to auto", "إعادة للتلقائي")}
+                  {costs && (
+                    <Table.Td className="align-top text-xs" data-testid="boq-price-source">
+                      {line.priceSource && (
+                        <div className="font-medium" data-testid="boq-line-supplier">
+                          {line.priceSource === "supplier"
+                            ? `${line.supplierName || line.supplierCode}${line.supplierName && line.supplierCode ? ` (${line.supplierCode})` : ""}`
+                            : translate("Price Book reference price", "سعر مرجعي من دليل الأسعار")}
+                        </div>
+                      )}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                        <Badge size="xs" variant="light" color={STATE_COLOR[state]} data-testid="boq-line-supplier-state">
+                          {stateLabel(state, translate)}
+                        </Badge>
+                        {state === "manual" && cmp && cmp.priceDifference !== 0 && (
+                          <span className={`tabular-nums ${cmp.priceDifference > 0 ? "text-red-600" : "text-teal-700"}`} data-testid="boq-line-difference">
+                            {cmp.priceDifference > 0 ? "+" : ""}
+                            {money(cmp.priceDifference, project.currency)}
+                          </span>
+                        )}
+                        {line.foreignPrice != null && (
+                          <span className="text-[10px] text-gray-500">
+                            ({line.foreignPrice.toLocaleString("en-US")} {line.priceCurrency} x {line.fxRate})
+                          </span>
+                        )}
+                        {(line.priceFlags || []).map((f) => (
+                          <Tooltip key={f} label={f === "RECHECK PRICE" ? line.priceStaleReason || f : translate("No Approved supplier price - a Conditional supplier is used", "لا يوجد سعر من مورد معتمد - يُستخدم مورد مشروط")}>
+                            <Badge size="xs" color={f === "RECHECK PRICE" ? "red" : "yellow"} variant="light">
+                              {f}
+                            </Badge>
+                          </Tooltip>
+                        ))}
+                      </div>
+                      {cmp && (
+                        <Button size="compact-xs" variant={canChooseSupplier(line, { canSelect: costs, locked: isLocked }) ? "light" : "subtle"} mt={4} onClick={() => setCompareFor(line.component)} data-testid="boq-compare-suppliers">
+                          {offerCount > 1
+                            ? translate(`Compare ${offerCount} offers`, `مقارنة ${offerCount} عروض`)
+                            : offerCount === 1
+                              ? translate("1 offer", "عرض واحد")
+                              : translate("No offers", "لا عروض")}
+                        </Button>
+                      )}
+                    </Table.Td>
+                  )}
+                  {costs && (
+                    <Table.Td className="text-right align-top">
+                      <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!canEditBoq || isLocked} />
+                    </Table.Td>
+                  )}
+                  {costs && (
+                    <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-total">
+                      {line.total == null ? <span className="text-xs font-normal text-red-600">{translate("No price", "بدون سعر")}</span> : money(line.total, project.currency)}
+                    </Table.Td>
+                  )}
+
+                  <Table.Td className="align-top" data-testid="boq-line-procurement">
+                    <div data-testid="boq-line-vendor">
+                      {canSetVendor ? (
+                        <Select
+                          size="xs"
+                          w={170}
+                          placeholder={translate("No vendor selected", "لم يتم اختيار مورد")}
+                          data={suppliers.map((s) => ({ value: s._id, label: `${s.code} - ${s.legalName}` }))}
+                          value={line.vendor?._id || null}
+                          onChange={(v) => setLineVendor(line.component, v)}
+                          disabled={vendorBusy === line.component || isLocked}
+                          clearable
+                          searchable
+                        />
+                      ) : line.vendor ? (
+                        <span className="text-xs">
+                          {line.vendor.code} - {line.vendor.legalName}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">{translate("No vendor selected", "لم يتم اختيار مورد")}</span>
+                      )}
+                      {costs && line.vendor && line.priceSource === "supplier" && line.supplierCode && line.vendor.code !== line.supplierCode && (
+                        <div className="mt-0.5 max-w-[190px] whitespace-normal text-[10px] text-amber-700" data-testid="boq-vendor-differs">
+                          {translate(`Vendor ${line.vendor.code} differs from the priced supplier ${line.supplierCode}.`, `المورد ${line.vendor.code} يختلف عن المورد المسعّر ${line.supplierCode}.`)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <Badge size="sm" variant="light" color={!line.orderedQty ? "gray" : line.orderedQty >= (line.qty || 0) ? "green" : "yellow"}>
+                        {!line.orderedQty ? translate("Not requested", "لم يُطلب") : line.orderedQty >= (line.qty || 0) ? translate("Fully ordered", "تم طلبه بالكامل") : translate("Partially ordered", "طُلب جزئياً")}
+                      </Badge>
+                      {canCreatePr && (line.qty || 0) > 0 && (
+                        <Button size="compact-xs" variant="subtle" onClick={() => setPrLine(line)}>
+                          {translate("Create PR", "إنشاء أمر شراء")}
                         </Button>
                       )}
                     </div>
-                  )}
-                </Table.Td>
-                <Table.Td data-testid="boq-line-vendor">
-                  {canSetVendor ? (
-                    <Select
-                      size="xs"
-                      w={160}
-                      placeholder={translate("No vendor selected", "لم يتم اختيار مورد")}
-                      data={suppliers.map((s) => ({ value: s._id, label: `${s.code} - ${s.legalName}` }))}
-                      value={line.vendor?._id || null}
-                      onChange={(v) => setLineVendor(line.component, v)}
-                      disabled={vendorBusy === line.component}
-                      clearable
-                      searchable
-                    />
-                  ) : line.vendor ? (
-                    <span className="text-xs">
-                      {line.vendor.code} - {line.vendor.legalName}
-                    </span>
-                  ) : (
-                    <span className="text-xs text-gray-400">{translate("No vendor selected", "لم يتم اختيار مورد")}</span>
-                  )}
-                </Table.Td>
-                <Table.Td data-testid="boq-line-procurement">
-                  <div className="flex items-center gap-1.5">
-                    <Badge size="sm" variant="light" color={!line.orderedQty ? "gray" : line.orderedQty >= (line.qty || 0) ? "green" : "yellow"}>
-                      {!line.orderedQty ? translate("Not requested", "لم يُطلب") : line.orderedQty >= (line.qty || 0) ? translate("Fully ordered", "تم طلبه بالكامل") : translate("Partially ordered", "طُلب جزئياً")}
-                    </Badge>
-                    {canCreatePr && (line.qty || 0) > 0 && (
-                      <Button size="compact-xs" variant="subtle" onClick={() => setPrLine(line)}>
-                        {translate("Create PR", "إنشاء أمر شراء")}
-                      </Button>
-                    )}
-                  </div>
-                </Table.Td>
-              </Table.Tr>
-            ))}
+                  </Table.Td>
+                </Table.Tr>
+              );
+            })}
             {costs && (
               <Table.Tr className="font-semibold">
-                <Table.Td colSpan={5} className="text-right">{translate("BOQ Total", "إجمالي جدول الكميات")}</Table.Td>
-                <Table.Td className="text-right">{formatAmount(revision.boqTotal, project.currency)}</Table.Td>
-                <Table.Td />
-                <Table.Td />
+                <Table.Td colSpan={columns - 2} className="text-right">
+                  {translate("BOQ Total", "إجمالي جدول الكميات")}
+                </Table.Td>
+                <Table.Td className="text-right tabular-nums" data-testid="boq-total">
+                  {money(revision.boqTotal, project.currency)}
+                </Table.Td>
                 <Table.Td />
               </Table.Tr>
             )}
@@ -337,6 +433,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       )}
 
       <CreatePrModal showPrices={costs} opened={!!prLine} onClose={() => setPrLine(null)} revisionId={revision._id} line={prLine} suppliers={suppliers} onCreated={onChanged} />
+      {costs && <SupplierComparisonDrawer line={compareLine} revisionId={revision._id} currency={project.currency} canSelect={costs} locked={isLocked} onClose={() => setCompareFor(null)} onChanged={onChanged} />}
     </div>
   );
 }

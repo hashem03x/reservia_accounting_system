@@ -95,7 +95,9 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
   }
 
   // ---- Vendor: the line's own selection, or an explicit override, resolved to its linked ERP Vendor (B1/B2) ----
-  const supplierRef = supplierId || line.vendor;
+  // No vendor picked: the supplier whose offer prices the line (Best Price or a manual choice).
+  const pricedSupplier = line.priceSource === "supplier" && line.supplierComparison && line.supplierComparison.selected ? line.supplierComparison.selected.supplier : null;
+  const supplierRef = supplierId || line.vendor || pricedSupplier;
   if (!supplierRef) throw new ApiError('Select a vendor on this BOQ line first (or pass one explicitly).', 400);
   const supplier = await CommercialSupplier.findById(supplierRef).select('code legalName status erpVendor');
   if (!supplier) throw new ApiError('Supplier not found.', 404);

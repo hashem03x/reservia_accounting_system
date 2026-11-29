@@ -8,6 +8,7 @@ import SectionCard from "@/components/ui/section-card";
 import { outlineIcons, solidIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
 import useMaterialOptions, { engineSelectData } from "../../../_shared/useMaterialOptions";
+import usePriceBookSelection, { boqItemKey } from "../../../_shared/usePriceBookSelection";
 
 type FieldCropRow = { areaFeddan: number; irrigationCode: number; intervalDays: number; sunHours: number };
 type TreeRow = { areaFeddan: number; treeCode: number; intervalDays: number };
@@ -31,7 +32,8 @@ export default function PumpingForm({ project, revision, onSaved }: { project: C
   const [safetyAllowanceM, setSafetyAllowanceM] = useState<number>((input.safetyAllowanceM as number) || 5);
   const [wellDepthM, setWellDepthM] = useState<number>((input.wellDepthM as number) || 60);
   const [pumpQty, setPumpQty] = useState<number>((input.pumpQty as number) || 1);
-  const [pvModuleModel, setPvModuleModel] = useState<string>((input.pvModuleModel as string) || "JKM670N-66QL6-BDV");
+  // Selected by Price Book key (two items can share a model); the saved choice is kept as it was.
+  const pvModule = usePriceBookSelection(pvModules, { model: (input.pvModuleModel as string) || "JKM670N-66QL6-BDV", key: input.pvModuleKey, usedKey: boqItemKey(revision, "Solar PV Modules") });
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
   // One id per form session: a resubmitted "Calculate & Create Revision" returns the revision it already
@@ -40,7 +42,9 @@ export default function PumpingForm({ project, revision, onSaved }: { project: C
 
   function handleSubmit() {
     handleRequest(language, setLoading, setError, async () => {
-      const engineeringInput = { fieldCropRows, treeRows, waterLevelM, safetyAllowanceM, wellDepthM, pumpQty, pvModuleModel };
+      const pvSel = pvModule.payload();
+      // pvModuleKey only when the model alone does not identify one Price Book item (selectOptions.ts).
+      const engineeringInput = { fieldCropRows, treeRows, waterLevelM, safetyAllowanceM, wellDepthM, pumpQty, pvModuleModel: pvSel.model, pvModuleKey: pvSel.key };
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
       const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput } : { engineeringInput, requestId }, language });
       // The revision number saved and what moved (BOQ total, net price) - never a silent result.
@@ -125,9 +129,9 @@ export default function PumpingForm({ project, revision, onSaved }: { project: C
           <NumberInput label={translate("Pump Drives (qty)", "عدد وحدات الضخ")} value={pumpQty} onChange={(v) => setPumpQty((v as number) || 1)} min={1} />
           <Select
             label={translate("PV Module", "الوحدة الشمسية")}
-            data={engineSelectData(pvModules, "W", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)"))}
-            value={pvModuleModel || null}
-            onChange={(v) => setPvModuleModel(v || "")}
+            data={pvModule.data(engineSelectData(pvModules, "W", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)")), (m) => `${m} (${translate("saved selection", "الاختيار المحفوظ")})`)}
+            value={pvModule.value}
+            onChange={pvModule.setValue}
           />
         </div>
       </SectionCard>

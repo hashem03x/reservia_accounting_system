@@ -10,6 +10,7 @@ import SectionCard from "@/components/ui/section-card";
 import { outlineIcons, solidIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision, MaterialItem } from "@/types/commercial";
 import useMaterialOptions from "../../../_shared/useMaterialOptions";
+import { materialSelectOptions, withSavedOption, SAVED_PREFIX } from "../../../_shared/selectOptions";
 
 type Appliance = { description: string; qty: number; watts: number; hoursPerDay: number; daytimeHours: number };
 
@@ -277,13 +278,18 @@ export default function OffGridForm({ project, revision, onSaved }: { project: C
 
 /** A Price Book item picker showing brand, model, key spec and the current unit price. */
 function PriceBookSelect({ label, items, value, onChange, spec }: { label: string; items: MaterialItem[]; value: string; onChange: (v: string) => void; spec: (i: MaterialItem) => string }) {
+  const { translate } = useLanguage();
+  // One option per Price Book key (selectOptions.ts); a saved key no longer listed stays shown as it was.
+  const options = materialSelectOptions(items, (i) => `${i.brand} ${i.model} - ${spec(i)}${typeof i.unitPrice === "number" ? ` - ${Math.round(i.unitPrice).toLocaleString("en-US")} ${i.currency}` : ""}`);
+  const shown = value && items.length && !options.some((o) => o.value === value) ? SAVED_PREFIX + value : value || null;
+  const data = withSavedOption(options, shown, (k) => `${k} (${translate("saved selection", "الاختيار المحفوظ")})`);
   return (
     <Select
       label={label}
       searchable
       required
-      data={items.map((i) => ({ value: i.key, label: `${i.brand} ${i.model} - ${spec(i)}${typeof i.unitPrice === "number" ? ` - ${Math.round(i.unitPrice).toLocaleString("en-US")} ${i.currency}` : ""}` }))}
-      value={value || null}
+      data={data}
+      value={shown}
       onChange={(v) => onChange(v || "")}
       nothingFoundMessage="-"
     />

@@ -9,6 +9,8 @@ import { withoutPriceInputs } from "../../../_shared/dealEnginePermissions";
 import SectionCard from "@/components/ui/section-card";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
 import useMaterialOptions, { engineSelectData } from "../../../_shared/useMaterialOptions";
+import usePriceBookSelection, { boqItemKey } from "../../../_shared/usePriceBookSelection";
+import { uniqueSelectOptions, withSavedOption, SAVED_PREFIX } from "../../../_shared/selectOptions";
 import PctInput, { toPct } from "../../../_shared/PctInput";
 
 const STRUCTURE_TYPES = ["Rooftop", "Ground Mounted", "Hangar Roof"];
@@ -29,7 +31,8 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   const n = (k: string) => (typeof input[k] === "number" ? (input[k] as number) : undefined);
 
   const [kWp, setKwp] = useState<number | "">(n("kWp") ?? 80);
-  const [pvModuleModel, setPvModuleModel] = useState<string>((input.pvModuleModel as string) || "");
+  // Selected by Price Book key (two items can share a model); the saved choice is kept as it was.
+  const pvModule = usePriceBookSelection(pvModules, { model: input.pvModuleModel, key: input.pvModuleKey, usedKey: boqItemKey(revision, "PV Modules") });
   const [structureType, setStructureType] = useState<string>((input.structureType as string) || "Hangar Roof");
   const [acLengthM, setAcLengthM] = useState<number | "">(n("acLengthM") ?? 20);
   const [acPricePerMOverride, setAcPricePerMOverride] = useState<number | "">(n("acPricePerMOverride") ?? "");
@@ -41,7 +44,7 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   const [siteCrew, setSiteCrew] = useState<number | "">(n("siteCrew") ?? "");
   const [siteDays, setSiteDays] = useState<number | "">(n("siteDays") ?? "");
   // Deal Engine C3: blank = automatic (the smallest inverter giving DC/AC 1.10 to 1.30); a model forces it.
-  const [inverterModel, setInverterModel] = useState<string>((input.inverterModel as string) || "");
+  const inverter = usePriceBookSelection(inverters, { model: input.inverterModel, key: input.inverterKey, usedKey: input.inverterModel ? boqItemKey(revision, "Solar Inverters") : null });
 
   // Feasibility (brief 3.4). Legacy R74 inputs are mapped: escalationScenario3 (10%) -> headline.
   const legacyHeadline = n("escalationScenario3");
@@ -69,11 +72,16 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   // One id per form session: a resubmitted "Calculate & Create Revision" returns the revision it already
   // created instead of adding a duplicate (backend revisionService.js#createRevision).
   const [requestId] = useState(newRequestId);
-  const dcBrands = Array.from(new Set(dcCables.map((c) => c.brand))).sort();
+  const savedLabel = (m: string) => `${m} (${translate("saved selection", "الاختيار المحفوظ")})`;
+  // A saved brand no longer in the Price Book stays shown (and is still sent) instead of going blank.
+  const dcBrandValue = dcCableBrand && dcCables.length && !dcCables.some((c) => c.brand === dcCableBrand) ? SAVED_PREFIX + dcCableBrand : dcCableBrand || null;
+  const dcBrands = withSavedOption(uniqueSelectOptions(Array.from(new Set(dcCables.map((c) => c.brand))).sort().map((b) => ({ value: b, label: b }))), dcBrandValue, savedLabel);
 
   function handleSubmit() {
     handleRequest(language, setLoading, setError, async () => {
-      if (!kWp || !pvModuleModel) throw new Error(translate("Capacity and PV module are required.", "القدرة ونوع الوحدة الشمسية مطلوبان."));
+      const pvSel = pvModule.payload();
+      const invSel = inverter.payload();
+      if (!kWp || !pvSel.model) throw new Error(translate("Capacity and PV module are required.", "القدرة ونوع الوحدة الشمسية مطلوبان."));
       if (acRunsInvalid) throw new Error(translate("AC Parallel Runs must be a whole number from 1 to 6, or blank for automatic sizing.", "عدد المسارات المتوازية لكابل التيار المتردد يجب أن يكون عدداً صحيحاً من 1 إلى 6، أو فارغاً للتحديد التلقائي."));
       if ((siteCrew === "") !== (siteDays === "")) throw new Error(translate("Enter both crew size and days on site, or neither.", "أدخل عدد الطاقم وعدد الأيام معاً أو اتركهما فارغين."));
       if (yieldKwhPerKwp !== "" && !yieldSourceNote.trim()) throw new Error(translate("Say where the site yield comes from (PVsyst, PVGIS, measured...).", "اذكر مصدر الإنتاجية الخاصة بالموقع (PVsyst أو PVGIS أو قياس فعلي...)."));
@@ -81,7 +89,9 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
         throw new Error(translate("You typed a tariff although the bills are entered - add a note saying why.", "أدخلت تعريفة رغم إدخال الفواتير - أضف ملاحظة توضح السبب."));
       }
       const engineeringInput = {
-        kWp, pvModuleModel, structureType, acLengthM,
+        kWp, pvModuleModel: pvSel.model, structureType, acLengthM,
+        // Only when the model alone does not identify one Price Book item (selectOptions.ts#selectionPayload).
+        pvModuleKey: pvSel.key,
         // Sent explicitly (null = automatic) so the revision stores the chosen mode.
         acParallelRuns: acParallelRuns === "" ? null : acParallelRuns,
         acPricePerMOverride: acPricePerMOverride === "" ? undefined : acPricePerMOverride,
@@ -96,7 +106,8 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
         yieldSourceNote: yieldSourceNote.trim() || undefined,
         annualIrradiationKwhPerM2: annualIrradiationKwhPerM2 === "" ? undefined : annualIrradiationKwhPerM2,
         inverterReplacementYear: inverterReplacementYear === "" ? undefined : inverterReplacementYear,
-        inverterModel: inverterModel || undefined,
+        inverterModel: invSel.model || undefined,
+        inverterKey: invSel.key,
         headlineEscalation: headlineEscalation / 100,
         sensitivityEscalations: [sensitivity1 / 100, sensitivity2 / 100],
         yieldKwhPerKwp: yieldKwhPerKwp === "" ? undefined : yieldKwhPerKwp,
@@ -122,9 +133,9 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
           <Select
             label={translate("PV Module", "الوحدة الشمسية")}
             placeholder={translate("Select a module", "اختر وحدة")}
-            data={engineSelectData(pvModules, "W", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)"))}
-            value={pvModuleModel || null}
-            onChange={(v) => setPvModuleModel(v || "")}
+            data={pvModule.data(engineSelectData(pvModules, "W", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)")), savedLabel)}
+            value={pvModule.value}
+            onChange={pvModule.setValue}
             required
           />
           <Select label={translate("Mounting Structure", "نظام التثبيت")} data={STRUCTURE_TYPES} value={structureType} onChange={(v) => setStructureType(v || "Hangar Roof")} allowDeselect={false} />
@@ -159,16 +170,16 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
             label={translate("DC Cable Brand (optional)", "ماركة كابل التيار المستمر (اختياري)")}
             description={translate("Blank = cheapest cable of the required size in the Price Book.", "فارغ = أرخص كابل بالمقاس المطلوب في قائمة الأسعار.")}
             data={dcBrands}
-            value={dcCableBrand || null}
+            value={dcBrandValue}
             onChange={(v) => setDcCableBrand(v || "")}
             clearable
           />
           <Select
             label={translate("Inverter (optional)", "العاكس (اختياري)")}
             description={translate("Blank = automatic: the smallest Price Book inverter giving DC/AC 1.10 to 1.30.", "فارغ = تلقائي: أصغر عاكس في قائمة الأسعار يعطي نسبة 1.10 إلى 1.30.")}
-            data={engineSelectData(inverters, " kW", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)"))}
-            value={inverterModel || null}
-            onChange={(v) => setInverterModel(v || "")}
+            data={inverter.data(engineSelectData(inverters, " kW", translate("needs technical data (Materials)", "تحتاج بيانات فنية (المواد)")), savedLabel)}
+            value={inverter.value}
+            onChange={inverter.setValue}
             clearable
             searchable
             data-testid="inverter-override"

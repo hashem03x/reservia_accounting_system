@@ -68,6 +68,8 @@ export type PreviewRow = {
   validUntil: string | null;
   status: "Update" | "New" | "Unchanged" | "Error";
   errors: string[];
+  /** Non-blocking checks (e.g. an existing item already has this model) - uploads before this have none. */
+  warnings?: string[];
 };
 
 export type PriceListUpload = {

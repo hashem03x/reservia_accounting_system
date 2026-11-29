@@ -147,6 +147,15 @@ function refusal(revision, stage, { userId, roles = [], ownerId = null }) {
   return null;
 }
 
+/**
+ * Stage 2 (commercial): a manual BOQ supplier choice whose offer is no longer valid must be replaced or
+ * reset to Best Price first (boqSupplierSelection.js) - the line is only priced at Best Price meanwhile.
+ */
+function supplierSelectionProblems(revision) {
+  // eslint-disable-next-line global-require
+  return require('./boqSupplierSelection').selectionBlockers(revision.boqLines);
+}
+
 /** boqService.js#verifyAcCableSizing - a no-op ({ ok: true }) for categories without an AC feeder. */
 async function acCableSizingCheck(revision, project) {
   if (!project) return { applicable: false, ok: true, problems: [] };
@@ -209,6 +218,11 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   if (stage === 'STAGE1' && status === 'Approved') {
     const sizing = await acCableSizingCheck(revision, project);
     if (!sizing.ok) throw new ApiError(`Stage 1 cannot be approved - AC cable sizing: ${sizing.problems.join(' ')}`, 400, { acCableSizing: sizing });
+  }
+  // Stage 2 (Sales / BDM) and the final commercial approval sign the price - not with an invalid supplier choice.
+  if ((stage === 'STAGE2' || stage === 'MD') && status === 'Approved') {
+    const problems = supplierSelectionProblems(revision);
+    if (problems.length) throw new ApiError(`${labelFor(revision, stage)} cannot be approved - BOQ supplier selection: ${problems.join(' ')}`, 400, { supplierSelection: problems });
   }
   if (status === 'Rejected' && isV2(revision) && !String(note || '').trim()) {
     throw new ApiError('Give the reason for returning the deal (it is recorded and shown to the team).', 400);
@@ -318,7 +332,12 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const stages = STAGE_ORDER.filter(s => isV2(revision) || s !== 'MD' || revision.mdRequired || revision.md.status !== 'Pending').map((stage, i) => {
     const st = revision[STAGE_FIELD[stage]] || {};
     const why = cannotDecideReason(revision, stage, { userId, roles, ownerId });
-    const approveBlockedReason = stage === 'STAGE1' && stage1Sizing && !stage1Sizing.ok ? `AC cable sizing: ${stage1Sizing.problems.join(' ')}` : null;
+    const selectionProblems = (stage === 'STAGE2' || stage === 'MD') && st.status === 'Pending' && revision.isCurrent ? supplierSelectionProblems(revision) : [];
+    const approveBlockedReason = stage === 'STAGE1' && stage1Sizing && !stage1Sizing.ok
+      ? `AC cable sizing: ${stage1Sizing.problems.join(' ')}`
+      : selectionProblems.length
+        ? `BOQ supplier selection: ${selectionProblems.join(' ')}`
+        : null;
     return {
       approveBlockedReason,
       key: stage,

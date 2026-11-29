@@ -209,7 +209,7 @@ const PRICE_INPUT_KEYS = [
 ];
 
 /** BOQ line fields that carry a price or its supplier source. */
-const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote'];
+const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison'];
 
 /** A BOQ line with quantities and specifications only (the technical BOQ). */
 function technicalBoqLine(line) {
@@ -426,6 +426,8 @@ function shapeRevisionForRole(revisionObj, roles) {
     }
     if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(technicalBoqLine);
     delete out.boqTotal;
+    // Supplier offers, Best-Price and selected totals - procurement cost, pricing roles only.
+    delete out.supplierSummary;
     if (out.recalcSummary) out.recalcSummary = redactMoney(out.recalcSummary);
     if (limited) out.pricing = limited;
   }
@@ -444,9 +446,11 @@ function shapeRevisionForRole(revisionObj, roles) {
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles))) {
     delete out.boqLines;
     delete out.boqTotal;
+    delete out.supplierSummary;
   } else if (!canView(boqCostLevel) && Array.isArray(out.boqLines)) {
     out.boqLines = out.boqLines.map(technicalBoqLine);
     delete out.boqTotal;
+    delete out.supplierSummary;
   }
   return out;
 }

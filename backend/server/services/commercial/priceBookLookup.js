@@ -77,13 +77,19 @@ async function findPricedItem({ key, categories, model }) {
  * module, but a module a supplier upload created stays PLACEHOLDER (no electrical data yet) and is
  * kept out of the engine catalog until it is completed on Deal Engine -> Materials.
  */
-async function resolvePvModule(modules, model) {
-  const name = String(model || '').trim();
+async function resolvePvModule(modules, model, key = null) {
+  // `key` (the Price Book item's unique key) identifies the exact item when several items share the
+  // same model text (e.g. a supplier upload created a second "brand | model | spec" for it). Without
+  // it - every revision saved before keys were sent, and any unambiguous model - the lookup is by
+  // model exactly as before.
+  // Compared exactly as stored (never trimmed - a trimmed key could miss its item); blank = none.
+  const itemKey = typeof key === 'string' && key.trim() ? key : '';
+  const name = String(model || '').trim() || itemKey;
   if (!name) throw new ApiError('Choose the PV module.', 400);
-  const found = modules.find(m => m.model === name);
+  const found = itemKey ? modules.find(m => m.key === itemKey) : modules.find(m => m.model === name);
   const gaps = found ? missingSpecs('PV Modules', found) : null;
   if (found && !gaps.length) return found;
-  const item = found ? null : await MaterialItem.findOne({ category: 'PV Modules', model: name }).sort({ archived: 1 }).lean();
+  const item = found ? null : await MaterialItem.findOne(itemKey ? { category: 'PV Modules', key: itemKey } : { category: 'PV Modules', model: name }).sort({ archived: 1 }).lean();
   if (!found && !item) throw new ApiError(`PV module "${name}" is not in the Price Book. Choose a module from the list (Deal Engine -> Materials shows the catalog).`, 400);
   if (item && item.archived) throw new ApiError(`PV module "${name}" was archived in the Price Book. Choose another module.`, 400);
   const missing = gaps || missingSpecs('PV Modules', item.attrs);

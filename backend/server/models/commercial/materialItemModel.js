@@ -37,6 +37,10 @@ const supplierPriceSchema = new Schema(
     availability: { type: String, enum: ['In stock', 'Lead time'], default: 'In stock' },
     leadTimeDays: { type: Number, default: null },
     minQuantity: { type: Number, default: null },
+    // The unit the supplier quoted in, when the price list stated one (null: assumed to be the item's
+    // own unit, as for every price recorded before this field). An offer in another unit is not
+    // compared with the others (supplierPricing.js#scoreOffer).
+    unit: { type: String, default: null },
     checkedAt: { type: Date, required: true }, // check date = upload date
     validUntil: { type: Date, default: null },
     sourceFile: { type: String, default: null },

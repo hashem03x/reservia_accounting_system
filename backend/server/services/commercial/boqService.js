@@ -11,6 +11,7 @@ const pumpingExtras = require('./catalogData/pumpingExtras');
 const priceBook = require('./priceBookLookup');
 const dealEngineSettings = require('./dealEngineSettings');
 const { linePriceFields } = require('./supplierPricing');
+const { applySupplierSelections } = require('./boqSupplierSelection');
 const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
 const pricingService = require('./commercialPricingService');
@@ -113,7 +114,7 @@ function normalizeEngineeringInput(category, engineeringInput) {
 async function runOnGridOrUtility({ category, engineeringInput: rawInput, country, region, manualOverrides, engineSettings = null }) {
   const engineeringInput = normalizeEngineeringInput(category, rawInput);
   const catalog = await buildOnGridCatalog(country, region);
-  const module_ = await priceBook.resolvePvModule(catalog.PV_MODULES, engineeringInput.pvModuleModel);
+  const module_ = await priceBook.resolvePvModule(catalog.PV_MODULES, engineeringInput.pvModuleModel, engineeringInput.pvModuleKey);
   const siteCosts = engineeringInput.siteCrew > 0 && engineeringInput.siteDays > 0
     ? {
       crew: engineeringInput.siteCrew,
@@ -135,6 +136,9 @@ async function runOnGridOrUtility({ category, engineeringInput: rawInput, countr
     // Deal Engine C1-C3 (pricing configuration) and an estimator-forced inverter (C3 acceptance).
     engineSettings,
     inverterModel: engineeringInput.inverterModel || null,
+    // The forced inverter's Price Book key - sent by the form only when its model text alone does not
+    // identify one item (null = by model, unchanged).
+    inverterKey: engineeringInput.inverterKey || null,
   };
   const result = category === 'Utility Scale'
     ? utility.runUtilityScaleDesign(input, catalog, engineeringInput.manualAdders || {})
@@ -368,7 +372,7 @@ async function runAgriculturePumping({ engineeringInput, manualOverrides }) {
 
   const pvItems = await priceBook.getItemsByCategory('PV Modules');
   const pvModules = priceBook.toPvModuleShape(pvItems);
-  const module_ = await priceBook.resolvePvModule(pvModules, engineeringInput.pvModuleModel || 'JKM670N-66QL6-BDV');
+  const module_ = await priceBook.resolvePvModule(pvModules, engineeringInput.pvModuleModel || 'JKM670N-66QL6-BDV', engineeringInput.pvModuleKey);
   const pv = pumping.sizePvForMotor({ motorKw: motor.kw, module: module_ });
   const modulesPerString = engineeringInput.modulesPerString || pv.modulesRequired;
   const strings = pumping.sizeStrings({ modulesRequired: pv.modulesRequired, modulesPerString, module: module_ });
@@ -429,13 +433,20 @@ function buildPumpingBoqLines({ pump, motor, module_, strings, dcCable, submersi
   ];
 }
 
-async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null }) {
+async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map() }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
   const country = canonicalCountry(rawCountry) || rawCountry;
-  if (category === 'On-Grid C&I' || category === 'Utility Scale') return runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings });
-  if (category === 'Off-Grid') return runOffGrid({ engineeringInput, manualOverrides, country, region });
-  if (category === 'Agriculture Pumping') return runAgriculturePumping({ engineeringInput, manualOverrides });
+  // Supplier selection (boqSupplierSelection.js), once for every category: a manual supplier choice
+  // re-prices its line from that supplier's offer (under any typed override), then the BOQ total is
+  // the sum of the lines as before.
+  const withSelections = built => {
+    const lines = applySupplierSelections(built.lines, supplierSelections);
+    return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0) };
+  };
+  if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));
+  if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region }));
+  if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
   // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
   // workbooks (see the implementation plan) - flagged rather than faked.
   throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);

@@ -101,6 +101,11 @@ export default function PriceListRows({
                       {r.errors.join("; ")}
                     </div>
                   )}
+                  {(r.warnings?.length ?? 0) > 0 && (
+                    <div className="text-[10px] text-amber-700" data-testid="price-list-row-warnings">
+                      {r.warnings!.join("; ")}
+                    </div>
+                  )}
                 </Table.Td>
               </Table.Tr>
             ))}

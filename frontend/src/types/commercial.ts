@@ -195,6 +195,83 @@ export type BoqLine = {
   // individual linked Purchase Orders themselves are fetched on demand (see
   // BoqLineProcurementStatus) only when the Create PR modal is opened for a line.
   orderedQty?: number;
+  // Supplier price comparison (pricing roles only) - backend supplierPricing.js + boqSupplierSelection.js.
+  supplierComparison?: SupplierComparison | null;
+};
+
+/** One supplier's offer for a BOQ line's Price Book item, as the backend scored it. */
+export type SupplierOffer = {
+  supplier: string;
+  supplierCode: string | null;
+  supplierName: string | null;
+  supplierStatus: string | null;
+  /** EGP per the item's unit (foreign quotes converted at the current Pricing Configuration rate). */
+  unitPrice: number;
+  currency: string;
+  foreignPrice: number | null;
+  fxRate: number | null;
+  unit: string | null;
+  availability: string | null;
+  leadTimeDays: number | null;
+  minQuantity: number | null;
+  checkedAt: string | null;
+  validUntil: string | null;
+  stale: boolean;
+  staleReason: string | null;
+  /** The supplier may price a BOQ (Approved or Conditional). */
+  eligible: boolean;
+  /** Eligible and usable as it stands (in date, convertible, same unit) - selectable. */
+  valid: boolean;
+  issues: string[];
+};
+
+export type SupplierSelectionStatus = "best" | "review" | "manual" | "selection-invalid" | "reference";
+
+export type SupplierComparison = {
+  version: string;
+  materialItemKey: string | null;
+  status: SupplierSelectionStatus;
+  best: SupplierOffer | null;
+  selected: SupplierOffer | null;
+  offers: SupplierOffer[];
+  tie: string[];
+  validCount: number;
+  selectable: boolean;
+  notSelectableReason: string | null;
+  /** Selected minus best unit price (EGP), for a manual selection. */
+  priceDifference: number;
+  notice: string | null;
+  selection: {
+    mode: "manual";
+    supplier: string;
+    supplierCode: string | null;
+    supplierName: string | null;
+    materialItemKey: string | null;
+    unitPriceAtSelection: number | null;
+    selectedByName: string | null;
+    selectedAt: string | null;
+    invalidReason: string | null;
+  } | null;
+};
+
+/** Revision-level BOQ costing summary over the supplier-compared lines (pricing roles only). */
+export type SupplierSummary = {
+  items: number;
+  materialLines: number;
+  materialQty: number;
+  bestPriceTotal: number;
+  selectedTotal: number;
+  bestPriceSavings: number;
+  manualOverrideCost: number;
+  manualCount: number;
+  missingSupplierPriceCount: number;
+  unpricedCount: number;
+  reviewCount: number;
+  invalidSelectionCount: number;
+  tieCount: number;
+  comparedCount: number;
+  multiOfferCount: number;
+  fullyPriced: boolean;
 };
 
 // GET commercial/revisions/:id/boq-lines/:component/procurement-status - fetched when the Create
@@ -253,6 +330,7 @@ export type CommercialRevision = {
   priceChangedItems?: string[];
   boqLines: BoqLine[];
   boqTotal: number | null;
+  supplierSummary?: SupplierSummary | null;
   pricing: CommercialPricing;
   feasibility: Record<string, unknown> | null;
   dieselComparison: Record<string, unknown> | null;

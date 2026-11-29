@@ -17,6 +17,7 @@ const PRICE_SOURCE_LABEL = {
   supplier: 'Supplier price list',
   reference: 'Price Book reference price',
 };
+const SELECTION_LABEL = { best: 'Best Price', review: 'Best Price - review', manual: 'Manual selection', 'selection-invalid': 'INVALID selection', reference: 'No supplier price' };
 
 const COLUMNS = [
   { key: 'lineNo', header: 'Item No', width: 8 },
@@ -32,6 +33,10 @@ const COLUMNS = [
   { key: 'currency', header: 'Currency', width: 9, cost: true },
   { key: 'supplierName', header: 'Supplier Name', width: 28, cost: true },
   { key: 'supplierCode', header: 'Supplier Code', width: 12, cost: true },
+  { key: 'supplierSelection', header: 'Supplier Selection', width: 16, cost: true },
+  { key: 'bestSupplier', header: 'Best Price Supplier', width: 28, cost: true },
+  { key: 'bestUnitPrice', header: 'Best Unit Price', width: 15, num: '#,##0.00', cost: true },
+  { key: 'priceDifference', header: 'Difference vs Best (per unit)', width: 15, num: '#,##0.00', cost: true },
   { key: 'quoteCurrency', header: 'Quote Currency', width: 10, cost: true },
   { key: 'foreignPrice', header: 'Quoted Price (foreign)', width: 14, num: '#,##0.00', cost: true },
   { key: 'fxRate', header: 'Exchange Rate', width: 11, num: '#,##0.0000', cost: true },
@@ -85,6 +90,11 @@ function toRow(line, item, currency, costs) {
       currency,
       supplierName: line.supplierName || '',
       supplierCode: line.supplierCode || '',
+      // Supplier price comparison (boqSupplierSelection.js): how the supplier was chosen and the Best Price.
+      supplierSelection: SELECTION_LABEL[line.supplierComparison?.status] || '',
+      bestSupplier: line.supplierComparison?.best ? `${line.supplierComparison.best.supplierName || ''} (${line.supplierComparison.best.supplierCode || ''})`.trim() : '',
+      bestUnitPrice: line.supplierComparison?.best ? line.supplierComparison.best.unitPrice : null,
+      priceDifference: line.supplierComparison?.status === 'manual' ? line.supplierComparison.priceDifference ?? null : null,
       quoteCurrency: line.priceCurrency || (line.priceSource ? 'EGP' : ''),
       foreignPrice: line.foreignPrice ?? null,
       fxRate: line.fxRate ?? null,

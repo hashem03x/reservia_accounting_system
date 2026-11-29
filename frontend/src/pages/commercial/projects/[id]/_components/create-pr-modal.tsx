@@ -43,7 +43,8 @@ export default function CreatePrModal({
 
   useEffect(() => {
     if (!opened || !line) return;
-    setSupplierId(line.vendor?._id || null);
+    // The line's procurement vendor, else the supplier whose offer prices it (Best Price or a manual choice).
+    setSupplierId(line.vendor?._id || (line.priceSource === "supplier" ? line.supplierComparison?.selected?.supplier : null) || null);
     setStatus(null);
     setError("");
     setStatusLoading(true);

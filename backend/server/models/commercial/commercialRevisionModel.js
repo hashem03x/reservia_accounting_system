@@ -75,6 +75,12 @@ const boqLineSchema = new Schema(
     // Why the price is what it is when that is not obvious: a supplier price not used (Candidate or
     // Suspended supplier), a foreign quote converted at the upload-day rate. Shown on the BOQ line.
     priceNote: { type: String, default: null },
+    // Supplier price comparison (services/commercial/supplierPricing.js#lineComparison +
+    // boqSupplierSelection.js): every supplier offer for this line's Price Book item, the Best Price,
+    // the selected offer, the manual selection (who, when, and why it is invalid when it is) and the
+    // line's comparison status. Null on lines without a Price Book item and on lines calculated before
+    // the comparison existed. Pricing roles only (dealEnginePermissions.js#BOQ_LINE_PRICE_FIELDS).
+    supplierComparison: { type: Schema.Types.Mixed, default: null },
     notes: { type: String, default: '' },
   },
   { _id: false }
@@ -119,6 +125,10 @@ const commercialRevisionSchema = new Schema(
 
     boqLines: { type: [boqLineSchema], default: [] },
     boqTotal: { type: Number, default: null },
+    // BOQ costing summary over the supplier-compared lines (boqSupplierSelection.js#supplierSummary):
+    // Best-Price total vs selected-supplier total, savings, manual-override cost, review counts.
+    // Pricing roles only. Null on revisions calculated before the comparison existed.
+    supplierSummary: { type: Schema.Types.Mixed, default: null },
 
     // Generic commercial markup layer (services/commercial/commercialPricingService.js) - no
     // field here is an Excel-sourced constant; defaults are applied per category by that service.

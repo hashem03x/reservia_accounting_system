@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { MaterialItem } from "@/types/commercial";
+import { materialSelectOptions } from "./selectOptions";
 
 /** Select options for one Price Book category, e.g. "PV Modules" - always the live, centralized catalog, never a hardcoded list. */
 export default function useMaterialOptions(category: string) {
@@ -34,8 +35,11 @@ export const isEngineReady = (m: MaterialItem) => m.status !== "PLACEHOLDER" && 
  * to pick one the calculation would refuse ("PV module ... cannot be used in a calculation yet").
  */
 export function engineSelectData(items: MaterialItem[], unit: string, needsData: string) {
-  return items.map((m) => {
-    const ready = isEngineReady(m);
-    return { value: m.model, label: `${m.brand} ${m.model} (${m.n1 ?? "?"}${unit})${ready ? "" : ` - ${needsData}`}`, disabled: !ready };
-  });
+  // Value = the item's unique Price Book key, never the model: two items can share a model text
+  // (selectOptions.ts), and a repeated value crashes Mantine's Select.
+  return materialSelectOptions(
+    items,
+    (m) => `${m.brand} ${m.model} (${m.n1 ?? "?"}${unit})${isEngineReady(m) ? "" : ` - ${needsData}`}`,
+    (m) => !isEngineReady(m)
+  );
 }

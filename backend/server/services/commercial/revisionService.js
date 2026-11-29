@@ -11,7 +11,9 @@ const { resolveProjectRegion } = require('../../utils/commercial/regions');
 const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollups, workflowStatus, computeReleaseStatus } = require('./approvalService');
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
 const dealEngineSettings = require('./dealEngineSettings');
-const { assertSalesPricingWithinLimits } = require('../../utils/commercial/dealEnginePermissions');
+const { selectionsFromLines, supplierSummary } = require('./boqSupplierSelection');
+const { assertSalesPricingWithinLimits, canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
+const priceBook = require('./priceBookLookup');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
 // versioning: creating a new revision never edits a previous one, it flips the previous
@@ -112,7 +114,7 @@ function resolveVat({ project, config, pricingOverrides, revision }) {
   throw new ApiError(`VAT rate is not configured for country "${project.country}" - enter it explicitly.`, 400);
 }
 
-async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false } = {}) {
+async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false, supplierSelections = null } = {}) {
   // "AC Parallel Runs" is checked (1-6 or blank) and stored normalised, so a recalculation or a
   // reopened revision keeps exactly the configuration it was sized with.
   const engineeringInput = boqService.normalizeEngineeringInput(project.category, rawEngineeringInput);
@@ -151,6 +153,9 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   const engineSettings = dealEngineSettings.engineSettings(config);
   const built = await boqService.buildBoq({
     category: project.category, engineeringInput, country: project.country, region: project.region, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
+    // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
+    // the previous revision's), applied per material identity (boqSupplierSelection.js).
+    supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
   });
   // Cable-breaker protection coordination (onGridEngine.js#sizeAcCable, 2026 engineering review):
   // never let a proposal go out with an AC cable that cannot safely carry its own breaker's rated
@@ -175,6 +180,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     engineeringResult: built.engineeringResult,
     boqLines: carryForwardVendors(built.lines, revision?.boqLines),
     boqTotal: built.boqTotal,
+    supplierSummary: supplierSummary(built.lines),
     pricing,
     mdRequired: computeMdRequired(pricing.netExclVat),
     pricingConfigApplied: applied,
@@ -212,7 +218,10 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
     }
   }
 
-  const computed = await computeAndSave(project, engineeringInput, { ...opts, revision: null });
+  // Feature 2/B3 + supplier selection - a brand NEW revision carries forward the BOQ-line vendor and
+  // the manual supplier choices of the revision it supersedes (read first: the choices price the lines).
+  const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines').lean();
+  const computed = await computeAndSave(project, engineeringInput, { ...opts, revision: null, supplierSelections: selectionsFromLines(previousCurrent?.boqLines) });
   computed.approvalBasis = fingerprints(computed);
   // R9: checked on the REAL computed result, before anything is persisted - never a separate,
   // possibly-diverging dry-run calculation (opts.roles/salesLimits come from the controller;
@@ -225,7 +234,6 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
     // the revision it supersedes (a fresh `computeAndSave(..., revision: null)` above deliberately
     // does NOT do this itself - passing the old revision there would also carry forward its
     // pricing levers/pricingConfigApplied, which a genuinely new revision must not do).
-    const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines').lean();
     computed.boqLines = carryForwardVendors(computed.boqLines, previousCurrent?.boqLines);
     await CommercialRevision.updateMany({ project: project._id, isCurrent: true }, { $set: { isCurrent: false } });
   }
@@ -373,4 +381,66 @@ async function setBoqLineVendor(revisionId, component, supplierId, { role } = {}
   return revision.populate({ path: 'boqLines.vendor', select: 'code legalName status' });
 }
 
-module.exports = { createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary };
+/**
+ * Supplier price comparison: chooses which supplier's offer prices one BOQ line (supplierId), or
+ * returns it to the Best Price (supplierId null). Pricing roles only - it changes the line's cost and
+ * therefore COGS, the price stack and GP. The offer is checked against the LIVE Price Book (it must
+ * be a valid offer for this line's own item), and when the caller sends the unit price it was shown,
+ * a price that moved since is refused (409) rather than silently applied. The revision is then
+ * recalculated through the normal path (recomputeCurrentRevision): every dependent figure is
+ * updated and persisted, and approvals are reset exactly as for any other price change.
+ *
+ * The line's procurement vendor follows a manual choice (Create PR then uses it); "Reset to Best
+ * Price" restores the vendor the line had before, when the choice had set it.
+ */
+async function selectBoqLineSupplier(revisionId, component, supplierId, { roles = [], userId = null, userName = null, expectedUnitPrice = null, salesLimits = null } = {}) {
+  if (!canSeePricing(roles)) {
+    throw new ApiError('Choosing the supplier that prices a BOQ line changes its cost - only the MD, the Sales and Commercial Director and Sales can do it.', 403);
+  }
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') {
+    throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  }
+  const line = revision.boqLines.find(l => l.component === component);
+  if (!line) throw new ApiError(`BOQ line "${component}" not found on this revision.`, 404);
+  const cmp = line.supplierComparison;
+  if (!cmp || !line.materialItemKey) {
+    throw new ApiError(`"${component}" has no supplier offers to compare - ${line.materialItemKey ? 'it was calculated before supplier comparison: recalculate the BOQ first' : 'it is not priced from a Price Book item'}.`, 400);
+  }
+  const selections = selectionsFromLines(revision.boqLines);
+  const previous = selections.get(component) || null;
+  if (supplierId) {
+    if (cmp.selectable === false) throw new ApiError(`"${component}": ${cmp.notSelectableReason || 'supplier selection is not available on this line.'}`, 400);
+    const item = await priceBook.getItemByKey(line.materialItemKey);
+    const offer = ((item.priceInfo && item.priceInfo.comparison && item.priceInfo.comparison.offers) || []).find(o => o.supplier === String(supplierId));
+    if (!offer) throw new ApiError(`This supplier has no offer for "${line.materialItemKey}".`, 400);
+    if (!offer.valid) throw new ApiError(`${offer.supplierCode}'s offer for "${line.materialItemKey}" cannot be selected: ${offer.issues.join('; ')}.`, 400);
+    if (expectedUnitPrice != null && Number.isFinite(Number(expectedUnitPrice)) && Math.abs(offer.unitPrice - Number(expectedUnitPrice)) > 0.005) {
+      throw new ApiError(`${offer.supplierCode}'s price for "${line.materialItemKey}" is now ${offer.unitPrice} EGP (it was ${expectedUnitPrice} EGP when this page loaded) - review the comparison and select again.`, 409);
+    }
+    // The vendor to restore on "Reset to Best Price": the one the line had before the FIRST manual choice.
+    const previousVendor = previous && previous.setVendor ? previous.previousVendor || null : line.vendor ? String(line.vendor) : null;
+    selections.set(component, {
+      mode: 'manual', supplier: String(supplierId), supplierCode: offer.supplierCode, supplierName: offer.supplierName, materialItemKey: line.materialItemKey,
+      unitPriceAtSelection: offer.unitPrice, selectedBy: userId ? String(userId) : null, selectedByName: userName, selectedAt: new Date(),
+      setVendor: true, previousVendor,
+    });
+  } else {
+    if (!previous) throw new ApiError(`"${component}" is already on the Best Price.`, 400);
+    selections.delete(component);
+  }
+
+  const updated = await recomputeCurrentRevision(revisionId, null, { userId, roles, salesLimits, supplierSelections: selections });
+  const newLine = updated.boqLines.find(l => l.component === component);
+  if (newLine) {
+    if (supplierId) newLine.vendor = supplierId;
+    else if (previous && previous.setVendor && String(newLine.vendor || '') === String(previous.supplier)) newLine.vendor = previous.previousVendor || undefined;
+    updated.markModified('boqLines');
+    await updated.save();
+  }
+  return updated.populate({ path: 'boqLines.vendor', select: 'code legalName status' });
+}
+
+module.exports = { createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };

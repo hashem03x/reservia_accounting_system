@@ -625,7 +625,7 @@ function runOnGridDesign(input, catalog) {
     acLengthM, acPricePerMOverride, country, region, minCellTempC = 0,
     dcCableBrand = null, siteCosts: siteCostInput = null,
     // Deal Engine settings (dealEngineSettings.js) - absent for the legacy R74 behaviour.
-    engineSettings = null, inverterModel = null,
+    engineSettings = null, inverterModel = null, inverterKey = null,
     // Pending Fixes item 10 / Rev 01 Test issue 1: an explicit manual quantity, same convention as
     // modulesPerStringOverride - the engine still auto-sizes qty (safely) whenever this is absent.
     inverterQtyOverride = null,
@@ -635,8 +635,11 @@ function runOnGridDesign(input, catalog) {
   // C3: with engine settings, the inverter (and now its quantity) is chosen by loading ratio, or
   // forced by the estimator to a specific model; without engine settings (older callers, the R74
   // port's own tests) the workbook's single-unit nearest-kWp rule applies unchanged.
-  const forcedInverter = inverterModel ? inverterCandidates.find(i => i.model === inverterModel) : null;
-  if (inverterModel && !forcedInverter) throw new Error(`Inverter "${inverterModel}" is not in the Price Book`);
+  // A Price Book key, when given, names the exact item (two items can share a model text); otherwise
+  // the model, as before.
+  const forcedKey = typeof inverterKey === 'string' && inverterKey.trim() ? inverterKey : null;
+  const forcedInverter = forcedKey ? inverterCandidates.find(i => i.key === forcedKey) : inverterModel ? inverterCandidates.find(i => i.model === inverterModel) : null;
+  if ((forcedKey || inverterModel) && !forcedInverter) throw new Error(`Inverter "${inverterModel || forcedKey}" is not in the Price Book`);
 
   let inverter;
   let inverterQty;

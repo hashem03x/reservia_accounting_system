@@ -74,6 +74,19 @@ exports.setBoqLineVendor = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('BOQ line vendor updated', true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
+// Supplier price comparison - choose the supplier whose offer prices a BOQ line (or reset to Best Price).
+exports.selectBoqLineSupplier = asyncHandler(async (req, res, next) => {
+  const current = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category' });
+  if (!current) return next(new ApiError('Revision not found.', 404));
+  const { salesLimits } = await salesLimitsForProjectCategory(current.project.category);
+  const supplierId = (req.body && req.body.supplierId) || null;
+  const revision = await revisionService.selectBoqLineSupplier(req.params.id, decodeURIComponent(req.params.component), supplierId, {
+    roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null, expectedUnitPrice: req.body && req.body.expectedUnitPrice != null ? req.body.expectedUnitPrice : null, salesLimits,
+  });
+  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  res.status(200).json(apiResponse(supplierId ? 'BOQ line supplier selected - the revision was recalculated' : 'BOQ line reset to Best Price - the revision was recalculated', true, { ...data, recalcSummary: summaryForRole(revision.$locals.recalcSummary, req.commercialRoles) }));
+});
+
 // Feature 3/B4 - Create PR (a real ERP Purchase Order) from a BOQ line.
 exports.getBoqLineProcurementStatus = asyncHandler(async (req, res) => {
   const status = await createPrService.getBoqLineProcurementStatus(req.params.id, decodeURIComponent(req.params.component));
