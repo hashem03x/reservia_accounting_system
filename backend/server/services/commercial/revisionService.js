@@ -6,13 +6,13 @@ const CommercialApproval = require('../../models/commercial/commercialApprovalMo
 const CommercialSupplier = require('../../models/commercial/supplierModel');
 const boqService = require('./boqService');
 const pricingConfigService = require('./pricingConfigService');
-const { pickLevers, LEVER_KEYS } = require('./commercialPricingService');
+const { pickLevers, LEVER_KEYS, priceLines } = require('./commercialPricingService');
 const { resolveProjectRegion } = require('../../utils/commercial/regions');
 const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollups, workflowStatus, computeReleaseStatus } = require('./approvalService');
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
 const dealEngineSettings = require('./dealEngineSettings');
 const { selectionsFromLines, supplierSummary } = require('./boqSupplierSelection');
-const { assertSalesPricingWithinLimits, canEditCosts } = require('../../utils/commercial/dealEnginePermissions');
+const { assertSalesPricingWithinLimits, assertLinePricingWithinLimits, canEditCosts, canEdit, widestLevel, PROJECT_TAB_MATRIX } = require('../../utils/commercial/dealEnginePermissions');
 const priceBook = require('./priceBookLookup');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
@@ -76,6 +76,45 @@ function carriedOverrides(oldLines, requested = {}) {
     else if (o && typeof o === 'object') out[component] = { ...(out[component] || {}), ...o };
   }
   return out;
+}
+
+/**
+ * Part A3: the category addition % and discount % of each new line. A line keeps its own values from
+ * the previous calculation (matched by component, like overrides and vendors); a revision priced
+ * before per-line pricing (no line has its own values) seeds every line with its revision-level
+ * values, so recalculating it does not move its price; any other new line starts at the category's
+ * configured category addition and 0% discount. `bulk` (a revision-level categoryAdditionPct /
+ * discountPct sent by an older client) sets that value on every line.
+ */
+function withLineLevers(lines, { priorLines = null, legacy = null, defaultCategoryAdditionPct = 0, bulk = {} } = {}) {
+  const prior = new Map((priorLines || []).filter(l => typeof l.categoryAdditionPct === 'number').map(l => [l.component, l]));
+  const legacyRevision = !!(priorLines && priorLines.length && !prior.size && legacy);
+  const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return lines.map(l => {
+    const p = prior.get(l.component);
+    const categoryAdditionPct = num(bulk.categoryAdditionPct) ?? (p ? p.categoryAdditionPct : null) ?? (legacyRevision ? num(legacy.categoryAdditionPct) : null) ?? defaultCategoryAdditionPct;
+    const discountPct = num(bulk.discountPct) ?? (p ? num(p.discountPct) : null) ?? (legacyRevision ? num(legacy.discountPct) : null) ?? 0;
+    return { ...l, categoryAdditionPct, discountPct };
+  });
+}
+
+/** Part A3: writes each line's selling figures (unit selling price, line selling total, margin, below cost). */
+function withLineSelling(lines, levers) {
+  const priced = priceLines(lines, levers);
+  return lines.map((l, i) => {
+    const p = priced[i];
+    const priceable = typeof l.total === 'number' && Number.isFinite(l.total);
+    return {
+      ...l,
+      categoryAdditionPct: p.categoryAdditionPct,
+      discountPct: p.discountPct,
+      unitSellingPrice: priceable ? p.unitSellingPrice : null,
+      lineSellingTotal: priceable ? p.lineSellingTotal : null,
+      lineMargin: priceable ? p.lineMargin : null,
+      lineMarginPct: priceable ? p.lineMarginPct : null,
+      belowCost: priceable && p.belowCost,
+    };
+  });
 }
 
 /** What a recalculation changed - returned to the dashboard so the user sees the effect (never persisted). */
@@ -170,7 +209,15 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     if (ac.sizingVersion && (ac.attempts || []).length) throw new ApiError(ac.error || ac.flag, 400, detail);
     throw new ApiError(`Cable protection requirement violated: ${ac.flag}`, 400, detail);
   }
-  const pricing = boqService.priceBoq({ boqTotal: built.boqTotal, kWp: built.kWp, vatPct, levers, discountAuthorityPct: applied.discountAuthorityPct ?? config.discountAuthorityPct });
+  // Part A3: every line carries its own category addition % and discount % (kept by component across
+  // recalculations; a legacy revision's revision-level values seed its lines so its price is unchanged).
+  const leveredLines = withLineLevers(built.lines, {
+    priorLines: revision?.boqLines,
+    legacy: revision ? { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct } : null,
+    defaultCategoryAdditionPct: applied.levers?.categoryAdditionPct ?? levers.categoryAdditionPct ?? 0,
+    bulk: overrideLevers,
+  });
+  const pricing = boqService.priceBoq({ boqTotal: built.boqTotal, kWp: built.kWp, vatPct, levers, discountAuthorityPct: applied.discountAuthorityPct ?? config.discountAuthorityPct, lines: leveredLines });
   const { feasibility, dieselComparison } = boqService.computeFeasibility({
     category: project.category, engineeringInput, pricing, boqTotal: built.boqTotal, kWp: built.kWp, engineeringResult: built.engineeringResult, engineSettings, region: project.region,
   });
@@ -178,7 +225,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   return {
     engineeringInput,
     engineeringResult: built.engineeringResult,
-    boqLines: carryForwardVendors(built.lines, revision?.boqLines),
+    boqLines: carryForwardVendors(withLineSelling(leveredLines, levers), revision?.boqLines),
     boqTotal: built.boqTotal,
     supplierSummary: supplierSummary(built.lines),
     pricing,
@@ -445,4 +492,100 @@ async function selectBoqLineSupplier(revisionId, component, supplierId, { roles 
   return updated.populate({ path: 'boqLines.vendor', select: 'code legalName status' });
 }
 
-module.exports = { createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
+/**
+ * Part A3: sets the category addition % and/or discount % of one or more BOQ lines and re-prices the
+ * revision IN PLACE - the stored costs and quantities are kept (no engine run, no live Price Book
+ * read), only the selling figures, the price summary and the feasibility (which reads the final
+ * price) are recalculated. Any change resets every sign-off on the revision (Part C); a line whose
+ * discount takes it below cost is flagged and needs the MD's sign-off (approvalService).
+ *
+ * @param {Array<{component: string, categoryAdditionPct?: number, discountPct?: number}>} changes - fractions
+ * @param {object} opts - { roles, userId, userName, salesLimits, personalLimits }
+ */
+async function setLinePricing(revisionId, changes, { roles = [], userId = null, userName = null, salesLimits = null, personalLimits = null } = {}) {
+  if (!canEdit(widestLevel(PROJECT_TAB_MATRIX.boqMarkup, roles))) {
+    throw new ApiError('Setting a BOQ line\'s category addition or discount is for the MD, BDM, Sales Engineer or Technical Engineer.', 403);
+  }
+  if (!Array.isArray(changes) || !changes.length) throw new ApiError('Send the lines to change: [{ component, categoryAdditionPct, discountPct }].', 400);
+  if (changes.length > 500) throw new ApiError('Too many lines in one request.', 400);
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') {
+    throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  }
+  if (revision.status === 'Draft') throw new ApiError('This revision needs recalculating first (its inputs changed) - recalculate it, then set the line prices.', 400);
+
+  const max = pricingConfigService.LEVER_MAX || {};
+  const fraction = (v, label, limit) => {
+    const n = Number(v);
+    if (v === null || v === '' || !Number.isFinite(n) || n < 0 || n > limit) throw new ApiError(`${label} must be between 0% and ${Math.round(limit * 100)}%.`, 400);
+    return n;
+  };
+  const lines = revision.boqLines.map(l => (typeof l.toObject === 'function' ? l.toObject() : { ...l }));
+  // A revision priced before per-line pricing: its lines start from its revision-level values.
+  const seeded = withLineLevers(lines, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 });
+  const byComponent = new Map(seeded.map(l => [l.component, l]));
+  const changedComponents = [];
+  for (const c of changes) {
+    const line = byComponent.get(c && c.component);
+    if (!line) throw new ApiError(`BOQ line "${c && c.component}" not found on this revision.`, 404);
+    const was = { ca: line.categoryAdditionPct, d: line.discountPct };
+    if (c.categoryAdditionPct !== undefined) line.categoryAdditionPct = fraction(c.categoryAdditionPct, `"${line.component}" category addition`, max.categoryAdditionPct ?? 0.5);
+    if (c.discountPct !== undefined) line.discountPct = fraction(c.discountPct, `"${line.component}" discount`, max.discountPct ?? 0.5);
+    if (Math.abs(was.ca - line.categoryAdditionPct) > 1e-12 || Math.abs(was.d - line.discountPct) > 1e-12) changedComponents.push(line.component);
+  }
+  const storedHadLineValues = lines.every(l => typeof l.categoryAdditionPct === 'number');
+  if (!changedComponents.length && storedHadLineValues) {
+    revision.$locals.recalcSummary = { linePricingChanged: [], belowCostLines: lines.filter(l => l.belowCost).map(l => l.component), approvalsReset: [], workflowStatus: workflowStatus(revision) };
+    return revision; // nothing changed - nothing saved, no sign-off reset
+  }
+
+  const levers = pickLevers(revision.pricing || {});
+  const repriced = withLineSelling(seeded, levers);
+  const pricing = boqService.priceBoq({
+    boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers,
+    discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, lines: repriced,
+  });
+  // Sales limits (by sector) and the person's own limits - checked on the real result, before saving.
+  assertLinePricingWithinLimits(roles, repriced.filter(l => changedComponents.includes(l.component)), pricing, salesLimits, personalLimits);
+
+  const { feasibility, dieselComparison } = boqService.computeFeasibility({
+    category: revision.project.category, engineeringInput: revision.engineeringInput || {}, pricing, boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null,
+    engineeringResult: revision.engineeringResult, engineSettings: revision.engineSettingsApplied || null, region: revision.project.region,
+  });
+
+  const before = revision.toObject();
+  revision.boqLines = repriced;
+  revision.pricing = pricing;
+  revision.mdRequired = computeMdRequired(pricing.netExclVat);
+  revision.feasibility = feasibility || null;
+  revision.dieselComparison = dieselComparison || null;
+  revision.markModified('feasibility');
+  revision.approvalBasis = fingerprints(revision);
+  let resets = [];
+  if (revision.approvalWorkflow !== 3) {
+    await resetSignedStages(revision, 'a BOQ line\'s category addition or discount changed after sign-off.', { userId });
+  } else if (changedComponents.length) {
+    // Part A3/C: changing any line's category addition or discount resets every earlier sign-off -
+    // explicitly, even if the totals happened to come out the same.
+    const after = revision.approvalBasis;
+    // Only the prices part is marked changed (the reset note says "prices"); workflow 3 resets every stage.
+    resets = invalidateForChanges(revision, { technical: after.technical, customer: after.customer, commercial: null }, after, { userId, userName, role: (roles || [])[0] || null });
+  }
+  revision.releaseStatus = computeReleaseStatus(revision);
+  revision.markModified('boqLines');
+  await revision.save();
+  await recordResets(revision, resets);
+  await syncProjectRollups(revision);
+  revision.$locals.recalcSummary = {
+    ...recalcSummary(before, revision.toObject()),
+    linePricingChanged: changedComponents,
+    belowCostLines: repriced.filter(l => l.belowCost).map(l => l.component),
+    approvalsReset: resets.map(r => r.stage),
+    workflowStatus: workflowStatus(revision),
+  };
+  return revision;
+}
+
+module.exports = { setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };

@@ -59,6 +59,12 @@ const pricingConfigSchema = new Schema(
     // categoryOverrides above) - a sector with no row of its own uses this default row.
     salesLimits: { type: salesLimitsSchema, default: () => ({}) },
     salesLimitsBySector: { type: Schema.Types.Mixed, default: {} },
+    // D10 (30 Nov 2026) "Sales approval limits per person are blank for now; build the enforcement so
+    // the MD can set them later": [{ user, userName, discountMaxPct (fraction|null), netApprovalLimitEgp
+    // (number|null) }]. Empty = no personal limits. Enforced on BOQ line discounts
+    // (dealEnginePermissions.js#assertLinePricingWithinLimits) and on sign-offs (a signature on a deal
+    // whose net is above the signer's own limit needs the MD - approvalService.js#mdSignoffReasons).
+    personalLimits: { type: [Schema.Types.Mixed], default: [] },
     // Won to ERP Handover, Changes Required (19 Nov 2026), W11/W14: "Do not seed new account codes
     // without Finance confirmation." Overhead/contingency/sales bonus/engineering incentive each
     // need their OWN ERP Chart-of-Accounts code for Average Cost (section 5 of that document) -

@@ -10,6 +10,7 @@ import AdminLayoutBox from "@/components/ui/admin-layout-box";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import SectionCard from "@/components/ui/section-card";
+import PersonalLimits from "./_components/personal-limits";
 import { CogsAccountOption, ErpCostAccountCodes, PricingConfig, PricingLevers } from "@/types/commercial";
 import PctInput, { toPct } from "../_shared/PctInput";
 
@@ -186,7 +187,7 @@ export default function PricingConfigPage() {
         <SectionCard title={translate("How it is applied", "كيف تُطبق")}>
           <ul className="list-disc space-y-1 ps-5 text-sm text-gray-600">
             <li>{translate("A new revision starts from these levers and records the configuration version it used.", "تبدأ النسخة الجديدة بهذه القيم وتسجل إصدار الإعدادات المستخدم.")}</li>
-            <li>{translate("Existing revisions are never changed by a configuration edit - the Pricing tab can re-apply the current defaults explicitly.", "لا تتغير النسخ الحالية بتعديل الإعدادات - يمكن إعادة تطبيق القيم الافتراضية من تبويب التسعير.")}</li>
+            <li>{translate("Existing revisions are never changed by a configuration edit. Overhead, contingency, profit, sales bonus and engineering incentive can not be changed on a project; category addition and discount are set on each BOQ line (the category default above is where a new line starts).", "لا تتغير النسخ الحالية بتعديل الإعدادات. لا يمكن تغيير المصاريف العامة والطوارئ والربح والعمولة والحافز داخل المشروع؛ إضافة الفئة والخصم تُحدد لكل بند في جدول الكميات (القيمة الافتراضية للفئة أعلاه هي بداية البند الجديد).")}</li>
             <li>{translate("Profit is taken on COGS; sales bonus and engineering incentive on the markup pool; category addition on the base price.", "الربح على التكلفة؛ المكافأة والحافز على مجمع الهوامش؛ إضافة الفئة على السعر الأساسي.")}</li>
           </ul>
         </SectionCard>
@@ -196,7 +197,7 @@ export default function PricingConfigPage() {
         <SectionCard title={translate("Sales limits (Deal Engine Changes Required Rev 02)", "حدود المبيعات (التغييرات المطلوبة لمحرك الصفقات، نسخة 2)")}>
           <p className="mb-3 text-xs text-gray-500">
             {translate(
-              "What Sales / BDM may move on a deal's Pricing tab without the Sales and Commercial Director's approval. A blank minimum, maximum or concession ceiling means it is not yet set - Sales may move that value freely until the MD confirms a real limit.",
+              "What Sales, BDM and the Technical Engineer may set on a deal's BOQ lines without the Sales and Commercial Director's approval. A blank minimum, maximum or concession ceiling means it is not yet set - Sales may move that value freely until the MD confirms a real limit.",
               "ما يمكن لفريق المبيعات تغييره في تبويب التسعير دون موافقة المدير التجاري والمبيعات. الحد الأدنى أو الأقصى أو سقف التنازل الفارغ يعني أنه لم يُحدد بعد - يمكن للمبيعات تغيير هذه القيمة بحرية حتى يؤكد المدير العام حدًا حقيقيًا."
             )}
           </p>
@@ -236,6 +237,10 @@ export default function PricingConfigPage() {
             disabled={!canManage}
           />
         </SectionCard>
+      </div>
+
+      <div className="mt-4">
+        <PersonalLimits limits={config.personalLimits || []} canManage={canManage} onSaved={load} />
       </div>
 
       <div className="mt-4">

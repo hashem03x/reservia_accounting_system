@@ -4,24 +4,26 @@
 
 ## Current repository state
 - Repo: `d:\hashem\work\Reservia\Reservia Portal` (git root), branch `main`.
-- Pushed to main (30 Nov 2026): Phases 1-2 (`b17fa7f`), Withholding Tax + Cash (`706c237`), Phase 3 Hybrid (this session's commit - see `git log`). The user asked: **push each completed phase to `main`**, do not only commit locally. Still: no production deploy actions, no destructive cleanup.
+- Pushed to main (30 Nov 2026): Phases 1-2 (`b17fa7f`), Withholding Tax + Cash (`706c237`), Phase 3 Hybrid (`c670eec`), HR Martyrs Fund 0.05% (`5e50c34`), Phase 4 per-line pricing (see `git log`). The user asked: **push each completed phase to `main`**, do not only commit locally. Still: no production deploy actions, no destructive cleanup.
 - Pre-existing staged files that must NEVER be committed: `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic-named CSV at the repo root. Always commit with explicit paths.
 
 ## Current phase
-Phases 0-3, 7-8 and the Cash module are done and pushed. Next: Phase 4 - Deal Engine per-line pricing (A3) + per-person sales limits.
+Phases 0-4, 7-8, the Cash module and the HR Martyrs Fund change are done and pushed. Next: Phase 5 - Price Book (A4).
 
 ## Completed in the last session
+- Phase 4 (A3 + D10): per-line category addition / discount with unit selling price and line selling total, Pricing tab removed, price summary under the BOQ (selling roles), line re-pricing endpoint (in place, resets sign-offs), policy levers locked to Pricing Configuration, below-cost → MD sign-off, per-person limits (blank). Decisions D-13, D-14. Tests linePricing 8/8, boq-line-pricing 3/3; superseded expectations in dealEnginePermissions updated.
+- HR: Martyrs Fund 0.05% of gross wages (new key `martyrsFundPct`), own journal row, reduces Net salaries payable; test hrPostToErpMartyrs (local Mongo only).
 - Phase 3 Hybrid (A2): CRM lead `systemType` (form, edit, filter, list column, export, dashboard), lead system type -> Deal Engine category (`sectorForLead`), category `Hybrid` with code `HYB-NNNNNN`, manual Hybrid BOQ (`boqService.runHybrid` - Price Book picks + typed quantities + balance-of-system lines, no sizing, no feasibility, missing price refused), proposal wording, ERP `Project.systemType` from the Won deal. Tests: `server/test/commercial/hybridLifecycle.test.js` 7/7, frontend `hybrid-form.test.tsx` 3/3. Decision D-12.
 - Go-live note for an admin: create the ERP Sector "Hybrid" before the first Hybrid Won (handoff section 18).
 
 ## What remains
-Phases 4, 5, 6, 9, 10 (handoff section 2). Phase 4 also owns the per-person sales approval limits.
+Phases 5, 6, 9, 10 (handoff section 2).
 
 ## Files to inspect first
 1. `RESERVIA_IMPLEMENTATION_HANDOFF.md` (sections 1, 2, 11, 20)
-2. `backend/server/services/commercial/commercialPricingService.js`, `boqService.js#priceBoq`, `revisionService.js#computeAndSave`
-3. `backend/server/services/commercial/approvalService.js` (MD sign-off reasons: belowCost, GP floor)
-4. `frontend/src/pages/commercial/projects/[id]/` (Pricing tab, BOQ tab)
+2. `backend/server/models/commercial/materialItemModel.js`, `services/commercial/priceBookLookup.js`, `supplierPricing.js` (compareOffers / effectivePrice)
+3. `backend/server/services/commercial/priceListUploadService.js` (preview / confirm / rollback, RATED matching)
+4. `backend/server/controller/commercial/materialController.js`, frontend `pages/commercial/materials/`
 
 ## Commands
 ```sh
@@ -34,7 +36,7 @@ cd frontend && npx tsc -b && npm run build && npm run test:unit && npm run test:
 ```
 
 ## Exact next task
-Phase 4 (A3): per-BOQ-line category addition % and discount % (unit selling price, line selling total), remove the project Pricing tab and show the price summary under the BOQ, below-cost line -> warning + MD sign-off (any change resets sign-offs), Feasibility and Proposal read the same totals; per-person sales limits. Keep revision-level levers working for existing revisions (backward compatible).
+Phase 5 (A4, Price Book): decide D-4 (item key vs _id in dropdowns) and D-5 (lowest valid price across items matching category + rating); MD merge tool for duplicate items; upload matching on brand + model + rating with likely duplicates shown in the preview; Refresh prices button (AUTO vs OVERRIDE lines, flag a cheaper quote); technical data fields in the Edit dialog and the template/bulk upload; "Approved for pricing" (MD, per item / per upload, category whitelist). Read spec Part A4 first (non-layout pdftotext).
 
 ## Known issues – do not repeat
 - Never run `server.js` or `server/scripts/*` locally: backend `.env` is PRODUCTION and loads with override.

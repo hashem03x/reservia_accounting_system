@@ -8,10 +8,11 @@ import handleRequest from "@/utils/helpers/handle-request";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/components/ui/data-table";
 import { solidIcons } from "@/components/icons";
-import { notifyError } from "@/utils/helpers/notifiers";
+import { notifyError, notifySuccess } from "@/utils/helpers/notifiers";
 import errorMessage from "@/utils/helpers/error-message";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
-import { canEdit, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
+import { canEdit, canView, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
+import BoqPriceSummary from "./boq-price-summary";
 import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import BoqSupplierSummary from "./boq-supplier-summary";
@@ -52,6 +53,14 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const costs = canSeeCosts(roles);
   const costEditor = canEditCosts(roles);
   const [overrides, setOverrides] = useState<Record<string, { qty?: number; unitPrice?: number }>>({});
+  // Part A3: per-line category addition % and discount % (MD, BDM, Sales, Technical edit; Marketing
+  // views) and the selling figures they produce (selling roles only - never the Technical Engineer).
+  const markup = projectTabAccess(roles, "boqMarkup");
+  const showMarkup = canView(markup);
+  const canSetMarkup = canEdit(markup);
+  const selling = canView(projectTabAccess(roles, "boqSelling"));
+  // Edited values in PERCENT (the API takes fractions).
+  const [linePct, setLinePct] = useState<Record<string, { categoryAdditionPct?: number; discountPct?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
 
   // Feature 2 - the Approved/Conditional supplier list to pick a procurement vendor from.
@@ -108,6 +117,38 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   }
   const handleSave = () => recalculate(overrides, "save");
 
+  function setPct(component: string, field: "categoryAdditionPct" | "discountPct", value: number | string) {
+    setLinePct((prev) => ({ ...prev, [component]: { ...prev[component], [field]: value === "" ? undefined : Number(value) } }));
+  }
+  // Part A3: re-prices the revision in place (costs kept) and resets its sign-offs.
+  function saveLinePricing() {
+    const lines = Object.entries(linePct)
+      .map(([component, v]) => ({
+        component,
+        ...(v.categoryAdditionPct !== undefined ? { categoryAdditionPct: v.categoryAdditionPct / 100 } : {}),
+        ...(v.discountPct !== undefined ? { discountPct: v.discountPct / 100 } : {}),
+      }))
+      .filter((l) => Object.keys(l).length > 1);
+    if (!lines.length) return;
+    setBusy("line-pricing");
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const res = await privateRequest({ url: `commercial/revisions/${revision._id}/line-pricing`, method: "PATCH", data: { lines }, language });
+        setLinePct({});
+        notifySuccess({ language, message: (res as { message?: string }).message || translate("Line prices saved", "تم حفظ أسعار البنود") });
+        onChanged();
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
+  const pctValue = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") => {
+    const edited = linePct[line.component]?.[field];
+    if (edited !== undefined) return edited;
+    const stored = line[field];
+    return typeof stored === "number" ? Math.round(stored * 10000) / 100 : "";
+  };
+
   // Export of the STORED revision (generated server-side from MongoDB, never from this table's state).
   const [exporting, setExporting] = useState<"xlsx" | "csv" | null>(null);
   async function exportBoq(format: "xlsx" | "csv") {
@@ -131,7 +172,6 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const compareLine = compareFor ? revision.boqLines.find((l) => l.component === compareFor) || null : null;
   const comparedBefore = costs && hasLines && revision.boqLines.some((l) => l.materialItemKey && l.priceSource) && !revision.boqLines.some((l) => l.supplierComparison);
   const invalidSelections = costs ? revision.boqLines.filter((l) => l.supplierComparison?.status === "selection-invalid") : [];
-  const columns = costs ? 9 : 5;
 
   return (
     <div className="flex flex-col gap-3">
@@ -237,6 +277,10 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               {costs && <Table.Th>{translate("Selected supplier", "المورد المختار")}</Table.Th>}
               {costs && <Table.Th className="text-right">{translate("Unit price", "سعر الوحدة")}</Table.Th>}
               {costs && <Table.Th className="text-right">{translate("Line total", "إجمالي البند")}</Table.Th>}
+              {showMarkup && <Table.Th className="text-right">{translate("Category addition %", "إضافة الفئة %")}</Table.Th>}
+              {showMarkup && <Table.Th className="text-right">{translate("Discount %", "الخصم %")}</Table.Th>}
+              {selling && costs && <Table.Th className="text-right">{translate("Unit selling price", "سعر بيع الوحدة")}</Table.Th>}
+              {selling && costs && <Table.Th className="text-right">{translate("Line selling total", "إجمالي بيع البند")}</Table.Th>}
               <Table.Th>{translate("Procurement", "التوريد")}</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -371,6 +415,31 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       {line.total == null ? <span className="text-xs font-normal text-red-600">{translate("No price", "بدون سعر")}</span> : money(line.total, project.currency)}
                     </Table.Td>
                   )}
+                  {showMarkup && (
+                    <Table.Td className="text-right align-top">
+                      <NumberInput size="xs" w={80} min={0} max={50} decimalScale={2} suffix="%" value={pctValue(line, "categoryAdditionPct")} onChange={(v) => setPct(line.component, "categoryAdditionPct", v)} disabled={!canSetMarkup || isLocked || line.total == null} data-testid="boq-line-category-addition" />
+                    </Table.Td>
+                  )}
+                  {showMarkup && (
+                    <Table.Td className="text-right align-top">
+                      <NumberInput size="xs" w={80} min={0} max={50} decimalScale={2} suffix="%" value={pctValue(line, "discountPct")} onChange={(v) => setPct(line.component, "discountPct", v)} disabled={!canSetMarkup || isLocked || line.total == null} data-testid="boq-line-discount" />
+                    </Table.Td>
+                  )}
+                  {selling && costs && (
+                    <Table.Td className="text-right align-top tabular-nums" data-testid="boq-line-unit-selling">
+                      {money(line.unitSellingPrice, project.currency)}
+                    </Table.Td>
+                  )}
+                  {selling && costs && (
+                    <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-selling-total">
+                      {money(line.lineSellingTotal, project.currency)}
+                      {line.belowCost && (
+                        <Badge size="xs" color="red" variant="light" ml={4} data-testid="boq-line-below-cost">
+                          {translate("below cost", "أقل من التكلفة")}
+                        </Badge>
+                      )}
+                    </Table.Td>
+                  )}
 
                   <Table.Td className="align-top" data-testid="boq-line-procurement">
                     <div data-testid="boq-line-vendor">
@@ -415,12 +484,19 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
             })}
             {costs && (
               <Table.Tr className="font-semibold">
-                <Table.Td colSpan={columns - 2} className="text-right">
+                <Table.Td colSpan={7} className="text-right">
                   {translate("BOQ Total", "إجمالي جدول الكميات")}
                 </Table.Td>
                 <Table.Td className="text-right tabular-nums" data-testid="boq-total">
                   {money(revision.boqTotal, project.currency)}
                 </Table.Td>
+                {showMarkup && <Table.Td colSpan={2} />}
+                {selling && <Table.Td />}
+                {selling && (
+                  <Table.Td className="text-right tabular-nums" data-testid="boq-selling-total">
+                    {money(revision.pricing?.netExclVat, project.currency)}
+                  </Table.Td>
+                )}
                 <Table.Td />
               </Table.Tr>
             )}
@@ -429,6 +505,17 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       </DataTableContainer>
 
       {error && <p className="text-sm text-red-600">{error}</p>}
+      {canSetMarkup && !isLocked && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={saveLinePricing} loading={busy === "line-pricing"} color="teal" variant="light" disabled={!Object.keys(linePct).length || !!busy} data-testid="boq-save-line-pricing">
+            {translate("Save category addition and discount", "حفظ إضافة الفئة والخصم")}
+          </Button>
+          {Object.keys(linePct).length > 0 && (
+            <span className="text-xs text-amber-700">{translate("Saving re-prices the lines and resets earlier sign-offs on this revision.", "الحفظ يعيد تسعير البنود ويلغي التوقيعات السابقة على هذه النسخة.")}</span>
+          )}
+        </div>
+      )}
+      {selling && costs && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} />}
       {canEditBoq && (
         <Button onClick={handleSave} loading={loading && busy === "save"} color="teal" disabled={!Object.keys(overrides).length || !!busy || isLocked} className="self-start">
           {translate("Save Overrides", "حفظ التعديلات")}

@@ -329,22 +329,26 @@ function assertPricingWriteAllowed(roles, pricingOverrides) {
   if (!canView(level)) {
     throw new ApiError('You do not have access to Pricing on this deal.', 403);
   }
-  if (level === 'edit') return; // S&C / MD: no restriction here (R5.2 "editable without limit").
+  // Part A3 (30 Nov 2026): "Overhead, contingency, profit, sales bonus and engineering incentive come
+  // only from Pricing Configuration; no per-project editing" - refused for every role, the MD included
+  // (the MD changes them on Pricing Configuration, which every new calculation then uses).
+  const policyField = Object.keys(pricingOverrides).find(k => POLICY_LEVER_KEYS.includes(k) && pricingOverrides[k] !== undefined && pricingOverrides[k] !== null);
+  if (policyField) {
+    throw new ApiError(`${policyField} comes only from Pricing Configuration - it can not be changed on a project.`, 403);
+  }
+  if (level === 'edit') return; // S&C / MD: category addition, discount and VAT without further restriction.
   // Go-live section 5.4: plain VIEW (the real Sales Engineer's role today) means read-only - not
   // even the two Sales-owned fields below, which is 'limited' specifically (BDM: category
   // addition + discount within Sales limits).
   if (level === 'view') {
     throw new ApiError('Pricing is read-only for this role - ask the Sales and Commercial Director or BDM to change it.', 403);
   }
-  // level === 'limited' (BDM) - only the two Sales-limits-owned fields.
+  // level === 'limited' (BDM, Sales, Technical) - only the category addition % and discount %, which
+  // are now set per BOQ line (a revision-level value from an older client applies to every line).
   const keys = Object.keys(pricingOverrides);
   const disallowed = keys.filter(k => !SALES_LIMITED_PRICING_KEYS.includes(k));
   if (disallowed.length) {
-    const policyField = disallowed.find(k => POLICY_LEVER_KEYS.includes(k)) || disallowed[0];
-    throw new ApiError(
-      `${policyField} is a pricing policy lever - read-only for this role. Ask the Sales and Commercial Director to change it.`,
-      403
-    );
+    throw new ApiError(`${disallowed[0]} is read-only for this role. Ask the Sales and Commercial Director to change it.`, 403);
   }
 }
 
@@ -566,6 +570,37 @@ function pct(fraction) {
 }
 
 /**
+ * Part A3 + D10: limits on a per-line category addition / discount change.
+ *  - The sector's Sales limits (R7) apply to the 'limited' Pricing roles (BDM, Sales, Technical) on
+ *    every CHANGED line (min/max category addition, max discount), then to the whole deal (GP floor,
+ *    concession ceiling) through assertSalesPricingWithinLimits on the effective percentages.
+ *  - D10 "Sales approval limits per person": the person's own maximum discount (set by the MD on
+ *    Pricing Configuration; blank = no personal limit) applies to every role except the MD.
+ */
+function assertLinePricingWithinLimits(roles, changedLines, pricing, salesLimits, personalLimits) {
+  const isMd = (roles || []).includes('md');
+  if (!isMd && personalLimits && personalLimits.discountMaxPct != null) {
+    const over = (changedLines || []).find(l => l.discountPct > personalLimits.discountMaxPct + 1e-12);
+    if (over) throw new ApiError(`"${over.component}": discount ${pct(over.discountPct)} is above your personal limit of ${pct(personalLimits.discountMaxPct)}. Ask the MD.`, 403);
+  }
+  if (widestLevel(PROJECT_TAB_MATRIX.pricing, roles) !== 'limited' || !salesLimits) return;
+  const { categoryAdditionMinPct, categoryAdditionMaxPct, discountMaxPct } = salesLimits;
+  for (const l of changedLines || []) {
+    if (categoryAdditionMinPct != null && l.categoryAdditionPct < categoryAdditionMinPct - 1e-12) {
+      throw new ApiError(`"${l.component}": category addition ${pct(l.categoryAdditionPct)} is below the ${pct(categoryAdditionMinPct)} minimum allowed for Sales. Ask the Sales and Commercial Director.`, 400);
+    }
+    if (categoryAdditionMaxPct != null && l.categoryAdditionPct > categoryAdditionMaxPct + 1e-12) {
+      throw new ApiError(`"${l.component}": category addition ${pct(l.categoryAdditionPct)} is above the ${pct(categoryAdditionMaxPct)} maximum allowed for Sales. Ask the Sales and Commercial Director.`, 400);
+    }
+    if (discountMaxPct != null && l.discountPct > discountMaxPct + 1e-12) {
+      throw new ApiError(`"${l.component}": discount ${pct(l.discountPct)} is above the ${pct(discountMaxPct)} allowed for Sales. Ask the Sales and Commercial Director.`, 400);
+    }
+  }
+  // Deal-level checks (GP floor, concession ceiling) on the whole BOQ; the per-line ranges are done above.
+  assertSalesPricingWithinLimits(roles, pricing, { ...salesLimits, categoryAdditionMinPct: null, categoryAdditionMaxPct: null, discountMaxPct: null });
+}
+
+/**
  * R11: touching any of the five policy levers on a SPECIFIC deal's Pricing tab (as opposed to the
  * Pricing Policy page itself) is a deal override by definition - the normal, no-override state is
  * simply never sending these keys here at all (computeAndSave inherits them silently from the
@@ -622,6 +657,7 @@ module.exports = {
   assertPricingWriteAllowed,
   assertEngineeringInputWriteAllowed,
   assertSalesPricingWithinLimits,
+  assertLinePricingWithinLimits,
   isPolicyLeverOverride,
   assertOverrideReasonGiven,
   assertCanViewPricing,

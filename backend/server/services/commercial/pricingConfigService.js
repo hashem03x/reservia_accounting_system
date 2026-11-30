@@ -82,6 +82,7 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
     discountAuthorityPct: current.discountAuthorityPct,
     salesLimits: { ...current.salesLimits },
     salesLimitsBySector: { ...current.salesLimitsBySector },
+    personalLimits: [...(current.personalLimits || [])],
     requireMdApprovalForPolicyChange: current.requireMdApprovalForPolicyChange,
     erpCostAccountCodes: { ...current.erpCostAccountCodes },
     engine: current.engine,
@@ -170,6 +171,36 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
     }
     next.salesLimitsBySector = overrides;
   }
+  // D10: per-person limits - the whole list is replaced; a row with both limits blank is dropped.
+  if (patch.personalLimits !== undefined) {
+    if (!Array.isArray(patch.personalLimits)) throw new ApiError('personalLimits must be a list of { user, discountMaxPct, netApprovalLimitEgp }.', 400);
+    const User = require('../../models/userModel'); // eslint-disable-line global-require
+    const rows = [];
+    const seen = new Set();
+    for (const row of patch.personalLimits) {
+      const userId = String((row && row.user) || '');
+      if (!/^[a-f0-9]{24}$/i.test(userId)) throw new ApiError('Each personal limit needs a user.', 400);
+      if (seen.has(userId)) throw new ApiError('A person can have only one row of personal limits.', 400);
+      seen.add(userId);
+      // eslint-disable-next-line no-await-in-loop
+      const user = await User.findById(userId).select('name').lean();
+      if (!user) throw new ApiError(`User ${userId} not found.`, 400);
+      const blank = v => v === undefined || v === null || v === '';
+      let discountMaxPct = null;
+      if (!blank(row.discountMaxPct)) {
+        discountMaxPct = Number(row.discountMaxPct);
+        assertFraction(`${user.name} maximum discount`, discountMaxPct, LEVER_MAX.discountPct);
+      }
+      let netApprovalLimitEgp = null;
+      if (!blank(row.netApprovalLimitEgp)) {
+        netApprovalLimitEgp = Number(row.netApprovalLimitEgp);
+        if (!Number.isFinite(netApprovalLimitEgp) || netApprovalLimitEgp < 0 || netApprovalLimitEgp > 1e12) throw new ApiError(`${user.name} approval limit must be an amount in EGP.`, 400);
+      }
+      if (discountMaxPct == null && netApprovalLimitEgp == null) continue;
+      rows.push({ user: userId, userName: user.name || null, discountMaxPct, netApprovalLimitEgp });
+    }
+    next.personalLimits = rows;
+  }
   if (patch.requireMdApprovalForPolicyChange !== undefined) {
     next.requireMdApprovalForPolicyChange = !!patch.requireMdApprovalForPolicyChange;
   }
@@ -192,7 +223,7 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
 
   const before = {
     levers: current.levers, vatPctByCountry: current.vatPctByCountry, categoryOverrides: current.categoryOverrides,
-    discountAuthorityPct: current.discountAuthorityPct, salesLimits: current.salesLimits, salesLimitsBySector: current.salesLimitsBySector,
+    discountAuthorityPct: current.discountAuthorityPct, salesLimits: current.salesLimits, salesLimitsBySector: current.salesLimitsBySector, personalLimits: current.personalLimits || [],
     requireMdApprovalForPolicyChange: current.requireMdApprovalForPolicyChange, engine: current.engine, proposal: current.proposal,
   };
   const version = current.version + 1;
@@ -204,6 +235,13 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
   if (!updated) throw new ApiError('The pricing configuration was changed by someone else - reload and try again.', 409);
   await Audit.create({ configKey: KEY, version, before, after: next, note, changedBy: userId, changedByName: userName });
   return normalize(updated);
+}
+
+/** D10: the person's own limits ({ discountMaxPct, netApprovalLimitEgp }), or null when the MD set none. */
+function personalLimitsFor(config, userId) {
+  if (!userId) return null;
+  const row = ((config && config.personalLimits) || []).find(r => r && String(r.user) === String(userId));
+  return row ? { discountMaxPct: row.discountMaxPct ?? null, netApprovalLimitEgp: row.netApprovalLimitEgp ?? null } : null;
 }
 
 async function getHistory(limit = 50) {
@@ -241,6 +279,6 @@ function assertCanSavePolicyChange(user, config) {
 }
 
 module.exports = {
-  getActiveConfig, leversFor, salesLimitsFor, vatFor, updateConfig, getHistory,
+  getActiveConfig, leversFor, salesLimitsFor, personalLimitsFor, vatFor, updateConfig, getHistory,
   canManagePricingConfig, assertCanSavePolicyChange, LEVER_MAX, VAT_MAX, SALES_LIMIT_KEYS,
 };

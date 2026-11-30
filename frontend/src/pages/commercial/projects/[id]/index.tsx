@@ -12,10 +12,9 @@ import ErrorSection from "@/components/ui/sections/error";
 import { outlineIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { categoryLabel } from "../../_shared/categoryLabel";
-import { canView, canSeePricing, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
+import { canView, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
 import EngineeringTab from "./_components/engineering-tab";
 import BoqTab from "./_components/boq-tab";
-import PricingTab from "./_components/pricing-tab";
 import FeasibilityTab from "./_components/feasibility-tab";
 import ApprovalsTab from "./_components/approvals-tab";
 import ProposalTab from "./_components/proposal-tab";
@@ -38,9 +37,8 @@ export default function CommercialProjectDetail() {
   // enforces this; this is the UI reflecting it, never the other way around).
   const showEngineering = canView(widestLevel(PROJECT_TAB_MATRIX.engineeringInputDesign, roles)) || canView(widestLevel(PROJECT_TAB_MATRIX.engineeringInputCustomer, roles));
   const showBoq = canView(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles));
-  // The Pricing tab is selling information - not for the Technical Engineer, whose 'limited' access is
-  // the category addition % and discount % only (Part B3; per-line pricing replaces this tab, A3).
-  const showPricing = canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles)) && canSeePricing(roles);
+  // Part A3 (30 Nov 2026): no Pricing tab - category addition and discount are set on each BOQ line and
+  // the price summary is at the bottom of the BOQ tab (selling roles only).
   const showFeasibility = canView(widestLevel(PROJECT_TAB_MATRIX.feasibility, roles));
   const showApprovals = canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage1, roles)) || canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage2, roles));
   const showProposal = canView(widestLevel(PROJECT_TAB_MATRIX.proposal, roles));
@@ -124,7 +122,6 @@ export default function CommercialProjectDetail() {
           <Tabs.Tab value="overview">{translate("Overview", "نظرة عامة")}</Tabs.Tab>
           {showEngineering && <Tabs.Tab value="engineering">{translate("Engineering Input", "المدخلات الفنية")}</Tabs.Tab>}
           {showBoq && <Tabs.Tab value="boq" disabled={!revision}>{translate("BOQ", "جدول الكميات")}</Tabs.Tab>}
-          {showPricing && <Tabs.Tab value="pricing" disabled={!revision}>{translate("Pricing", "التسعير")}</Tabs.Tab>}
           {showFeasibility && <Tabs.Tab value="feasibility" disabled={!revision}>{translate("Feasibility", "الجدوى المالية")}</Tabs.Tab>}
           {showApprovals && <Tabs.Tab value="approvals" disabled={!revision}>{translate("Approvals", "الموافقات")}</Tabs.Tab>}
           {showProposal && <Tabs.Tab value="proposal" disabled={!revision}>{translate("Proposal", "العرض")}</Tabs.Tab>}
@@ -133,7 +130,6 @@ export default function CommercialProjectDetail() {
         <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} onChanged={reload} onEdit={() => setEditOpen(true)} /></Tabs.Panel>
         {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} onSaved={reload} /></Tabs.Panel>}
         {showBoq && <Tabs.Panel value="boq" pt="md">{revision && <BoqTab project={project} revision={revision} onChanged={reload} />}</Tabs.Panel>}
-        {showPricing && <Tabs.Panel value="pricing" pt="md">{revision && <PricingTab project={project} revision={revision} onChanged={reload} />}</Tabs.Panel>}
         {showFeasibility && <Tabs.Panel value="feasibility" pt="md">{revision && <FeasibilityTab project={project} revision={revision} />}</Tabs.Panel>}
         {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision && <ApprovalsTab revision={revision} onChanged={reload} />}</Tabs.Panel>}
         {showProposal && <Tabs.Panel value="proposal" pt="md">{revision && <ProposalTab project={project} revision={revision} />}</Tabs.Panel>}

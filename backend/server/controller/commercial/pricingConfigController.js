@@ -62,6 +62,17 @@ exports.getHistory = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('Pricing configuration history', true, await pricingConfigService.getHistory(Number(req.query.limit) || 50)));
 });
 
+/**
+ * D10: the Deal Engine members the MD can give personal limits to (active COMMERCIAL memberships).
+ * Names and roles only.
+ */
+exports.getPeople = asyncHandler(async (req, res) => {
+  const User = require('../../models/userModel'); // eslint-disable-line global-require
+  const users = await User.find({ systemMemberships: { $elemMatch: { system: 'COMMERCIAL', isActive: true } } }).select('name systemMemberships').sort({ name: 1 }).lean();
+  const people = users.map(u => ({ _id: u._id, name: u.name, role: ((u.systemMemberships || []).find(m => m.system === 'COMMERCIAL' && m.isActive) || {}).role || null }));
+  res.status(200).json(apiResponse('Deal Engine members', true, people));
+});
+
 // The erpCostAccountCodes picker needs the real, active COGS accounts to choose from - same query
 // as accounting/chartOfAccountController.js#getCogsEligibleAccounts, but reachable by whoever can
 // actually set this field (Commercial MD/Director or ERP admin - requireManageAccess above), not

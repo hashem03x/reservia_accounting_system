@@ -31,6 +31,13 @@ const COLUMNS = [
   { key: 'unitPrice', header: 'Unit Price', width: 15, num: '#,##0.00', cost: true },
   { key: 'total', header: 'Total Price', width: 17, num: '#,##0.00', cost: true },
   { key: 'currency', header: 'Currency', width: 9, cost: true },
+  // Part A3: per-line category addition / discount (cost roles - the Technical Engineer sets them) and
+  // the selling figures they produce (selling roles only - never in the Technical Engineer's export).
+  { key: 'categoryAdditionPct', header: 'Category Addition %', width: 12, num: '0.0%', cost: true },
+  { key: 'discountPct', header: 'Discount %', width: 11, num: '0.0%', cost: true },
+  { key: 'unitSellingPrice', header: 'Unit Selling Price', width: 16, num: '#,##0.00', selling: true },
+  { key: 'lineSellingTotal', header: 'Line Selling Total', width: 18, num: '#,##0.00', selling: true },
+  { key: 'belowCost', header: 'Below Cost', width: 10, selling: true },
   { key: 'supplierName', header: 'Supplier Name', width: 28, cost: true },
   { key: 'supplierCode', header: 'Supplier Code', width: 12, cost: true },
   { key: 'supplierSelection', header: 'Supplier Selection', width: 16, cost: true },
@@ -64,7 +71,7 @@ function specText(item) {
 }
 
 /** One export row per stored BOQ line. */
-function toRow(line, item, currency, costs) {
+function toRow(line, item, currency, costs, selling = false) {
   const ref = [
     line.materialItemKey ? `Price Book: ${line.materialItemKey}` : null,
     line.priceCheckedAt ? `checked ${date(line.priceCheckedAt)}` : null,
@@ -101,8 +108,13 @@ function toRow(line, item, currency, costs) {
       priceSource: line.source === 'override' ? 'Manual override' : PRICE_SOURCE_LABEL[line.priceSource] || (line.total != null ? 'Engineering rule / Rates matrix' : 'Not priced'),
       priceReference: ref,
       autoUnitPrice: line.source === 'override' ? line.autoUnitPrice ?? null : null,
+      categoryAdditionPct: line.categoryAdditionPct ?? null,
+      discountPct: line.discountPct ?? null,
       priceNotes: [...(line.priceFlags || []), line.priceStaleReason, line.priceNote, line.total == null ? 'NO PRICE - quotation required' : null].filter(Boolean).join(' | '),
     });
+  }
+  if (costs && selling) {
+    Object.assign(row, { unitSellingPrice: line.unitSellingPrice ?? null, lineSellingTotal: line.lineSellingTotal ?? null, belowCost: line.belowCost ? 'YES - MD sign-off' : '' });
   }
   return row;
 }
@@ -125,8 +137,9 @@ async function loadExport(revisionId, roles) {
   const items = keys.length ? await MaterialItem.find({ key: { $in: keys } }).select('key category brand model spec attrs').lean() : [];
   const byKey = new Map(items.map(i => [i.key, i]));
   const currency = revision.project?.currency || 'EGP';
-  const rows = revision.boqLines.map(l => toRow(l, byKey.get(l.materialItemKey), currency, costs));
-  const columns = COLUMNS.filter(c => costs || !c.cost);
+  const selling = pricing && canView(widestLevel(PROJECT_TAB_MATRIX.boqSelling, roles));
+  const rows = revision.boqLines.map(l => toRow(l, byKey.get(l.materialItemKey), currency, costs, selling));
+  const columns = COLUMNS.filter(c => (costs || !c.cost) && (selling || !c.selling));
   const p = revision.project || {};
   const fileBase = `BOQ_${p.projectCode || 'project'}_Rev${revision.revisionNumber}${costs ? '' : '_technical'}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
   return { revision, project: p, rows, columns, costs, pricing, currency, fileBase };

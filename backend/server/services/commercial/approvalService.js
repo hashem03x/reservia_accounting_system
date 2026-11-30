@@ -88,6 +88,11 @@ function mdSignoffReasons(revision) {
   if (revision.pricing && revision.pricing.grossProfitPct != null && revision.pricing.grossProfitPct < GP_FLOOR_DEFAULT) {
     reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
   }
+  // D10: a Stage 1 / Stage 2 signature given above the signer's own net approval limit.
+  const overLimit = [];
+  if (revision.stage1 && revision.stage1.status === 'Approved' && revision.stage1.aboveOwnLimitEgp != null) overLimit.push({ name: revision.stage1.approverName, limit: revision.stage1.aboveOwnLimitEgp });
+  for (const s of (revision.stage2 && revision.stage2.signatures) || []) if (s.status === 'Approved' && s.aboveOwnLimitEgp != null) overLimit.push({ name: s.approverName, limit: s.aboveOwnLimitEgp });
+  for (const o of overLimit) reasons.push(`Net price above ${o.name || 'the signer'}'s approval limit of EGP ${Number(o.limit).toLocaleString('en-US')}`);
   return reasons;
 }
 
@@ -323,15 +328,26 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   const workflowBefore = workflowStatus(revision);
   const before = { status: revision[field]?.status || 'Pending', signatures: (revision[field]?.signatures || []).map(s => ({ role: s.role, status: s.status, approverName: s.approverName })) };
 
+  // D10: the signer's own net approval limit (blank unless the MD set one) - signing above it is
+  // allowed but adds an MD sign-off reason.
+  let aboveOwnLimitEgp = null;
+  if (status === 'Approved' && (stage === 'STAGE1' || stage === 'STAGE2')) {
+    // eslint-disable-next-line global-require
+    const pricingConfigService = require('./pricingConfigService');
+    const mine = pricingConfigService.personalLimitsFor(await pricingConfigService.getActiveConfig(), userId);
+    if (mine && mine.netApprovalLimitEgp != null && (revision.pricing?.netExclVat ?? 0) > mine.netApprovalLimitEgp) aboveOwnLimitEgp = mine.netApprovalLimitEgp;
+  }
+
   // The decision as it will be stored, applied to a copy to compute the resulting statuses.
   let decided = {
     status, approver: userId, approverName, approverRole: role, decidedAt, note: String(note || '').slice(0, 1000),
     requiresReapproval: false, revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, basis: revision.approvalBasis || null,
+    aboveOwnLimitEgp: stage === 'STAGE1' ? aboveOwnLimitEgp : null,
   };
   if (isV3(revision) && stage === 'STAGE2') {
     // Two signatures: this one is added; the stage is Approved once every signer role approved,
     // Rejected as soon as either returns it, otherwise still Pending (waiting for the other).
-    const sig = { role, status, approver: userId, approverName, decidedAt, note: String(note || '').slice(0, 1000) };
+    const sig = { role, status, approver: userId, approverName, decidedAt, note: String(note || '').slice(0, 1000), aboveOwnLimitEgp };
     const signatures = [...(revision.stage2.signatures || []).map(s => (s.toObject ? s.toObject() : s)), sig];
     const allApproved = STAGE2_SIGNERS_V3.every(r => signatures.some(s => s.role === r && s.status === 'Approved'));
     const stageStatus = status === 'Rejected' ? 'Rejected' : allApproved ? 'Approved' : 'Pending';

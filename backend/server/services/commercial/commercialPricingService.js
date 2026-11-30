@@ -40,16 +40,64 @@ const BRIEF_DEFAULT_LEVERS = Object.freeze({
 const LEVER_KEYS = Object.keys(BRIEF_DEFAULT_LEVERS);
 
 /**
+ * Part A3 (30 Nov 2026) - per-line selling prices. The markup build (overhead, contingency, profit
+ * on cost, then sales bonus and engineering incentive on that pool) comes from the Pricing
+ * Configuration only and is the same factor for every line; each line then carries its OWN category
+ * addition % and discount %:
+ *   unit selling price = unit cost x markup factor x (1 + category addition %) x (1 - discount %)
+ *   line selling total = quantity x unit selling price (= line cost total x the same factors)
+ * A line with a discount whose selling total falls below its cost is `belowCost` (MD sign-off).
+ * Summed over the lines this is exactly priceCommercialRevision's stack, so with the same two
+ * percentages on every line the result equals the revision-level calculation.
+ *
+ * @param {Array<{component, qty, unitPrice, total, categoryAdditionPct, discountPct}>} lines
+ * @param {object} levers - the five policy levers (+ categoryAdditionPct/discountPct as defaults for a line without its own)
+ */
+function priceLines(lines, levers = {}) {
+  const pool = (levers.overheadPct || 0) + (levers.contingencyPct || 0) + (levers.profitPct || 0);
+  const markupFactor = 1 + pool * (1 + (levers.salesBonusPct || 0) + (levers.engineeringIncentivePct || 0));
+  return (lines || []).map(l => {
+    const cost = typeof l.total === 'number' && Number.isFinite(l.total) ? l.total : 0;
+    const ca = typeof l.categoryAdditionPct === 'number' ? l.categoryAdditionPct : levers.categoryAdditionPct || 0;
+    const d = typeof l.discountPct === 'number' ? l.discountPct : levers.discountPct || 0;
+    const base = cost * markupFactor;
+    const categoryAdditionAmt = base * ca;
+    const preDiscount = base + categoryAdditionAmt;
+    const discountAmt = preDiscount * d;
+    const lineSellingTotal = preDiscount - discountAmt;
+    const qty = typeof l.qty === 'number' && l.qty ? l.qty : null;
+    const lineMargin = lineSellingTotal - cost;
+    return {
+      component: l.component,
+      categoryAdditionPct: ca,
+      discountPct: d,
+      cost,
+      base,
+      categoryAdditionAmt,
+      discountAmt,
+      lineSellingTotal,
+      unitSellingPrice: qty ? lineSellingTotal / qty : null,
+      lineMargin,
+      lineMarginPct: lineSellingTotal ? lineMargin / lineSellingTotal : null,
+      belowCost: d > 0 && cost > 0 && lineSellingTotal < cost - 1e-9,
+    };
+  });
+}
+
+/**
  * @param {object} input
  * @param {number} input.cogs - materials + install + transport + travel/personnel (from the BOQ)
  * @param {number} [input.kWp] - DESIGN kWp, for the per-kWp figures; null-safe if not applicable
  * @param {number} input.vatPct - required; the caller resolves it for the project's country
+ * @param {Array} [input.lines] - Part A3: the BOQ lines with their own category addition / discount;
+ *   when given, those two amounts are the sums over the lines and the two percentages are reported as
+ *   the effective (weighted) values. Without lines: the revision-level calculation, unchanged.
  */
 function priceCommercialRevision({
   cogs, kWp = null,
   overheadPct = 0, contingencyPct = 0, profitPct = 0,
   salesBonusPct = 0, engineeringIncentivePct = 0, categoryAdditionPct = 0,
-  discountPct = 0, vatPct,
+  discountPct = 0, vatPct, lines = null,
 }) {
   if (!(vatPct >= 0)) throw new Error('vatPct is required');
   const overheadAmt = cogs * overheadPct;
@@ -59,9 +107,23 @@ function priceCommercialRevision({
   const salesBonusAmt = poolAmt * salesBonusPct;
   const engineeringIncentiveAmt = poolAmt * engineeringIncentivePct;
   const basePrice = cogs + poolAmt + salesBonusAmt + engineeringIncentiveAmt;
-  const categoryAdditionAmt = basePrice * categoryAdditionPct;
+  let categoryAdditionAmt;
+  let discountAmt;
+  if (Array.isArray(lines) && lines.length) {
+    const priced = priceLines(lines, { overheadPct, contingencyPct, profitPct, salesBonusPct, engineeringIncentivePct, categoryAdditionPct, discountPct });
+    categoryAdditionAmt = priced.reduce((s, l) => s + l.categoryAdditionAmt, 0);
+    discountAmt = priced.reduce((s, l) => s + l.discountAmt, 0);
+    // Effective percentages over the whole BOQ (reporting, Sales-limit and concession checks): the
+    // exact value when every costed line has the same one (no floating-point noise), else weighted.
+    const costed = priced.filter(l => l.cost);
+    const uniform = key => (costed.length && costed.every(l => l[key] === costed[0][key]) ? costed[0][key] : null);
+    categoryAdditionPct = uniform('categoryAdditionPct') ?? (basePrice ? categoryAdditionAmt / basePrice : categoryAdditionPct);
+    discountPct = uniform('discountPct') ?? (basePrice + categoryAdditionAmt ? discountAmt / (basePrice + categoryAdditionAmt) : 0);
+  } else {
+    categoryAdditionAmt = basePrice * categoryAdditionPct;
+    discountAmt = (basePrice + categoryAdditionAmt) * discountPct;
+  }
   const preDiscount = basePrice + categoryAdditionAmt;
-  const discountAmt = preDiscount * discountPct;
   const netExclVat = preDiscount - discountAmt;
   const vatAmt = netExclVat * vatPct;
   const grossInclVat = netExclVat + vatAmt;
@@ -88,4 +150,4 @@ function pickLevers(obj = {}) {
   return out;
 }
 
-module.exports = { BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, pickLevers };
+module.exports = { BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };

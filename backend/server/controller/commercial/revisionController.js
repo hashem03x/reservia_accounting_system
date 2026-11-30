@@ -150,6 +150,34 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
 });
 
 /**
+ * Part A3: PATCH /commercial/revisions/:id/line-pricing { lines: [{ component, categoryAdditionPct?,
+ * discountPct? }] } (fractions). MD, BDM, Sales Engineer, Technical Engineer (PROJECT_TAB_MATRIX
+ * .boqMarkup). Re-prices the revision in place, resets its sign-offs, and answers with the revision
+ * shaped for the caller's role - the Technical Engineer gets the percentages back, never a selling price.
+ */
+exports.setLinePricing = asyncHandler(async (req, res) => {
+  const lines = req.body && Array.isArray(req.body.lines) ? req.body.lines : null;
+  const current = await CommercialRevision.findById(req.params.id).select('project').populate({ path: 'project', select: 'category' });
+  if (!current) throw new ApiError('Revision not found.', 404);
+  const config = await pricingConfigService.getActiveConfig();
+  const revision = await revisionService.setLinePricing(req.params.id, lines, {
+    roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null,
+    salesLimits: pricingConfigService.salesLimitsFor(config, current.project.category),
+    personalLimits: pricingConfigService.personalLimitsFor(config, req.user._id),
+  });
+  const summary = revision.$locals.recalcSummary || {};
+  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  data.linePricing = {
+    changed: summary.linePricingChanged || [],
+    approvalsReset: summary.approvalsReset || [],
+    // Which lines are below cost is a selling fact: named for the roles that see selling prices only.
+    belowCostLines: canView(widestLevel(PROJECT_TAB_MATRIX.boqSelling, req.commercialRoles)) ? summary.belowCostLines || [] : undefined,
+  };
+  const n = data.linePricing.changed.length;
+  res.status(200).json(apiResponse(n ? `${n} BOQ line(s) re-priced${data.linePricing.approvalsReset.length ? ' - earlier sign-offs were reset' : ''}.` : 'Nothing changed.', true, data));
+});
+
+/**
  * Deal Engine - BOQ export of ONE stored revision (the current one unless the dashboard selected a
  * historical one): ?format=xlsx (default) or csv. Generated from MongoDB, never from browser state.
  */

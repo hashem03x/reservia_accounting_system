@@ -153,13 +153,13 @@ test('A3-equivalent: a role with Pricing hidden cannot touch pricingOverrides at
 test('B3: Sales and Technical may set the category addition % and discount % but never a policy lever; Marketing (view) may set nothing', () => {
   for (const r of ['sales', 'technical']) {
     assert.doesNotThrow(() => assertPricingWriteAllowed([r], { categoryAdditionPct: 0.15, discountPct: 0.03 }), r);
-    assert.throws(() => assertPricingWriteAllowed([r], { overheadPct: 0.12 }), /overheadPct.*read-only/, r);
+    assert.throws(() => assertPricingWriteAllowed([r], { overheadPct: 0.12 }), /overheadPct comes only from Pricing Configuration/, r);
   }
   assert.throws(() => assertPricingWriteAllowed(['marketing'], { discountPct: 0.03 }), /read-only for this role/);
 });
 
 test('A8: bdm sending a policy lever (overhead) through the API is refused, naming the field', () => {
-  assert.throws(() => assertPricingWriteAllowed(['bdm'], { overheadPct: 0.12 }), /overheadPct.*read-only/);
+  assert.throws(() => assertPricingWriteAllowed(['bdm'], { overheadPct: 0.12 }), /overheadPct comes only from Pricing Configuration/);
 });
 
 test('A6-equivalent: bdm sending ONLY category addition + discount is accepted (the two Sales-limits-owned fields)', () => {
@@ -170,9 +170,10 @@ test('bdm sending category addition bundled with ANY policy lever in the same re
   assert.throws(() => assertPricingWriteAllowed(['bdm'], { categoryAdditionPct: 0.15, salesBonusPct: 0.06 }), /salesBonusPct/);
 });
 
-test('A10/A11-equivalent: commercial_director and md may send any pricing field without restriction', () => {
-  assert.doesNotThrow(() => assertPricingWriteAllowed(['commercial_director'], { overheadPct: 0.12 }));
-  assert.doesNotThrow(() => assertPricingWriteAllowed(['md'], { overheadPct: 0.12, discountPct: 0.2 }));
+test('A10/A11 under Part A3 (30 Nov 2026): commercial_director and md send category addition / discount / VAT freely, but no policy lever on a project - not even the MD', () => {
+  assert.doesNotThrow(() => assertPricingWriteAllowed(['commercial_director'], { categoryAdditionPct: 0.12, vatPct: 0.14 }));
+  assert.doesNotThrow(() => assertPricingWriteAllowed(['md'], { discountPct: 0.2 }));
+  for (const r of ['md', 'commercial_director']) assert.throws(() => assertPricingWriteAllowed([r], { overheadPct: 0.12 }), /only from Pricing Configuration/, r);
 });
 
 test('no pricingOverrides in the request is always a no-op, regardless of role (recomputing engineering-only changes must not require Pricing access)', () => {

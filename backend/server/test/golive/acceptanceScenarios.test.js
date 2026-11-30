@@ -143,7 +143,8 @@ maybeTest('8.1.2: Sales Engineer cannot write any Deal Engine field (engineering
   const { salesEng1 } = await roster();
   const perms = require('../../utils/commercial/dealEnginePermissions');
   assert.throws(() => perms.assertEngineeringInputWriteAllowed([salesEng1.commercialRole], { kWp: 100 }), /design engineering input/);
-  assert.throws(() => perms.assertPricingWriteAllowed([salesEng1.commercialRole], { overheadPct: 0.1 }), /read-only/);
+  // Part A3 (30 Nov 2026): a policy lever can not be changed on a project by anyone (it comes only from Pricing Configuration).
+  assert.throws(() => perms.assertPricingWriteAllowed([salesEng1.commercialRole], { overheadPct: 0.1 }), /read-only|only from Pricing Configuration/);
 });
 
 maybeTest('8.1.2: Sales Engineer signs Stage 1 on a deal he OWNS, refused on one he does not own', async () => {

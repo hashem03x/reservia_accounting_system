@@ -126,6 +126,8 @@ export type PricingConfig = {
   engine?: DealEngineSettings;
   proposal?: Record<string, unknown>;
   erpCostAccountCodes: ErpCostAccountCodes;
+  // D10: per-person limits (blank = none).
+  personalLimits?: { user: string; userName?: string | null; discountMaxPct: number | null; netApprovalLimitEgp: number | null }[];
 };
 
 // W11/W14 (Won to ERP Handover) - each lever's OWN ChartOfAccount `code`, or null when Finance has
@@ -176,6 +178,14 @@ export type BoqLine = {
   source: "auto" | "manual" | "override";
   autoQty: number | null;
   autoUnitPrice: number | null;
+  // Part A3: per-line category addition / discount (fractions) and the selling figures (selling roles only).
+  categoryAdditionPct?: number | null;
+  discountPct?: number | null;
+  unitSellingPrice?: number | null;
+  lineSellingTotal?: number | null;
+  lineMargin?: number | null;
+  lineMarginPct?: number | null;
+  belowCost?: boolean;
   flag: string | null;
   notes: string;
   // Deal Engine C19/C23 - where a Price Book line's price came from.

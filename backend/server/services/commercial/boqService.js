@@ -545,8 +545,9 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
  * the Finance configuration for a new revision, or from the revision's own stored levers on a
  * recalculation). There are no hidden defaults here: a lever not supplied is 0.
  */
-function priceBoq({ boqTotal, kWp, vatPct, levers = {}, discountAuthorityPct = null }) {
-  const pricing = pricingService.priceCommercialRevision({ cogs: boqTotal, kWp, vatPct, ...pricingService.pickLevers(levers) });
+function priceBoq({ boqTotal, kWp, vatPct, levers = {}, discountAuthorityPct = null, lines = null }) {
+  // Part A3: with the lines (each with its own category addition / discount) the price is per line.
+  const pricing = pricingService.priceCommercialRevision({ cogs: boqTotal, kWp, vatPct, ...pricingService.pickLevers(levers), lines });
   pricing.discountAboveAuthority = discountAuthorityPct != null && pricing.discountPct > discountAuthorityPct;
   return pricing;
 }

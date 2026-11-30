@@ -52,6 +52,16 @@ const boqLineSchema = new Schema(
     // When a manual override replaces an auto-calculated value, the ORIGINAL calculated value is
     // kept here rather than discarded - required by the project brief's "clearly identify
     // overridden values" rule.
+    // Part A3 (30 Nov 2026): per-line category addition % and discount % (fractions) - set by the
+    // MD, BDM, Sales or Technical Engineer; and the selling figures they produce (calculated, never
+    // typed; hidden from the Technical Engineer). null on lines priced before per-line pricing.
+    categoryAdditionPct: { type: Number, default: null },
+    discountPct: { type: Number, default: null },
+    unitSellingPrice: { type: Number, default: null },
+    lineSellingTotal: { type: Number, default: null },
+    lineMargin: { type: Number, default: null },
+    lineMarginPct: { type: Number, default: null },
+    belowCost: { type: Boolean, default: false },
     autoQty: { type: Number, default: null },
     autoUnitPrice: { type: Number, default: null },
     flag: { type: String, default: null }, // e.g. "REFERENCE TABLE SELECTION - VERIFY ENGINEERING"
@@ -102,6 +112,9 @@ const approvalStageSchema = new Schema(
     revisionNumber: { type: Number, default: null },
     calculatedAt: { type: Date, default: null },
     basis: { type: Schema.Types.Mixed, default: null },
+    // D10: set when the signer's own net approval limit (Pricing Configuration) was below the deal's
+    // net at signing - the deal then needs the MD's sign-off (approvalService.js#mdSignoffReasons).
+    aboveOwnLimitEgp: { type: Number, default: null },
     // Approval workflow 3 (30 Nov 2026, Part C): Stage 2 needs TWO signatures - the BDM and the S&C
     // Director. Each signature is kept here; the stage becomes Approved when both have approved
     // (either one returning it makes it Rejected). Empty on every other stage and on older workflows.
@@ -115,6 +128,7 @@ const approvalStageSchema = new Schema(
             approverName: { type: String, default: null },
             decidedAt: { type: Date, required: true },
             note: { type: String, default: '' },
+            aboveOwnLimitEgp: { type: Number, default: null },
           },
           { _id: false }
         ),
