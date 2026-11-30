@@ -74,9 +74,12 @@ const DEFAULTS = Object.freeze({
   // accountant confirms which is correct (both are always computed - see calcPay's
   // taxProrated/taxFullMonthEquivalent).
   taxMethod: 'prorated',
-  // HR Portal D6: Martyrs and Veterans of War Fund rate (%) - 0 (off) until Finance confirms the
-  // rate and the base against the official text.
-  martyrsPct: 0,
+  // Martyrs and Veterans of War Fund (30 Nov 2026, confirmed by the business): 0.05% of each
+  // employee's GROSS wages, deducted from net pay (so it reduces Salaries payable) and posted to its
+  // own payable account. A NEW key (the D6 `martyrsPct` key, 0 = off, was saved with every Settings
+  // save, so a changed default there would never reach months whose stored settings say 0); the old
+  // key is ignored.
+  martyrsFundPct: 0.05,
   exemption: 20000,
   brackets: [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [1200000, 25], [null, 27.5]],
   siteTaxable: false, sickPaid: true, insBaseMode: 'all', commPro: false, reimbTaxable: false,
@@ -368,11 +371,12 @@ function createEngine(data) {
     const insF = c.insProrate === false ? 1 : f;
     const insEmp = e.insured === false ? 0 : ((insBase * c.insEmp) / 100) * insF;
     const insEr = e.insured === false ? 0 : ((insBase * c.insEr) / 100) * insF;
-    // HR Portal D6: Egypt's Martyrs and Veterans of War Fund levy - a rate setting (`martyrsPct`),
-    // off (0) until Finance confirms both the rate and the base. Uses the same insurable base and
-    // proration as social insurance above - a reasonable, clearly-labelled default that has zero
-    // effect while the rate is 0, and can be revisited once Finance confirms it.
-    const martyrsAmt = e.insured === false ? 0 : ((insBase * (c.martyrsPct || 0)) / 100) * insF;
+    // Martyrs and Veterans of War Fund: `martyrsFundPct` (default 0.05%) of the gross wages of the
+    // month - fixed pay (already prorated), overtime, commission, site allowances and additions,
+    // before any deduction. Every employee, insured or not. Travel reimbursements are refunds of
+    // expenses, not wages, so they are not in the base.
+    const martyrsBase = fixed + otPay + comm + site + addTx + addNo;
+    const martyrsAmt = (martyrsBase * (c.martyrsFundPct || 0)) / 100;
     const taxM = fixed - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
     // HR Portal D4: two tax methods, both always computed so Settings/Payroll can preview both
     // before the accountant confirms which one is correct (the PDF's own worked example: Yasser,
@@ -389,7 +393,7 @@ function createEngine(data) {
       id: e.id, name: e.name, code: e.code, dept: e.dept, role: e.role, email: e.email || '', t, gross, fixed,
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insBase, insEmp, insEr, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insBase, insEmp, insEr, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
       cost: earn - 0 + insEr, otHours: t.otD + t.otN + t.otF + t.otS + t.otH,
     };
   }

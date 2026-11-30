@@ -31,7 +31,8 @@ function ourData(today, cfg, extra = {}) {
     targets[`${g.empKey}_${g.month}`] = g.pct;
   });
   return {
-    cfg,
+    // The prototype has no Martyrs Fund levy: parity is checked with it off (0%).
+    cfg: Object.assign({ martyrsFundPct: 0 }, cfg),
     today,
     employees: t.emp.map(e => Object.assign({}, e, { id: e.key })).concat(extra.employees || []),
     attendance: Object.assign(attendance, extra.attendance || {}),
@@ -289,7 +290,7 @@ test('income tax: full month baseline matches hand-computed bracket math', () =>
   // basic=30000, full month (30/30 days employed), uninsured to isolate the tax math.
   // annual = 30000*12 - 20000(exemption) = 340000 -> 0 + 1500 + 2250 + 26000 + 31500 = 61250/yr.
   const eng = P.createEngine({
-    cfg: {}, today: '2026-11-30',
+    cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 30000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
@@ -304,7 +305,7 @@ test('income tax: mid-month joiner annualizes the prorated salary, not the full-
   // the employee's true full-rate annual pay (30000*12=360000) - exactly the behavior the bug
   // report describes. annual = 180000 - 20000 = 160000 -> 0+1500+2250+18000 = 21750/yr.
   const eng = P.createEngine({
-    cfg: {}, today: '2026-11-30',
+    cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2026-11-16', basic: 30000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
@@ -318,7 +319,7 @@ test('income tax: mid-month leaver prorates and annualizes the same way', () => 
   // Leaves 20 Nov -> employed days 1..20 = 20 of 30 -> f = 2/3. basic=60000 -> fixed = 40000.
   // annual = 40000*12 - 20000 = 460000 -> 0+1500+2250+26000+45000+15000 = 89750/yr.
   const eng = P.createEngine({
-    cfg: {}, today: '2026-11-30',
+    cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2025-01-01', end: '2026-11-20', basic: 60000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
@@ -364,16 +365,23 @@ test('HR Portal D5: insurance proration is a setting - on (default) matches the 
   assert.ok(Math.abs(rOff.insEmp - 1837) < 1, `full-month insurance ${rOff.insEmp} (16700 ceiling x 11%, unprorated)`);
 });
 
-test('HR Portal D6: Martyrs Fund levy is off (0) by default and has zero effect on net pay; a configured rate deducts and is reported separately from social insurance', () => {
-  const emp = { id: 'a', code: 'A', hire: '2025-01-01', basic: 20000, insured: true };
-  const off = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [emp] });
-  const on = P.createEngine({ cfg: { martyrsPct: 0.05 }, today: '2026-11-30', employees: [emp] });
-  const rOff = off.calcPay(off.empsIn('2026-11')[0], '2026-11');
-  const rOn = on.calcPay(on.empsIn('2026-11')[0], '2026-11');
+test('Martyrs Fund: 0.05% of GROSS wages by default, for every employee (insured or not), deducted from net pay only', () => {
+  // basic 20000 + transport 1000, full month; 10 OT hours; an uninsured colleague is levied too.
+  const emp = { id: 'a', code: 'A', hire: '2025-01-01', basic: 20000, transport: 1000, insured: true };
+  const unins = { id: 'b', code: 'B', hire: '2025-01-01', basic: 8000, insured: false };
+  const on = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [emp, unins] });
+  const off = P.createEngine({ cfg: { martyrsFundPct: 0 }, today: '2026-11-30', employees: [emp, unins] });
+  assert.equal(P.DEFAULTS.martyrsFundPct, 0.05);
+  const [rOn, uOn] = on.empsIn('2026-11').map(e => on.calcPay(e, '2026-11'));
+  const [rOff, uOff] = off.empsIn('2026-11').map(e => off.calcPay(e, '2026-11'));
+  assert.equal(rOn.martyrsBase, 21000, 'gross wages, not the insurance base');
+  assert.ok(Math.abs(rOn.martyrsAmt - 10.5) < 1e-9, `21000 x 0.05% = 10.50, got ${rOn.martyrsAmt}`);
+  assert.ok(Math.abs(uOn.martyrsAmt - 4) < 1e-9, `uninsured 8000 x 0.05% = 4.00, got ${uOn.martyrsAmt}`);
   assert.equal(rOff.martyrsAmt, 0);
-  assert.ok(rOn.martyrsAmt > 0, `martyrsAmt ${rOn.martyrsAmt}`);
-  assert.ok(Math.abs(rOn.martyrsAmt - (rOn.insBase * 0.05) / 100) < 1e-6);
-  assert.ok(Math.abs(rOff.net - rOn.net - rOn.martyrsAmt) < 1e-6, 'the levy reduces net pay by exactly its own amount, nothing else changes');
+  assert.ok(Math.abs(rOff.net - rOn.net - rOn.martyrsAmt) < 1e-6, 'the levy reduces net pay by exactly its own amount');
+  assert.equal(rOn.tax, rOff.tax, 'income tax unchanged');
+  assert.equal(rOn.insEmp, rOff.insEmp, 'social insurance unchanged');
+  assert.equal(uOn.net, uOff.net - 4);
 });
 
 test('HR Portal D6: the ERP journal still balances once a Martyrs Fund rate is configured (its own payable line, not absorbed into net)', () => {
@@ -381,7 +389,7 @@ test('HR Portal D6: the ERP journal still balances once a Martyrs Fund rate is c
     { id: 'a', code: 'A', hire: '2025-01-01', basic: 20000, insured: true },
     { id: 'b', code: 'B', hire: '2026-11-15', basic: 30000, transport: 1000, insured: true },
   ];
-  const eng = P.createEngine({ cfg: { martyrsPct: 0.05 }, today: '2026-11-30', employees });
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees });
   const rows = eng.empsIn('2026-11').map(e => eng.calcPay(e, '2026-11'));
   assert.ok(rows.some(r => r.martyrsAmt > 0), 'at least one row actually carries the levy');
   const j = eng.erpJournal('2026-11', rows, 'draft', '2026-11-30');
@@ -405,7 +413,7 @@ test('taxAnnual: bracket boundaries are inclusive to the lower bracket, no doubl
 test('income tax: annualized income at or below the exemption pays zero tax (clamped, never negative)', () => {
   // basic=1500/month, full month, uninsured: annual = 1500*12 - 20000 = -2000 -> clamped to 0.
   const eng = P.createEngine({
-    cfg: {}, today: '2026-11-30',
+    cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 1500, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');

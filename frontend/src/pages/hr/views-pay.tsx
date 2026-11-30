@@ -301,7 +301,7 @@ export function PayDrawer({ id }: { id: string }) {
           {r.lateDed ? L(`Late arrival: ${r.t.late} min (after the free grace arrivals)`, `-${fmt(r.lateDed)}`) : null}
           {ad.filter((a) => a.type !== "add").map((a) => L(a.label, `-${fmt(a.amount)}`))}
           {L(`Social insurance, employee ${c.insEmp}% on ${fmt(r.insBase)}`, `-${fmt(r.insEmp)}`)}
-          {r.martyrsAmt ? L(`Martyrs and Veterans of War Fund, ${c.martyrsPct}% on ${fmt(r.insBase)}`, `-${fmt(r.martyrsAmt)}`) : null}
+          {r.martyrsAmt ? L(`Martyrs and Veterans of War Fund, ${c.martyrsFundPct}% on ${fmt(r.martyrsBase ?? 0)}`, `-${fmt(r.martyrsAmt)}`) : null}
           {L("Income tax", `-${fmt(r.tax)}`)}
           {L("Net payout", fmt(r.net), "net")}
         </tbody>

@@ -1036,7 +1036,7 @@ export function Settings() {
   const ww = (f.v.workWeek || []) as number[];
   const save = () => {
     const values: Record<string, unknown> = {};
-    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "exemption", "brackets", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
+    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "exemption", "brackets", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
@@ -1144,7 +1144,7 @@ export function Settings() {
             <div className="hint full">
               {translate("Set the default only after the accountant confirms. Open an employee's Payroll row for a month with a partial-month joiner or leaver to preview both figures side by side before changing this.", "لا تضبط الإعداد الافتراضي إلا بعد تأكيد المحاسب. افتح صف رواتب موظف لشهر فيه التحاق أو ترك جزئي للمقارنة بين الرقمين قبل تغيير هذا الإعداد.")}
             </div>
-            {N(translate("Martyrs and Veterans of War Fund %", "صندوق الشهداء ومحاربي الحرب %"), "martyrsPct", translate("0 = off, until Finance confirms the rate and the base (same insurable wage as social insurance)", "0 = معطّل، حتى تؤكد المالية النسبة والأساس (نفس الأجر التأميني المستخدم في التأمينات الاجتماعية)"), "0.01")}
+            {N(translate("Martyrs and Veterans of War Fund %", "صندوق الشهداء ومحاربي الحرب %"), "martyrsFundPct", translate("0.05% of each employee's gross wages, deducted from net pay (Salaries payable) and posted to Martyrs Fund payable", "0.05% من إجمالي أجر كل موظف، تُخصم من صافي الأجر (الرواتب المستحقة) وتُرحّل إلى حساب صندوق الشهداء"), "0.01")}
             <Sel
               label={translate("Performance commission", "عمولة الأداء")}
               k="commRule"

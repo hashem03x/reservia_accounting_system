@@ -30,7 +30,7 @@ export type PayRow = {
   otPay: number; site: number; reimb: number; nVisits: number; nExp: number; addTx: number; addNo: number; ded: number; insBase: number; insEmp: number; insEr: number; tax: number; net: number; earn: number; cost: number; otHours: number;
   // HR Portal D4/D6: always computed so the two tax methods can be previewed side by side before
   // the accountant confirms which to use, and the Martyrs Fund levy (0 while unconfigured).
-  taxProrated: number; taxFullMonthEquivalent: number; martyrsAmt: number;
+  taxProrated: number; taxFullMonthEquivalent: number; martyrsAmt: number; martyrsBase?: number;
 };
 export type Visit = { _id: string; employee: string; date: string; city: string; site: string; purpose: string; status: string; days: number; nights: number; transport?: number; accom?: number; meals?: number; mealsProvided?: boolean; ref?: string; notes?: string; report?: string; zone: string; gc: boolean; pay?: { allow: number; pd: number; reimb: number; total: number }; example?: boolean };
 export type Expense = { _id: string; employee: string; date: string; type: string; amount: number; payMonth: string; ref?: string; desc?: string; receipt: boolean; receiptOverride?: boolean; status: string; by?: string; note?: string; example?: boolean };
@@ -40,7 +40,7 @@ export type Cfg = Record<string, unknown> & {
   otDay: number; otNight: number; otFri: number; otSat: number; otHol: number; nightFrom: number; nightTo: number; otBase: string; siteGC: number; siteOut: number; perDiem: number;
   insEmp: number; insEr: number; insMin: number; insMax: number; exemption: number; brackets: [number | null, number][]; siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   // HR Portal D4/D5/D6.
-  insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsPct: number;
+  insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, string>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];
 };
 export type HrState = {

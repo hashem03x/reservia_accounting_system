@@ -133,6 +133,11 @@ The PDFs are not committed (repo is public; `reports & requirments/` and `xlsx d
 - [x] `services/cash/cashTransactionService.js` + `GET /api/v1/payment/cash-transactions` (cash:read): every POSTED (or later reversed) journal line on a Cash & Cash Equivalents account - payments, any expense (vendor or not), transfers, manual Journal Entries; payment method = the account moved through (+ legacy paymentMethod); filters account/direction/from/to; totals. Draft JEs excluded. Frontend `pages/admin/cash/index.tsx` rewritten on this feed (Transfer Money and Warehouse Balances kept).
 - Tests: `server/test/accounting/cashTransactions.test.js` 1/1.
 
+### HR payroll – Martyrs Fund 0.05% (user request, 30 Nov)
+- [x] `payrollEngine.js`: new setting `martyrsFundPct` (default **0.05**%) on each employee's GROSS wages (prorated fixed pay + overtime + commission + site allowances + additions; reimbursements excluded), every employee (insured or not); deducted from net pay, so it is consumed from Net salaries payable, and posted as its own row "Martyrs Fund payable" (`gl.martyrsPay`, default `2340`) in the month journal, the HR "Journal for month" table, the journal CSV and the ERP post. Row result carries `martyrsBase`; payslip PDF/screen show "x% on <gross>".
+- Why a new key: the D6 key `martyrsPct` (0 = off) was saved with every HR Settings save, so a new default under that key would never reach production months; `martyrsPct` is now ignored. Editable in HR Settings (0 turns it off). Go-live: the ERP chart needs account **2340 Martyrs Fund payable** (or repoint the mapping), else Post to ERP returns the named missing-account error.
+- Tests: new `server/test/hr/hrPostToErpMartyrs.test.js` 1/1 (local Mongo only - refuses any non-localhost URI); `payrollEngine.test.js` D6 test rewritten for the 0.05%-of-gross default, prototype-parity and hand-computed tax tests run with the levy off (the prototype has none) - 16/17, the 1 failure ("calcPay equals the prototype", ERP journal line order after merging D9 deduction lines) is identical on HEAD; hrPayrollAccounting 5, hrPortal 16, hrGoLive 11, hrPdf 3, hrDocuments 5, hrEmployeeAccess 5 - all = HEAD.
+
 ### Phase 9 – Full regression · Phase 10 – Final report
 - [ ] `RESERVIA_IMPLEMENTATION_FINAL_REPORT.md`
 

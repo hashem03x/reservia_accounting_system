@@ -160,8 +160,8 @@ function slipRows(r, m, cfg, extras) {
   if (r.lateDed) D(`Late arrival: ${r.t.late} minutes`, r.lateDed);
   (extras.adjustments || []).filter(a => a.type !== 'add').forEach(a => D(a.label, a.amount));
   D(`Social insurance, employee share ${cfg.insEmp}% on ${fmt(r.insBase)}`, r.insEmp);
-  // HR Portal D6: Martyrs and Veterans of War Fund - only shown once Finance sets a rate above 0.
-  if (r.martyrsAmt) D(`Martyrs and Veterans of War Fund, ${cfg.martyrsPct}% on ${fmt(r.insBase)}`, r.martyrsAmt);
+  // Martyrs and Veterans of War Fund - martyrsFundPct of the gross wages (0.05% by default).
+  if (r.martyrsAmt) D(`Martyrs and Veterans of War Fund, ${cfg.martyrsFundPct}% on ${fmt(r.martyrsBase)}`, r.martyrsAmt);
   D('Income tax', r.tax);
   R.push(['Net pay (EGP)', (earnSum - dedSum).toLocaleString('en-US'), 'net']);
   return R;

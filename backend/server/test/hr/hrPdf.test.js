@@ -10,7 +10,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { slipRows } = require('../../services/hr/hrPdf');
 
-const cfg = { insEmp: 11, martyrsPct: 0, otDay: 1.35, otNight: 1.7, otFri: 2, otSat: 1.5, otHol: 3 };
+const cfg = { insEmp: 11, martyrsFundPct: 0, otDay: 1.35, otNight: 1.7, otFri: 2, otSat: 1.5, otHol: 3 };
 
 function row(overrides = {}) {
   return Object.assign(
