@@ -212,3 +212,63 @@ test('Fixed asset reversal: the acquisition reversal reverses the WHT liability 
   await assert.rejects(() => reverse(asset.acquisitionJournalEntry), /already|reversed/i);
   assert.equal(await tb(accounts.whtPayable), 0, 'still zero after a duplicate attempt');
 });
+
+// ------------------------------------------------------------------ Expenses (1 Dec 2026)
+
+test('Expense WHT: a vendor expense deducts WHT from what the vendor is owed - expense and VAT unchanged, WHT a liability, payments settle the net', async t => {
+  if (!transactionsSupported) return t.skip('needs a replica set (transactions)');
+  const Expense = require('../../models/expense/expenseModel');
+  const { createExpense, addExpensePayment } = require('../../services/expenses/expenseService');
+  const rent = await ChartOfAccount.create({ code: '61000001', name: 'Consulting Fees', type: 'expense', parentGroupNameEn: 'Operating Expenses' });
+  await taxService.ensureDefaults();
+  // a rate seeded before expenses had WHT ('purchase' only) is usable for an expense
+  await Tax.updateOne({ code: 'WHT-3' }, { $set: { appliesTo: ['purchase'] } });
+
+  const exp = await inTx(session => createExpense({ vendor: vendor._id, expenseAccount: rent._id, amount: 10000, vatPercentage: 14, date: '2026-02-10', reference: 'INV-77', withholdingTaxCode: 'WHT-3' }, admin._id, session));
+  const saved = await Expense.findById(exp._id).lean();
+  assert.equal(saved.amount, 10000);
+  assert.equal(saved.vatAmount, 1400);
+  assert.equal(saved.grossAmount, 11400);
+  assert.equal(saved.withholdingTaxCode, 'WHT-3');
+  assert.equal(saved.withholdingTaxAmount, 300, '3% of the amount before VAT');
+  assert.equal(saved.totalAmount, 11100, 'the vendor is owed amount + VAT - WHT');
+  assert.equal(await vendorBalance(), 11100);
+  assert.equal(await tb(rent), 10000, 'the expense is never increased (or reduced) by WHT');
+  assert.equal(await tb(accounts.inputVat), 1400);
+  assert.equal(await tb(accounts.whtPayable), -300, 'WHT is a liability');
+  assert.equal(await tb(accounts.suppliers), -11100);
+
+  // paying more than the net is refused; the net settles it in full (no double deduction)
+  await assert.rejects(() => inTx(session => addExpensePayment(exp._id, { amount: 11400, paymentAccount: accounts.cash._id, warehouseId: warehouse._id, date: '2026-02-20' }, admin._id, session)), /exceeds the remaining amount/);
+  await inTx(session => addExpensePayment(exp._id, { amount: 11100, paymentAccount: accounts.cash._id, warehouseId: warehouse._id, date: '2026-02-20' }, admin._id, session));
+  assert.equal((await Expense.findById(exp._id).lean()).paymentStatus, 'paid');
+  assert.equal(await tb(accounts.suppliers), 0);
+  assert.equal(await tb(accounts.whtPayable), -300, 'the WHT stays owed to the Tax Authority');
+  assert.ok(await AuditLog.exists({ entity: 'Expense', action: 'expense.withholdingTax' }));
+  assert.ok(await AuditLog.exists({ entity: 'Expense', action: 'tax.wht.override' }), 'a rate other than the vendor default is audited');
+});
+
+test('Expense WHT: the vendor default applies when none is chosen; 0% clears it; salary / liability expenses refuse WHT; inactive rates refused', async t => {
+  if (!transactionsSupported) return t.skip('needs a replica set (transactions)');
+  const Expense = require('../../models/expense/expenseModel');
+  const { createExpense } = require('../../services/expenses/expenseService');
+  const fees = await ChartOfAccount.create({ code: '61000002', name: 'Maintenance', type: 'expense', parentGroupNameEn: 'Operating Expenses' });
+  await taxService.ensureDefaults();
+  await Vendor.updateOne({ _id: vendor._id }, { $set: { whtApplicable: true, whtTaxCode: 'WHT-1' } });
+
+  const byDefault = await inTx(session => createExpense({ vendor: vendor._id, expenseAccount: fees._id, amount: 5000, vatPercentage: 0, date: '2026-02-10' }, admin._id, session));
+  const d = await Expense.findById(byDefault._id).lean();
+  assert.equal(d.withholdingTaxCode, 'WHT-1');
+  assert.equal(d.withholdingTaxAmount, 50);
+  assert.equal(d.totalAmount, 4950);
+
+  const cleared = await inTx(session => createExpense({ vendor: vendor._id, expenseAccount: fees._id, amount: 5000, vatPercentage: 0, date: '2026-02-11', withholdingTaxPercentage: 0 }, admin._id, session));
+  const c = await Expense.findById(cleared._id).lean();
+  assert.equal(c.withholdingTaxAmount, 0);
+  assert.equal(c.totalAmount, 5000);
+
+  await Tax.updateOne({ code: 'WHT-5' }, { $set: { active: false } });
+  await assert.rejects(() => inTx(session => createExpense({ vendor: vendor._id, expenseAccount: fees._id, amount: 100, vatPercentage: 0, withholdingTaxCode: 'WHT-5' }, admin._id, session)), /not an active WHT rate/);
+  const accrued = await ChartOfAccount.create({ code: '32000001', name: 'Accrued Expenses', type: 'liability' });
+  await assert.rejects(() => inTx(session => createExpense({ expenseType: 'liability', liabilityAccount: accrued._id, expenseAccount: fees._id, amount: 100, vatPercentage: 0, withholdingTaxCode: 'WHT-1' }, admin._id, session)), /vendor expenses only/);
+});

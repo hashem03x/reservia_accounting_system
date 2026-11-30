@@ -55,6 +55,8 @@ exports.createExpenseValidator = [
   check('amount').notEmpty().withMessage('Amount is required').isFloat({ gt: 0 }).withMessage('Amount must be greater than 0'),
   check('vatPercentage').optional({ nullable: true }).isFloat({ min: 0, max: 100 }).withMessage('VAT percentage must be between 0 and 100'),
   // VAT Accounting Treatment (utils/vatTreatment.js) - omitted keeps the schema's 'recoverable' default.
+  check('withholdingTaxCode').optional({ nullable: true, checkFalsy: true }).isString().trim().isLength({ max: 40 }).withMessage('Invalid withholding tax code'),
+  check('withholdingTaxPercentage').optional({ nullable: true, checkFalsy: true }).isFloat({ min: 0, max: 100 }).withMessage('Withholding tax percentage must be between 0 and 100'),
   check('vatTreatment').optional({ nullable: true }).isIn(VAT_TREATMENTS).withMessage(`VAT treatment must be one of: ${VAT_TREATMENTS.join(', ')}`),
   check('date').optional({ nullable: true }).isISO8601().withMessage('Invalid date'),
   check('reference').optional({ nullable: true }).isString().trim().isLength({ max: 100 }),

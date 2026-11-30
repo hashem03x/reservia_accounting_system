@@ -141,7 +141,16 @@ export default function ExpenseDetail() {
             })()}
           />
         )}
-        <InfoItem label={translate("Total", "الإجمالي")} value={money(expense.totalAmount)} />
+        {(expense.withholdingTaxAmount ?? 0) > 0 && (
+          <>
+            <InfoItem label={translate("Invoice total (amount + VAT)", "إجمالي الفاتورة (المبلغ + الضريبة)")} value={money(expense.grossAmount)} />
+            <InfoItem
+              label={translate("Withholding Tax", "ضريبة الخصم من المنبع")}
+              value={`-${money(expense.withholdingTaxAmount ?? 0)} (${expense.withholdingTaxPercentage ?? 0}%${expense.withholdingTaxCode ? ` - ${expense.withholdingTaxCode}` : ""})`}
+            />
+          </>
+        )}
+        <InfoItem label={(expense.withholdingTaxAmount ?? 0) > 0 ? translate("Payable to the vendor", "المستحق للمورد") : translate("Total", "الإجمالي")} value={money(expense.totalAmount)} />
         <InfoItem label={translate("Paid", "المدفوع")} value={money(expense.paidAmount ?? 0)} />
         <InfoItem label={translate("Remaining", "المتبقي")} value={money(remaining)} />
         <InfoItem label={translate("Reference", "المرجع")} value={expense.reference || "-"} />

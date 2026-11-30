@@ -12,6 +12,7 @@ import { ModalCtx, ModalSpec } from "./ui";
 import { AssetModal, Assets, CandModal, DocModal, Docs, EmployeeDrawer, Hire, Home, MyDocs, Org, People, usePendingCount } from "./views-people";
 import { Attendance, ExpenseModal, Expenses, Leave, Timesheets, VisitModal, Visits } from "./views-time";
 import { Erp, PayDrawer, Payroll, Reports } from "./views-pay";
+import { EmployeeReport } from "./views-report";
 import { Approvals, FormModal, Forms, PerfModal, Performance, Policy, Settings, Training, TrainingModal } from "./views-admin";
 
 // Reservia HR Portal (HR Portal Developer Spec, 11 Nov 2026). The shared app shell (the ERP's sidebar,
@@ -66,6 +67,7 @@ const VIEWS: View[] = [
   { k: "pay", en: "Payroll", ar: "الرواتب", g: "pay", roles: PAY, Icon: outlineIcons.DollarSign },
   { k: "erp", en: "ERP link", ar: "الربط مع ERP", g: "pay", roles: PAY, Icon: outlineIcons.Globe },
   { k: "reports", en: "Reports", ar: "التقارير", g: "pay", roles: PAY, Icon: outlineIcons.ChartBar },
+  { k: "empreport", en: "Employee report", ar: "تقرير الموظفين", g: "pay", roles: PAY, Icon: outlineIcons.Users },
   { k: "forms", en: "Forms", ar: "النماذج", g: "admin", roles: TIME, Icon: outlineIcons.Edit },
   { k: "policy", en: "Policy", ar: "السياسة", g: "admin", roles: EVERYONE, Icon: outlineIcons.Document },
   { k: "set", en: "Settings", ar: "الإعدادات", g: "admin", roles: ED, Icon: outlineIcons.Admin },
@@ -187,6 +189,8 @@ function ViewBody({ view, emp }: { view: string; emp?: string }) {
       return <Erp />;
     case "reports":
       return <Reports />;
+    case "empreport":
+      return <EmployeeReport />;
     case "forms":
       return <Forms />;
     case "policy":

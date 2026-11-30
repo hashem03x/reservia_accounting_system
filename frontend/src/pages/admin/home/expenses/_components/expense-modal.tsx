@@ -23,6 +23,9 @@ import { DEFAULT_VAT_TREATMENT, VatTreatmentValue } from "@/utils/constants/vat-
 // A vendor expense: Dr the chosen expense account (+ VAT) / Cr the vendor. A salary or liability
 // expense credits Salaries Payable / the chosen liability account instead - no vendor at all. Any
 // type can be paid at once (Pay now) or later from the expense's page.
+// Withholding Tax (1 Dec 2026, vendor expenses only): the vendor's default rate is pre-filled and can
+// be changed or cleared; WHT = rate x amount before VAT, deducted from what the vendor is owed (it is
+// never an extra expense) - the server posts it to the rate's liability account.
 export default function ExpenseModal({
   opened,
   close,
@@ -50,6 +53,8 @@ export default function ExpenseModal({
   const [payNow, setPayNow] = useState(false);
   const [paymentAccount, setPaymentAccount] = useState("");
   const [warehouseId, setWarehouseId] = useState("");
+  const [whtRates, setWhtRates] = useState<{ code: string; ratePct: number; name: string }[]>([]);
+  const [whtCode, setWhtCode] = useState<string | null>(null);
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
   const {
@@ -57,6 +62,18 @@ export default function ExpenseModal({
     data: expenseAccounts,
     setData: setExpenseAccounts,
   } = useDataHandler<ChartOfAccountRef[]>({ initialData: [] });
+
+  useEffect(() => {
+    if (!opened || whtRates.length) return;
+    loadAccounts({ url: "taxes", params: { type: "WHT", active: "true" }, language })
+      .then((res) => setWhtRates(((res.data?.taxes || []) as { code: string; ratePct: number; name: string; appliesTo?: string[] }[]).filter((t) => !t.appliesTo || t.appliesTo.includes("expense") || t.appliesTo.includes("purchase"))))
+      .catch(() => setWhtRates([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened]);
+  // The vendor's default WHT rate (Vendor page > Withholding Tax) is the starting value.
+  useEffect(() => {
+    setWhtCode(vendor && vendor.whtApplicable && vendor.whtTaxCode ? vendor.whtTaxCode : null);
+  }, [vendor]);
 
   useEffect(() => {
     if (!opened || expenseAccounts.length) return;
@@ -69,6 +86,9 @@ export default function ExpenseModal({
   const vat = typeof vatPercentage === "number" ? vatPercentage : 0;
   const vatAmount = Math.round(base * vat) / 100;
   const total = Math.round((base + vatAmount) * 100) / 100;
+  const whtRate = expenseType === "vendor" && whtCode ? whtRates.find((t) => t.code === whtCode)?.ratePct || 0 : 0;
+  const whtAmount = Math.round(base * whtRate) / 100;
+  const payable = Math.round((total - whtAmount) * 100) / 100;
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -86,13 +106,14 @@ export default function ExpenseModal({
           amount,
           vatPercentage: vat,
           vatTreatment,
+          ...(expenseType === "vendor" ? (whtCode ? { withholdingTaxCode: whtCode } : { withholdingTaxPercentage: 0 }) : {}),
           date: date ? toDateOnly(date) : undefined,
           reference: reference || undefined,
           notes: notes || undefined,
           payment: payNow ? { paymentAccount, warehouseId } : undefined,
         },
       });
-      if (payNow) updateWarehouseBalanceById(warehouseId, total, "out");
+      if (payNow) updateWarehouseBalanceById(warehouseId, payable, "out");
       notifySuccess({ message: translate("Expense created", "تم إنشاء النفقة"), language });
       callback(res.data);
       handleClose();
@@ -115,6 +136,7 @@ export default function ExpenseModal({
       setPayNow(false);
       setPaymentAccount("");
       setWarehouseId("");
+      setWhtCode(null);
       setError("");
     }, 250);
   }
@@ -201,6 +223,23 @@ export default function ExpenseModal({
 
         <VatTreatmentSelect value={vatTreatment} onChange={setVatTreatment} />
 
+        {expenseType === "vendor" && (
+          <Select
+            label={translate("Withholding Tax", "ضريبة الخصم من المنبع")}
+            description={
+              vendor && vendor.whtApplicable && vendor.whtTaxCode
+                ? translate(`Vendor default: ${vendor.whtTaxCode}`, `الافتراضي للمورد: ${vendor.whtTaxCode}`)
+                : translate("Deducted from what the vendor is owed - never an extra expense.", "تُخصم من مستحقات المورد - ولا تُعد مصروفاً إضافياً.")
+            }
+            placeholder={translate("No withholding tax", "بدون ضريبة خصم")}
+            value={whtCode}
+            onChange={setWhtCode}
+            data={whtRates.map((t) => ({ value: t.code, label: `${t.ratePct}% - ${t.name}` }))}
+            clearable
+            data-testid="expense-wht"
+          />
+        )}
+
         <p className="-mt-2 text-sm text-gray-600">
           {translate("Total", "الإجمالي")}:{" "}
           <b>
@@ -209,6 +248,14 @@ export default function ExpenseModal({
           {vatAmount > 0 &&
             ` (${vatTreatment === "non_recoverable" ? translate("VAT, included", "الضريبة، مُضمَّنة") : translate("VAT", "الضريبة")} ${vatAmount.toLocaleString()})`}
         </p>
+        {whtAmount > 0 && (
+          <p className="-mt-3 text-sm text-gray-600" data-testid="expense-wht-summary">
+            {translate("Withholding tax", "ضريبة الخصم")}: -{whtAmount.toLocaleString()} {translations.currency} - {translate("payable to the vendor", "المستحق للمورد")}:{" "}
+            <b>
+              {payable.toLocaleString()} {translations.currency}
+            </b>
+          </p>
+        )}
 
         <DateInput label={translate("Date", "التاريخ")} value={date} onChange={setDate} required />
         <TextInput

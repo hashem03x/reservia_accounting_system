@@ -74,7 +74,15 @@ const expenseSchema = new Schema(
     // every other amount/account field on this model (updateExpense only ever touches
     // reference/notes/category).
     vatTreatment: { type: String, enum: VAT_TREATMENTS, default: DEFAULT_VAT_TREATMENT },
-    totalAmount: { type: Number, min: 0 }, // amount + VAT - owed to the vendor
+    totalAmount: { type: Number, min: 0 }, // amount + VAT - WHT: what is owed (and paid) to the vendor
+    // Withholding Tax (1 Dec 2026, vendor expenses only): deducted from what the vendor is owed and
+    // posted to the rate's liability account - never an extra expense, never part of the expense cost.
+    // grossAmount = amount + VAT (the vendor's invoice total); totalAmount = grossAmount - WHT.
+    // Absent/0 on expenses created before WHT (their totalAmount is amount + VAT, unchanged).
+    grossAmount: { type: Number, min: 0 },
+    withholdingTaxCode: { type: String, default: null },
+    withholdingTaxPercentage: { type: Number, default: 0, min: 0 },
+    withholdingTaxAmount: { type: Number, default: 0, min: 0 },
     paidAmount: { type: Number, default: 0, min: 0 },
     paymentStatus: { type: String, enum: ['unpaid', 'partially_paid', 'paid', null], default: null },
     date: { type: Date },

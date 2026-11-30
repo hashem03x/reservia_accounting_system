@@ -77,6 +77,8 @@ router.get('/payroll/:month/register.pdf', c.registerPdf);
 router.get('/payroll/:month/register.csv', c.registerCsv);
 router.get('/payroll/:month/journal.json', c.journalJson);
 router.get('/payroll/:month/journal.csv', c.journalCsv);
+router.get('/reports/employees', c.employeeReport);
+router.get('/reports/employees.csv', c.employeeReportCsv);
 router.get('/exports/:kind.csv', c.exportCsv);
 
 module.exports = router;

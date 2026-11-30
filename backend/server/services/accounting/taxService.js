@@ -29,7 +29,7 @@ function assertCanManageTaxes(user) {
 /** Creates the starting WHT rates (the earlier fixed list) when none is configured. Idempotent. */
 async function ensureDefaults() {
   if (await Tax.exists({ type: 'WHT' })) return;
-  const rows = LEGACY_WHT_RATES.map(r => ({ type: 'WHT', name: `Withholding Tax ${r}%`, code: `WHT-${r}`, ratePct: r, appliesTo: ['purchase', 'fixed_asset', 'sales'], liabilityAccountCode: DEFAULT_WHT_ACCOUNT, notes: 'Starting configuration (the earlier fixed 1 / 3 / 5% list).' }));
+  const rows = LEGACY_WHT_RATES.map(r => ({ type: 'WHT', name: `Withholding Tax ${r}%`, code: `WHT-${r}`, ratePct: r, appliesTo: ['purchase', 'fixed_asset', 'sales', 'expense'], liabilityAccountCode: DEFAULT_WHT_ACCOUNT, notes: 'Starting configuration (the earlier fixed 1 / 3 / 5% list).' }));
   try {
     await Tax.insertMany(rows, { ordered: false });
   } catch (err) {
@@ -136,7 +136,11 @@ async function updateTax(id, input, user) {
 async function resolveWht({ code = null, percentage, vendor = null, appliesTo = 'purchase', date = new Date() } = {}) {
   await ensureDefaults();
   const none = { code: null, ratePct: 0, accountCode: null, source: 'none' };
-  const usable = t => t && t.type === 'WHT' && isEffective(t, date) && (t.appliesTo || []).includes(appliesTo);
+  // `appliesTo` may be a list: a vendor EXPENSE (1 Dec 2026) accepts a rate set for 'expense' or for
+  // 'purchase' (an expense invoice is a purchase of goods or services; the rates seeded before
+  // expenses had WHT carry 'purchase' only).
+  const scopes = Array.isArray(appliesTo) ? appliesTo : [appliesTo];
+  const usable = t => t && t.type === 'WHT' && isEffective(t, date) && (t.appliesTo || []).some(a => scopes.includes(a));
   if (code) {
     const t = await Tax.findOne({ code: String(code).trim().toUpperCase() }).lean();
     if (!usable(t)) throw new ApiError(`Withholding tax ${code} is not an active WHT rate for this transaction.`, 400);

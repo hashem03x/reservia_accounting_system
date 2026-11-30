@@ -200,14 +200,14 @@ async function loadSources(entries) {
   const [salesOrders, purchaseOrders, expenses, assets] = await Promise.all([
     find(SalesOrder, 'SO', { code: 1, customer: 1, project: 1, totalAmount: 1, vatPercentage: 1, vatAmount: 1, withholdingTaxPercentage: 1, withholdingTaxAmount: 1 }),
     find(PurchaseOrder, 'PO', { code: 1, vendorId: 1, project: 1, totalAmount: 1, vatPercentage: 1, vatAmount: 1, withholdingTaxPercentage: 1, withholdingTaxAmount: 1 }),
-    find(Expense, 'EXPENSE', { reference: 1, vendor: 1, amount: 1, vatPercentage: 1, vatAmount: 1 }),
-    find(FixedAsset, 'FIXED_ASSET', { name: 1, vendor: 1, price: 1, vatPercentage: 1, vatAmount: 1 }),
+    find(Expense, 'EXPENSE', { reference: 1, vendor: 1, amount: 1, vatPercentage: 1, vatAmount: 1, withholdingTaxPercentage: 1, withholdingTaxAmount: 1 }),
+    find(FixedAsset, 'FIXED_ASSET', { name: 1, vendor: 1, price: 1, vatPercentage: 1, vatAmount: 1, withholdingTaxPercentage: 1, withholdingTaxAmount: 1 }),
   ]);
   const documents = new Map();
   salesOrders.forEach(d => documents.set(`SO|${d._id}`, { number: d.code || null, invoiceNumber: null, party: { kind: 'customer', id: d.customer }, rates: { vat: d.vatPercentage, wht: d.withholdingTaxPercentage }, link: 'salesOrder', id: d._id }));
   purchaseOrders.forEach(d => documents.set(`PO|${d._id}`, { number: d.code || null, invoiceNumber: null, party: { kind: 'vendor', id: d.vendorId }, rates: { vat: d.vatPercentage, wht: d.withholdingTaxPercentage }, link: 'purchaseOrder', id: d._id }));
-  expenses.forEach(d => documents.set(`EXPENSE|${d._id}`, { number: d.reference || null, invoiceNumber: d.reference || null, party: { kind: 'vendor', id: d.vendor }, rates: { vat: d.vatPercentage, wht: undefined }, link: null, id: d._id }));
-  assets.forEach(d => documents.set(`FIXED_ASSET|${d._id}`, { number: d.name || null, invoiceNumber: null, party: { kind: 'vendor', id: d.vendor }, rates: { vat: d.vatPercentage, wht: undefined }, link: 'fixedAsset', id: d._id }));
+  expenses.forEach(d => documents.set(`EXPENSE|${d._id}`, { number: d.reference || null, invoiceNumber: d.reference || null, party: { kind: 'vendor', id: d.vendor }, rates: { vat: d.vatPercentage, wht: d.withholdingTaxPercentage || undefined }, link: null, id: d._id }));
+  assets.forEach(d => documents.set(`FIXED_ASSET|${d._id}`, { number: d.name || null, invoiceNumber: null, party: { kind: 'vendor', id: d.vendor }, rates: { vat: d.vatPercentage, wht: d.withholdingTaxPercentage || undefined }, link: 'fixedAsset', id: d._id }));
 
   // Parties: the document's own customer / supplier, else the Sub Account on the entry lines.
   const lines = effective.flatMap(e => e.lines || []);

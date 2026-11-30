@@ -12,6 +12,8 @@ const { AutomaticJournalAccountCodes, SalariesPayableAccountName, isPaymentAccou
 const { postAutomaticJournalEntry, getAccountIdByCode, getAccountIdByName, resolveVendorNumber } = require('../accounting/accountingEventService');
 const { resolveExpenseCategory } = require('./expenseCategoryService');
 const { assertPeriodsOpen } = require('../accounting/accountingPeriodService');
+const taxService = require('../accounting/taxService');
+const auditService = require('../system/auditService');
 
 /** An account an expense can be recorded on: an active Chart of Accounts account of type 'expense'. */
 const isExpenseAccountEligible = account => !!account && account.isActive !== false && account.type === 'expense';
@@ -154,9 +156,16 @@ async function addExpensePayment(expenseId, { amount, paymentAccount, warehouseI
  * liability expense (`expenseType: 'liability'`) has no vendor at all - the credit goes to
  * Salaries Payable, or to the user's own chosen liability account, instead. Either way, when
  * `payment` is given, it's paid straight away through addExpensePayment. Never touches inventory.
+ *
+ * Withholding Tax (1 Dec 2026, vendor expenses only): the request's rate (`withholdingTaxCode` or
+ * `withholdingTaxPercentage`, a configured rate for 'expense' or 'purchase'), else the vendor's
+ * default; WHT = rate x amount before VAT. It is deducted from what the vendor is owed - Cr Suppliers
+ * (amount + VAT - WHT) and Cr the rate's WHT liability account (WHT) - so the expense debit and
+ * the VAT are unchanged and the vendor (and any payment) settles the net. A rate different from the
+ * vendor's default is audited as a tax override.
  */
 async function createExpense(input, userId, session) {
-  const { vendor: vendorId, expenseAccount: expenseAccountId, liabilityAccount: liabilityAccountId, amount, vatPercentage, vatTreatment, date, reference, notes, payment, category, expenseType } = input;
+  const { vendor: vendorId, expenseAccount: expenseAccountId, liabilityAccount: liabilityAccountId, amount, vatPercentage, vatTreatment, date, reference, notes, payment, category, expenseType, withholdingTaxCode, withholdingTaxPercentage } = input;
   const isSalary = expenseType === 'salary';
   const isLiability = expenseType === 'liability';
 
@@ -181,6 +190,20 @@ async function createExpense(input, userId, session) {
   const resolvedVatTreatment = vatTreatment || DEFAULT_VAT_TREATMENT;
   const { costDebit: expenseDebit, vatLineAmount } = splitCostForVatTreatment({ baseCost: base, vatAmount, vatTreatment: resolvedVatTreatment });
 
+  // Withholding Tax - vendor expenses only (salary and liability expenses have no vendor to withhold from).
+  const isVendor = !isSalary && !isLiability;
+  const whtRequested = (withholdingTaxCode !== undefined && withholdingTaxCode !== null && withholdingTaxCode !== '') || (withholdingTaxPercentage !== undefined && withholdingTaxPercentage !== null && withholdingTaxPercentage !== '');
+  if (!isVendor && whtRequested && (withholdingTaxCode || Number(withholdingTaxPercentage) > 0)) throw new ApiError('Withholding tax applies to vendor expenses only.', 400);
+  let vendorDoc = null;
+  let wht = { code: null, ratePct: 0, source: 'none' };
+  if (isVendor) {
+    vendorDoc = await Vendor.findById(vendorId).select('whtApplicable whtTaxCode').session(session || null).lean();
+    wht = await taxService.resolveWht({ code: withholdingTaxCode || null, percentage: withholdingTaxPercentage, vendor: vendorDoc, appliesTo: ['expense', 'purchase'], date: expenseDate });
+  }
+  const whtAmount = round2(base * (wht.ratePct || 0) / 100);
+  if (whtAmount > total) throw new ApiError('The withholding tax can not exceed the invoice total.', 400);
+  const payable = round2(total - whtAmount);
+
   const [expense] = await Expense.create(
     [
       {
@@ -193,7 +216,11 @@ async function createExpense(input, userId, session) {
         vatPercentage: Number(vatPercentage) || 0,
         vatAmount,
         vatTreatment: resolvedVatTreatment,
-        totalAmount: total,
+        totalAmount: payable,
+        grossAmount: total,
+        withholdingTaxCode: wht.code,
+        withholdingTaxPercentage: wht.ratePct || 0,
+        withholdingTaxAmount: whtAmount,
         paidAmount: 0,
         paymentStatus: 'unpaid',
         date: expenseDate,
@@ -208,7 +235,8 @@ async function createExpense(input, userId, session) {
 
   const lines = [{ account: expenseAccount._id, debit: expenseDebit, credit: 0 }];
   if (vatLineAmount > 0) lines.push({ account: await getAccountIdByCode(AutomaticJournalAccountCodes.inputVat, session), debit: vatLineAmount, credit: 0 });
-  lines.push({ account: payableAccountId, debit: 0, credit: total });
+  if (payable > 0) lines.push({ account: payableAccountId, debit: 0, credit: payable });
+  if (whtAmount > 0) lines.push({ account: await getAccountIdByCode(await taxService.whtAccountCodeFor(wht.code), session), debit: 0, credit: whtAmount });
 
   const entry = await postAutomaticJournalEntry({
     accountingAction: 'EXPENSE_RECORDED',
@@ -222,10 +250,21 @@ async function createExpense(input, userId, session) {
   });
 
   await Expense.updateOne({ _id: expense._id }, { $set: { journalEntry: entry._id } }, { session });
-  if (!isSalary && !isLiability) await Vendor.updateOne({ _id: vendorId }, { $inc: { balance: total } }, { session });
+  if (!isSalary && !isLiability) await Vendor.updateOne({ _id: vendorId }, { $inc: { balance: payable } }, { session });
+  if (whtAmount > 0 || whtRequested) {
+    const actor = userId ? await Vendor.db.model('User').findById(userId).select('name email').session(session || null).lean() : null;
+    const who = actor || (userId ? { _id: userId } : null);
+    if (whtAmount > 0) {
+      await auditService.record({ user: who, module: 'ERP', entity: 'Expense', entityId: expense._id, entityLabel: reference || expenseAccount.name, action: 'expense.withholdingTax', before: null, after: { amount: base, vatAmount, grossAmount: total, withholdingTaxCode: wht.code, withholdingTaxAmount: whtAmount, vendorPayable: payable, journalEntry: String(entry._id) } }, { session });
+    }
+    const vendorDefault = vendorDoc && vendorDoc.whtApplicable ? vendorDoc.whtTaxCode || null : null;
+    if (isVendor && whtRequested && wht.source !== 'vendor' && (wht.code || null) !== vendorDefault) {
+      await auditService.record({ user: who, module: 'ERP', entity: 'Expense', entityId: expense._id, entityLabel: reference || expenseAccount.name, action: 'tax.wht.override', before: { vendorDefaultWhtTaxCode: vendorDefault }, after: { whtTaxCode: wht.code, ratePct: wht.ratePct } }, { session });
+    }
+  }
 
   if (payment?.paymentAccount) {
-    await addExpensePayment(expense._id, { amount: payment.amount ?? total, paymentAccount: payment.paymentAccount, warehouseId: payment.warehouseId, date: expenseDate, notes: payment.notes }, userId, session);
+    await addExpensePayment(expense._id, { amount: payment.amount ?? payable, paymentAccount: payment.paymentAccount, warehouseId: payment.warehouseId, date: expenseDate, notes: payment.notes }, userId, session);
   }
   return expense;
 }

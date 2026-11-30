@@ -51,6 +51,11 @@ export type Expense = {
   // VAT Accounting Treatment (utils/vatTreatment.js) - immutable once posted.
   vatTreatment?: VatTreatmentValue;
   totalAmount?: number;
+  // Withholding Tax (vendor expenses): totalAmount = grossAmount (amount + VAT) - withholdingTaxAmount.
+  grossAmount?: number;
+  withholdingTaxCode?: string | null;
+  withholdingTaxPercentage?: number;
+  withholdingTaxAmount?: number;
   paidAmount?: number;
   remainingAmount?: number;
   paymentStatus?: ExpensePaymentStatus | null;

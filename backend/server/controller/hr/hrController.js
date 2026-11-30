@@ -188,6 +188,12 @@ exports.journalJson = asyncHandler(async (req, res) => {
   res.json(j);
 });
 exports.journalCsv = asyncHandler(async (req, res) => sendCsv(res, `reservia_payroll_journal_${month(req)}.csv`, await pay.journalCsv(month(req), ctx(req))));
+// Employee payroll report (1 Dec 2026): per-employee payroll history with filters, and its CSV.
+exports.employeeReport = asyncHandler(async (req, res) => ok(res, 'Employee payroll report', await require('../../services/hr/hrEmployeeReportService').employeeReport(req.query || {}, ctx(req))));
+exports.employeeReportCsv = asyncHandler(async (req, res) => {
+  const { rows, name } = await require('../../services/hr/hrEmployeeReportService').employeeReportCsv(req.query || {}, ctx(req));
+  sendCsv(res, name, rows);
+});
 exports.exportCsv = asyncHandler(async (req, res) => sendCsv(res, `reservia_${req.params.kind}_${C.todayCairo()}.csv`, await pay.exportCsv(req.params.kind, req.query.month, ctx(req))));
 exports.audit = asyncHandler(async (req, res) => ok(res, 'Audit log', await pay.auditLog(req.query || {}, ctx(req))));
 
