@@ -115,15 +115,21 @@ The PDFs are not committed (repo is public; `reports & requirments/` and `xlsx d
 - [ ] Vendor selection keeps unsaved BOQ edits
 - [ ] Missing Price Book item named on Recalculate (not zeroed / not failed)
 
-### Phase 7 – ERP Withholding Tax
-- [ ] Tax configuration (VAT + multiple WHT rates) — decision D-6 (no Taxes module exists)
-- [ ] Vendor WHT defaults
-- [ ] Purchase invoice / payment WHT (no double deduction)
+### Phase 7 – ERP Withholding Tax (done 30 Nov, before Phase 3 at the user's request)
+- [x] Tax configuration (D-6): `models/accounting/taxModel.js` (type VAT/WHT, code, ratePct, active, appliesTo purchase/fixed_asset/sales/expense, effective dates, liabilityAccountCode), `services/accounting/taxService.js` (list/create/update + audit, `resolveWht`, `whtAccountCodeFor`, `ensureDefaults` seeds WHT-1/3/5 = the earlier fixed list), `GET/POST/PATCH /api/v1/taxes` (read: any ERP user; manage: ERP admin / platform admin / MD = D-10). Frontend: `pages/admin/taxes` (route `/admin/taxes`, nav after Currencies).
+- [x] Vendor WHT defaults: `Vendor.whtApplicable`, `Vendor.whtTaxCode`; `PATCH /api/v1/vendors/:id/withholding-tax` (vendors:update, audited); the general vendor PUT ignores these fields. Frontend card on the vendor page.
+- [x] Purchase invoice (= Purchase Order in this ERP): fixed enum 0/1/3/5 removed from the model; `withholdingTaxCode` added; the controller resolves the rate (code / configured percentage / vendor default; explicit choice differing from the vendor default = audited `tax.wht.override`); goods-receipt posting credits the rate's own liability account. Payments already settle grandTotal (net of WHT) - no double deduction (existing `purchaseOrderPaymentService`). Order tax section loads the configured rates and pre-fills the vendor default.
+  - Limitations: PO invoice import still accepts 0/1/3/5 only; Sales Order model keeps its fixed WHT enum (sales WHT rates other than 1/3/5 would be refused there).
 
 ### Phase 8 – Fixed Assets WHT
-- [ ] Acquisition with WHT (cost unchanged, liability recorded, vendor payable reduced)
-- [ ] Reversal reverses WHT liability
-- [ ] Lifecycle regression
+- [x] Acquisition with WHT: cost/bookValue unchanged; Dr asset, Dr Input VAT / Cr Suppliers (cost + VAT - WHT) / Cr WHT liability; `FixedAsset.withholdingTaxCode/Percentage/Amount`, `grossAmount` (cost + VAT), `totalAmount` = net payable; vendor balance += net; audited `fixedAsset.acquisition` (+ override). Frontend: WHT select + summary in the create modal.
+- [x] Payments limited to the net payable (payable read from the entry's Suppliers credit); partial payments; WHT liability stays until settled.
+- [x] Reversal reverses the WHT line with the entry; vendor balance restored by the Suppliers credit (no code change needed).
+- Tests: `server/test/accounting/withholdingTax.test.js` 6/6 (tax config + permissions + audit, resolveWht, 100,000 + 14,000 VAT - 3,000 WHT = 111,000 payable with asset cost 100,000, vendor default / non-subject vendor / own liability account, payments + no double deduction, reversal).
+
+### Cash module (user request, 30 Nov)
+- [x] `services/cash/cashTransactionService.js` + `GET /api/v1/payment/cash-transactions` (cash:read): every POSTED (or later reversed) journal line on a Cash & Cash Equivalents account - payments, any expense (vendor or not), transfers, manual Journal Entries; payment method = the account moved through (+ legacy paymentMethod); filters account/direction/from/to; totals. Draft JEs excluded. Frontend `pages/admin/cash/index.tsx` rewritten on this feed (Transfer Money and Warehouse Balances kept).
+- Tests: `server/test/accounting/cashTransactions.test.js` 1/1.
 
 ### Phase 9 – Full regression · Phase 10 – Final report
 - [ ] `RESERVIA_IMPLEMENTATION_FINAL_REPORT.md`
@@ -180,6 +186,8 @@ None yet. Rule: additive fields with backward-compatible defaults; no destructiv
 **Audit logs (all narrow, domain-specific):** `models/platformAuditLogModel.js` (user/system admin only), `roleChangeLogModel.js` (ERP role), CRM `stageHistoryModel`, Deal Engine `commercialApprovalModel` (approval log), HR audit (hrCore), `models/system/superAdminOverrideLogModel.js`. No generic "user, time, entity, old, new" log.
 
 ## 12. Existing bugs discovered
+- Fixed-asset numbers come from a counter outside the acquisition transaction: if MongoDB retries the transaction (e.g. a collection created while it is open) a number is skipped. Mitigated for the new collections (taxes, auditlogs are created when their modules load, `auditService.record` awaits `AuditLog.init()`); the counter design itself is unchanged.
+- WHT regression run (30 Nov): accounting/orders/vendor failures identical to the pre-change baseline (chartOfAccountParent 7, depreciationReporting 2 - date-dependent, ledgerPucPurchases 5, projectCostsProfitability 1, reversalEngine 8, shareholder 1, purchaseInvoicePucCashChangeRequest 1, salesOrderProjectCostJE 10, requisition 4, requisitionInvoiceLinking 1).
 - `POST /api/v1/commercial/materials` without `sourceWorkbook`/`sourceSheet` returns 500 (Mongoose validation) instead of 400.
 - `approvalService` reads `revision.mdThresholdOverride`, which is not a schema field (never stored) — the per-revision MD threshold override does not exist in practice.
 - Node 26 hides jsdom's `localStorage` in Vitest; fixed in `frontend/src/test/setup.ts` (commit 1e7782f).
@@ -211,7 +219,7 @@ No new ones yet. Tests use `TEST_DB_URI=mongodb://127.0.0.1:27017/<db>?replicaSe
 - Backend `.env` points at PRODUCTION Atlas and `server/config/env.js` loads it with `override: true`. **Never run `server.js` or `server/scripts/*` locally** — they reach production. Use local Mongo only.
 - Never run `server/test/portal/systemAccess.test.js`.
 - Never commit: `.env`, `reports & requirments/`, `xlsx data/`, the staged `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic CSV at the repo root. Commit with explicit paths.
-- No push / deploy without the user's explicit approval.
+- 30 Nov 2026: the user asked to push each completed phase to `main` (pushes may trigger the hosting deploy from `main`). No other deploy action, no destructive cleanup, without explicit approval.
 
 ## 19. Exact next steps
 See `RESERVIA_NEXT_SESSION.md`.
@@ -242,4 +250,6 @@ Matrix targets (`utils/commercial/dealEnginePermissions.js`): pricingPolicy → 
 - **D-7 GP floor under workflow 3:** gross profit below the existing 15% floor (an earlier "ASSUMPTION" in approvalService) becomes an MD sign-off reason, so a low-GP deal needs the MD instead of being impossible to release (workflow 2 enforced it at its Stage 3, which no longer exists for small deals).
 - **D-8 Cost vs selling visibility (B3):** `canSeePricing` = SELLING roles (md, commercial_director, bdm, marketing, sales); new `canSeeCosts` = selling roles + technical; new `canEditCosts` = md, technical (A3 "Unit cost: Technical Engineer, MD"). procurement/member (not in the spec) keep today's "no prices". The supplier choice on a BOQ line changes the unit cost → cost editors (supersedes "pricing roles only" from commit 1e7782f).
 - **D-9 CRM quotation and Request Proposal:** sending a CRM quotation used to move the lead to "Proposal sent" for the sender. With the 30 Nov meaning (the Technical Engineer requests the Deal Engine proposal), the quote is still sent and recorded, but the lead moves only when the sender may make that move (manager or the assigned Technical Engineer); otherwise it stays with the reason on its timeline.
+- **D-10 Tax settings permissions:** no ERP permission resource for taxes exists; managing taxes = ERP admin role, platform admin, or an MD membership; reading = any ERP user (forms need the rates).
+- **D-11 Cash module source:** the Cash list is read from the ledger (cash/bank account lines of posted entries) instead of Payment documents, so every cash movement appears exactly once with the account it used.
 - **D-6 Taxes module:** none exists; build a `Tax` configuration model (VAT entries mirror company settings; WHT rates configurable) and replace the PO's hard-coded 0/1/3/5 enum with configured rates while keeping old values valid.

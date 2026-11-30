@@ -66,6 +66,7 @@ export interface LanguageContextProps {
       expenseCategories: string;
       cash: string;
       currencies: string;
+      taxes: string;
       categories: string;
       coupons: string;
       customization: string;

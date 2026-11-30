@@ -197,6 +197,13 @@ export function useAdminNavigation(): NavSection[] {
             resource: resources.currencies,
           },
           {
+            key: "taxes",
+            to: admin(paths.taxes),
+            label: pages.taxes,
+            Icon: navIcons.Currencies,
+            resource: resources.accounts,
+          },
+          {
             key: "shareholders",
             to: admin(paths.shareholders),
             label: pages.shareholders,

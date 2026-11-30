@@ -7,6 +7,9 @@ export type VendorType = "current" | "equity";
 export type PaymentTerms = "Immediate" | "Net 15" | "Net 30" | "Net 45" | "Net 60" | "Net 90" | "Custom";
 
 export type Vendor = {
+  // Withholding Tax defaults (30 Nov 2026): whether the vendor is subject to WHT and its default rate code.
+  whtApplicable?: boolean;
+  whtTaxCode?: string | null;
   _id: string;
   // The vendor's own number - issued from 2000 upwards (2000, 2001, ...) for vendors created from now on; older
   // vendors keep the number they already had, and a vendor created before numbering existed has none.

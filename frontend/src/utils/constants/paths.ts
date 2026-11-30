@@ -27,6 +27,7 @@ const paths = {
   cash: "cash",
   payments: "payments",
   currencies: "currencies",
+  taxes: "taxes",
   categories: "categories",
   coupons: "coupons",
   customization: "customization",

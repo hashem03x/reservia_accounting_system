@@ -1,10 +1,14 @@
+import { useEffect, useState } from "react";
 import { NumberInput, Select, TextInput } from "@mantine/core";
+import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { useLanguage } from "@/context/LanguageContext";
 import { calculateOrderTotals } from "@/utils/helpers/order-totals";
 import VatTreatmentSelect from "@/components/global/vat-treatment-select";
 import { VatTreatmentValue } from "@/utils/constants/vat-treatment";
 
-const WITHHOLDING_TAX_OPTIONS = [0, 1, 3, 5];
+// Withholding Tax rates now come from the tax settings (GET /taxes, 30 Nov 2026); this list is only the
+// fallback while they load (the earlier fixed rates, which the settings start from).
+const FALLBACK_WHT_RATES = [1, 3, 5];
 
 // Shared by Sales Order and Purchase Order creation forms (docs sections "VAT on Sales Orders and
 // Purchase Orders" / "Withholding Tax") - a single implementation so both order types look and
@@ -22,6 +26,8 @@ export default function OrderTaxSection({
   setVatExemptReason,
   vatTreatment,
   setVatTreatment,
+  taxScope,
+  vendorWhtTaxCode,
 }: {
   amount: number;
   vatPercentage: string | number;
@@ -35,8 +41,28 @@ export default function OrderTaxSection({
    * When given, shows the Recoverable/Non-Recoverable selector; a Sales Order never passes this. */
   vatTreatment?: VatTreatmentValue;
   setVatTreatment?: (value: VatTreatmentValue) => void;
+  /** Which tax settings apply ("purchase" or "sales"). */
+  taxScope?: "purchase" | "sales";
+  /** The vendor's default WHT tax code - pre-fills the rate when the vendor changes (purchase side). */
+  vendorWhtTaxCode?: string | null;
 }) {
-  const { translate, translations } = useLanguage();
+  const { translate, translations, language } = useLanguage();
+  const privateRequest = usePrivateRequest();
+  const [rates, setRates] = useState<{ code: string; ratePct: number; name: string }[] | null>(null);
+  useEffect(() => {
+    privateRequest({ url: "taxes", params: { type: "WHT", active: "true", ...(taxScope ? { appliesTo: taxScope } : {}) }, language })
+      .then((res) => setRates(((res.data?.taxes || []) as { code: string; ratePct: number; name: string }[]).map((t) => ({ code: t.code, ratePct: t.ratePct, name: t.name }))))
+      .catch(() => setRates(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taxScope]);
+  // The vendor's default rate is suggested whenever the vendor changes (the user may still override it).
+  useEffect(() => {
+    if (!rates) return;
+    const def = vendorWhtTaxCode ? rates.find((r) => r.code === vendorWhtTaxCode) : null;
+    setWithholdingTaxPercentage(def ? def.ratePct : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vendorWhtTaxCode, rates]);
+  const whtOptions = [0, ...new Set((rates ? rates.map((r) => r.ratePct) : FALLBACK_WHT_RATES).filter((p) => p > 0))];
 
   const vatPct = Number(vatPercentage) || 0;
   const withholdingPct = Number(withholdingTaxPercentage) || 0;
@@ -61,10 +87,11 @@ export default function OrderTaxSection({
           label={translate("Withholding Tax", "ضريبة الخصم والإضافة")}
           value={String(withholdingPct)}
           onChange={(v) => setWithholdingTaxPercentage(v || "0")}
-          data={WITHHOLDING_TAX_OPTIONS.map((p) => ({
+          data={whtOptions.map((p) => ({
             value: String(p),
-            label: p === 0 ? translate("No Withholding Tax (0%)", "بدون ضريبة خصم (0%)") : `${p}%`,
+            label: p === 0 ? translate("No Withholding Tax (0%)", "بدون ضريبة خصم (0%)") : `${p}%${rates?.find((r) => r.ratePct === p) ? ` - ${rates.find((r) => r.ratePct === p)!.name}` : ""}`,
           }))}
+          description={translate("Deducted from what the vendor is owed - never added to the cost.", "تُخصم من مستحقات المورد - لا تُضاف إلى التكلفة.")}
           allowDeselect={false}
         />
       </div>

@@ -4,11 +4,11 @@
 
 ## Current repository state
 - Repo: `d:\hashem\work\Reservia\Reservia Portal` (git root), branch `main`.
-- Last pushed commit before this task: `1e7782f` (supplier-aware BOQ + duplicate Select fix).
+- Phases 1-2 pushed to main as `b17fa7f` (30 Nov 2026). The user asked (30 Nov): **push each completed phase to `main`**, do not only commit locally. Still: no production deploy actions, no destructive cleanup.
 - Pre-existing staged files that must NEVER be committed: `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic-named CSV at the repo root. Always commit with explicit paths.
 
 ## Current phase
-Phases 0-2 done (local commit, not pushed). Next: Phase 3 - Hybrid system type (CRM -> Deal Engine -> ERP).
+Phases 0-2 done and pushed (`b17fa7f`). Withholding Tax (Phases 7-8) and the Cash module changes are done (see handoff). Next: Phase 3 - Hybrid.
 
 ## Completed in the last session
 - Phase 0: specs read, architecture mapped, decisions D-1..D-9 (handoff section 20).

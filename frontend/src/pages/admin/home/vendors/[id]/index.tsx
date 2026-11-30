@@ -26,6 +26,7 @@ import VendorOrdersHistory from "./_components/vendor-orders-history";
 import VendorPaymentsHistory from "./_components/vendor-payments-history";
 import VendorFixedAssets from "./_components/vendor-fixed-assets";
 import VendorExpenses from "./_components/vendor-expenses";
+import VendorWithholdingTax from "./_components/vendor-withholding-tax";
 import { VendorFixedAssetAcquisition } from "@/types/fixed-asset";
 import paths from "@/utils/constants/paths";
 import AdminGaurd from "@/components/ui/admin-gaurd";
@@ -366,6 +367,7 @@ export default function Vendor() {
 
             {/* Documents - manageable directly from here, not only from the edit modal */}
             <div className="rounded-md bg-gray-100 p-4">
+              <VendorWithholdingTax key={`${vendor._id}-${vendor.whtApplicable}-${vendor.whtTaxCode}`} vendor={vendor} canEdit={canIUpdateVendors} onSaved={handleLoadVendor} />
               <BusinessDocumentsSection
                 entityType="vendors"
                 entityId={vendor._id}

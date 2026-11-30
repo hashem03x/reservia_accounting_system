@@ -88,8 +88,15 @@ const fixedAssetSchema = Schema(
     // on its VAT-inclusive price. Fixed once posted - there is no path that edits price/VAT after
     // acquisition.
     vatTreatment: { type: String, enum: VAT_TREATMENTS, default: DEFAULT_VAT_TREATMENT },
-    // cost + VAT - what is owed to the vendor.
+    // What is owed to the vendor: cost + VAT - withholding tax (30 Nov 2026). Without WHT = cost + VAT.
     totalAmount: { type: Number, min: 0 },
+    // Withholding Tax (30 Nov 2026): deducted from what the vendor is owed and recorded as a liability
+    // (WHT Payable) - it never changes the asset's cost or book value. Computed on the cost before VAT.
+    withholdingTaxCode: { type: String, trim: true, uppercase: true, default: null },
+    withholdingTaxPercentage: { type: Number, default: 0, min: 0, max: 100 },
+    withholdingTaxAmount: { type: Number, default: 0, min: 0 },
+    // The invoice before withholding: cost + VAT (equals totalAmount when there is no WHT).
+    grossAmount: { type: Number, default: null, min: 0 },
     // Chart of Accounts accounts - see services/fixedAssets/fixedAssetAccounts.js for which groups
     // each one must belong to.
     assetAccountId: {

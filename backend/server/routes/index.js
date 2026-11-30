@@ -76,6 +76,8 @@ const mountRoutes = app => {
   // PDF attachments of purchase orders, sales orders and journal entries (services/files/attachmentService.js)
   app.use('/api/v1/attachments', require('./attachmentRoute'));
   app.use('/api/v1/accounting-periods', require('./accounting/accountingPeriodRoute'));
+  // Tax configuration: VAT and Withholding Tax rates (services/accounting/taxService.js)
+  app.use('/api/v1/taxes', require('./accounting/taxRoute'));
   // Currency Manager - currencies and their rates against the EGP base (services/accounting/currencyService.js)
   app.use('/api/v1/currencies', require('./accounting/currencyRoute'));
   // Parent Account Groups - the managed classifications behind ChartOfAccount.parentGroupNameEn/Ar

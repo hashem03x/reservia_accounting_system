@@ -16,6 +16,9 @@ const { postPurchaseOrderJournalEntries } = require('../../services/accounting/a
 const { allocatePurchaseOrderToProject, allocationState } = require('../../services/inventory/poProjectAllocationService');
 const { purchaseOrderPayments } = require('../../services/purchases/purchaseOrderPaymentService');
 const { splitPurchaseVatByGroup, allocateVatToItems } = require('../../utils/vatTreatment');
+const taxService = require('../../services/accounting/taxService');
+const auditService = require('../../services/system/auditService');
+const Vendor = require('../../models/vendor/vendor');
 
 // Applies a PO's items to the products they reference: recomputes each product's moving-average
 // cost (using stock levels BEFORE this purchase, same formula as before) and increments its stock
@@ -115,7 +118,15 @@ exports.createPO = asyncHandler(async (req, res, next) => {
     // destructured here - only the percentages are ever accepted from a client; the model's own
     // pre('save') hook computes every derived amount from the real item totals (docs section "Do
     // not allow clients to manipulate the final total").
-    const { vendorId, warehouseId, items, project, requisition, vatPercentage, vatTreatment, withholdingTaxPercentage, importReference, vatExemptReason } = req.body;
+    const { vendorId, warehouseId, items, project, requisition, vatPercentage, vatTreatment, withholdingTaxPercentage, withholdingTaxCode, importReference, vatExemptReason } = req.body;
+
+    // Withholding Tax (30 Nov 2026): a configured WHT rate (by code or percentage), else the vendor's
+    // default - never applied to a vendor that is not subject to it unless chosen explicitly. A choice
+    // that differs from the vendor's default is a tax override and is audited.
+    const vendorDoc = vendorId ? await Vendor.findById(vendorId).select('whtApplicable whtTaxCode name vendorNumber').lean() : null;
+    const wht = await taxService.resolveWht({ code: withholdingTaxCode || null, percentage: withholdingTaxPercentage, vendor: vendorDoc, appliesTo: 'purchase' });
+    const vendorDefault = vendorDoc && vendorDoc.whtApplicable ? vendorDoc.whtTaxCode || null : null;
+    const whtOverride = wht.source !== 'vendor' && (wht.code || null) !== vendorDefault && (withholdingTaxCode !== undefined || withholdingTaxPercentage !== undefined);
 
     if (!items || !Array.isArray(items) || items.length === 0) {
       throw new ApiError('Items must be a non-empty array');
@@ -139,12 +150,19 @@ exports.createPO = asyncHandler(async (req, res, next) => {
       // VAT Accounting Treatment (utils/vatTreatment.js) - omitted keeps the schema's own
       // 'recoverable' default, so every existing caller/import that never sends this is unchanged.
       vatTreatment: vatTreatment || undefined,
-      withholdingTaxPercentage,
+      withholdingTaxPercentage: wht.ratePct,
+      withholdingTaxCode: wht.code,
       importReference: importReference || undefined,
       createdBy: req.user._id,
     });
 
     await purchaseOrder.save({ session });
+    if (whtOverride) {
+      await auditService.record({
+        user: req.user, module: 'ERP', entity: 'PurchaseOrder', entityId: purchaseOrder._id, entityLabel: purchaseOrder.code || null, action: 'tax.wht.override',
+        before: { vendorDefaultWhtTaxCode: vendorDefault }, after: { whtTaxCode: wht.code, ratePct: wht.ratePct },
+      }, { session });
+    }
     code = purchaseOrder.code || null;
     timer.mark('validateAndSave');
 

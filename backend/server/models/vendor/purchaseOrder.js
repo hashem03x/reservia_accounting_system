@@ -82,7 +82,11 @@ const purchaseOrderSchema = new Schema(
     // creation (there is no update route for this model) and stored permanently, so a later change
     // to the company's default treatment never alters how an already-created invoice was posted.
     vatTreatment: { type: String, enum: VAT_TREATMENTS, default: DEFAULT_VAT_TREATMENT },
-    withholdingTaxPercentage: { type: Number, enum: { values: [0, 1, 3, 5], message: '{VALUE} is not a valid withholding tax percentage' }, default: 0 },
+    // Withholding Tax (30 Nov 2026): any CONFIGURED WHT rate (tax settings, models/accounting/taxModel.js) -
+    // validated by the controller through taxService.resolveWht, no longer a fixed 0/1/3/5 list here.
+    withholdingTaxPercentage: { type: Number, min: [0, 'Withholding tax percentage cannot be negative'], max: [100, 'Withholding tax percentage cannot exceed 100'], default: 0 },
+    // The WHT tax code applied (null on orders created before the tax settings existed, and when none).
+    withholdingTaxCode: { type: String, trim: true, uppercase: true, default: null },
     withholdingTaxAmount: { type: Number, default: 0, min: 0 },
     // = totalAmount + vatAmount - withholdingTaxAmount - the canonical ORDER TOTAL AMOUNT
     // (utils/orderTotals.js) and the real payable figure (remainingAmount/

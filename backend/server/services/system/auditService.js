@@ -3,6 +3,9 @@
 const AuditLog = require('../../models/system/auditLogModel');
 const ApiError = require('../../utils/apiError');
 
+// Start creating the collection as soon as the module loads (normally at app start-up).
+AuditLog.init().catch(() => {});
+
 // Reservia – the single entry point for the generic audit trail (models/system/auditLogModel.js).
 // Call it INSIDE the operation it records (same session when there is one), so an action and its
 // audit row are saved or fail together.
@@ -35,6 +38,8 @@ function snapshot(value) {
  * @param {object} [opts] - { session }
  */
 async function record(entry, { session = null } = {}) {
+  // The collection must exist before a transaction writes to it (Model.init creates it once).
+  await AuditLog.init();
   const u = entry.user || null;
   const doc = {
     at: new Date(),

@@ -59,6 +59,12 @@ const vendorSchema = new Schema(
       type: Number,
       default: 0,
     },
+    // Withholding Tax (30 Nov 2026): whether this vendor is subject to WHT and its default rate (a WHT
+    // tax code from the tax settings, models/accounting/taxModel.js). Suggested on purchase invoices
+    // and fixed asset purchases from this vendor; never applied to a vendor that is not subject to it.
+    // Set through PATCH /vendors/:id/withholding-tax (audited), not the general vendor update.
+    whtApplicable: { type: Boolean, default: false },
+    whtTaxCode: { type: String, trim: true, uppercase: true, default: null },
     address: {
       street: {
         type: String,

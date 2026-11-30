@@ -42,6 +42,12 @@ function deterministicSourceId(seed) {
   return new mongoose.Types.ObjectId(crypto.createHash('md5').update(seed).digest().subarray(0, 12));
 }
 
+/** The WHT liability account code for a tax code (taxService), else the default Withholding Taxes Payable. */
+async function whtAccountCodeFor(code) {
+  // eslint-disable-next-line global-require
+  return require('./taxService').whtAccountCodeFor(code);
+}
+
 async function getAccountIdByCode(code, session) {
   const account = await ChartOfAccount.findOne({ code }).session(session || null);
   if (!account) {
@@ -410,7 +416,8 @@ async function postPurchaseOrderJournalEntries(purchaseOrder, session) {
       getAccountIdByCode(AutomaticJournalAccountCodes.materialsInventory, session),
       getAccountIdByCode(AutomaticJournalAccountCodes.inputVat, session),
       getAccountIdByCode(AutomaticJournalAccountCodes.suppliers, session),
-      getAccountIdByCode(AutomaticJournalAccountCodes.withholdingTaxPayable, session),
+      // The WHT liability account of the order's tax code (tax settings), else Withholding Taxes Payable.
+      getAccountIdByCode(await whtAccountCodeFor(purchaseOrder.withholdingTaxCode), session),
     ]);
 
     // VAT Accounting Treatment (utils/vatTreatment.js): 'recoverable' (default) keeps the inventory
@@ -503,7 +510,7 @@ async function postPurchaseOrderJournalEntries(purchaseOrder, session) {
       lines.push({ account: suppliersId, debit: 0, credit: supplierOwed, project: projectId, partyNumber: vendorNumber, partyType: 'vendor' });
     }
     if (serviceWht > 0) {
-      const whtPayableId = await getAccountIdByCode(AutomaticJournalAccountCodes.withholdingTaxPayable, session);
+      const whtPayableId = await getAccountIdByCode(await whtAccountCodeFor(purchaseOrder.withholdingTaxCode), session);
       lines.push({ account: whtPayableId, debit: 0, credit: serviceWht, project: projectId });
     }
 

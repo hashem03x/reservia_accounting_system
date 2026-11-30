@@ -81,6 +81,7 @@ const AP_ProfitByCustomerReport = lazy(() => import("@/pages/admin/reports/profi
 const AP_ProfitByProductReport = lazy(() => import("@/pages/admin/reports/profit-by-product"));
 const AP_Cash = lazy(() => import("@/pages/admin/cash"));
 const AP_Currencies = lazy(() => import("@/pages/admin/currencies"));
+const AP_Taxes = lazy(() => import("@/pages/admin/taxes"));
 const AP_Categories = lazy(() => import("@/pages/admin/categories"));
 // Hidden pages (their routes are commented out below) - imports kept here, commented, to restore together.
 // import AP_Coupons from "@/pages/admin/coupons";
@@ -289,6 +290,10 @@ export default function App() {
                   </Route>
                   <Route element={<ResourceGuard resource={resources.currencies} action={actions.read} />}>
                     <Route path={paths.currencies} element={<AP_Currencies />} />
+                  </Route>
+                  {/* Tax settings (VAT + Withholding Tax): read by any accounts reader; managed by accounting admins / the MD (server). */}
+                  <Route element={<ResourceGuard resource={resources.accounts} action={actions.read} />}>
+                    <Route path={paths.taxes} element={<AP_Taxes />} />
                   </Route>
                   <Route element={<ResourceGuard resource={resources.categories} action={actions.read} />}>
                     <Route path={paths.categories} element={<AP_Categories />} />

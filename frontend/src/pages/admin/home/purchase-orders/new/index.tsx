@@ -280,6 +280,8 @@ export default function NewPurchaseOrder() {
         setWithholdingTaxPercentage={setWithholdingTaxPercentage}
         vatTreatment={vatTreatment}
         setVatTreatment={setVatTreatment}
+        taxScope="purchase"
+        vendorWhtTaxCode={vendor?.whtApplicable ? vendor.whtTaxCode || null : null}
       />
 
       <hr />

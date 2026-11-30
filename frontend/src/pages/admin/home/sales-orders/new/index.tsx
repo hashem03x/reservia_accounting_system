@@ -257,6 +257,7 @@ export default function NewSalesOrder() {
         setVatExemptReason={setVatExemptReason}
         withholdingTaxPercentage={withholdingTaxPercentage}
         setWithholdingTaxPercentage={setWithholdingTaxPercentage}
+        taxScope="sales"
       />
 
       <hr />

@@ -10,6 +10,11 @@ const { postAutomaticJournalEntry, getAccountIdByCode, resolveVendorNumber, dete
 const { resolveFixedAssetAccounts } = require('./fixedAssetAccounts');
 const { getNextFixedAssetNumber } = require('./fixedAssetNumberService');
 const { assertPeriodsOpen } = require('../accounting/accountingPeriodService');
+// Loaded with this module (not lazily inside a transaction): their collections (taxes, auditlogs) must
+// exist before a transaction writes to them - creating a collection during an open transaction makes
+// MongoDB retry it, and the asset-number counter (outside the transaction) would advance twice.
+const taxService = require('../accounting/taxService');
+const auditService = require('../system/auditService');
 
 const PERIOD_PATTERN = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
@@ -46,9 +51,21 @@ function postingDate(period, now = new Date()) {
  *
  * Either way, cost + VAT is added to the vendor's balance, the same way a Purchase Order does. No
  * inventory movement and no payment - the vendor is paid through the existing payment flow.
+ *
+ * Withholding Tax (30 Nov 2026): when a WHT rate applies (the request's code/percentage, else the
+ * vendor's default), WHT = cost x rate (before VAT) is DEDUCTED from the vendor's credit and posted to
+ * the rate's liability account (Withholding Taxes Payable). The asset's cost is unchanged:
+ *
+ *   Dr  the asset's account                                         cost
+ *   Dr  Input VAT                                                   VAT
+ *       Cr  Suppliers - the vendor                                  cost + VAT - WHT
+ *       Cr  Withholding Taxes Payable                               WHT
+ *
+ * The vendor's balance and the asset's payable (its `totalAmount`) are cost + VAT - WHT, so payments
+ * can never deduct the WHT a second time; reversing the acquisition reverses the WHT line with it.
  */
 async function createFixedAsset(input, userId, session) {
-  const { name, vendor: vendorId, assetAccountId, accumulatedAccountId, depreciationAccountId, acquisitionDate, price, usefulLifeMonths, vatPercentage, vatTreatment, notes } = input;
+  const { name, vendor: vendorId, assetAccountId, accumulatedAccountId, depreciationAccountId, acquisitionDate, price, usefulLifeMonths, vatPercentage, vatTreatment, notes, withholdingTaxCode, withholdingTaxPercentage } = input;
 
   const vendorNumber = await resolveVendorNumber(vendorId, { required: true }, session);
   let accounts;
@@ -70,6 +87,12 @@ async function createFixedAsset(input, userId, session) {
   // 'non_recoverable' instead depreciates the asset on its VAT-INCLUSIVE cost - no separate VAT
   // line is ever posted. Either way the vendor is owed the same `total` (cost + VAT).
   const { costDebit: depreciableCost, vatLineAmount } = splitCostForVatTreatment({ baseCost: cost, vatAmount, vatTreatment: resolvedVatTreatment });
+  // Withholding Tax: the request's rate, else the vendor's default (never for a vendor not subject to it).
+  const vendorDoc = await Vendor.findById(vendorId).select('whtApplicable whtTaxCode').session(session || null).lean();
+  const wht = await taxService.resolveWht({ code: withholdingTaxCode || null, percentage: withholdingTaxPercentage, vendor: vendorDoc, appliesTo: 'fixed_asset', date: acquisitionDate ? new Date(acquisitionDate) : new Date() });
+  const whtAmount = round2(cost * (wht.ratePct || 0) / 100);
+  if (whtAmount > total) throw new ApiError('The withholding tax can not exceed the invoice total.', 400);
+  const payable = round2(total - whtAmount);
 
   const [asset] = await FixedAsset.create(
     [
@@ -84,7 +107,11 @@ async function createFixedAsset(input, userId, session) {
         vatPercentage: Number(vatPercentage) || 0,
         vatAmount,
         vatTreatment: resolvedVatTreatment,
-        totalAmount: total,
+        totalAmount: payable,
+        grossAmount: total,
+        withholdingTaxCode: wht.code,
+        withholdingTaxPercentage: wht.ratePct || 0,
+        withholdingTaxAmount: whtAmount,
         assetAccountId,
         accumulatedAccountId,
         depreciationAccountId,
@@ -100,7 +127,11 @@ async function createFixedAsset(input, userId, session) {
 
   const lines = [{ account: accounts.assetAccount._id, debit: depreciableCost, credit: 0 }];
   if (vatLineAmount > 0) lines.push({ account: await getAccountIdByCode(AutomaticJournalAccountCodes.inputVat, session), debit: vatLineAmount, credit: 0 });
-  lines.push({ account: await getAccountIdByCode(AutomaticJournalAccountCodes.suppliers, session), debit: 0, credit: total });
+  if (payable > 0) lines.push({ account: await getAccountIdByCode(AutomaticJournalAccountCodes.suppliers, session), debit: 0, credit: payable });
+  if (whtAmount > 0) {
+    const whtCode = await taxService.whtAccountCodeFor(wht.code);
+    lines.push({ account: await getAccountIdByCode(whtCode, session), debit: 0, credit: whtAmount });
+  }
 
   const entry = await postAutomaticJournalEntry({
     accountingAction: 'FIXED_ASSET_ACQUISITION',
@@ -115,7 +146,15 @@ async function createFixedAsset(input, userId, session) {
 
   asset.acquisitionJournalEntry = entry._id;
   await asset.save({ session });
-  await Vendor.updateOne({ _id: vendorId }, { $inc: { balance: total } }, { session });
+  await Vendor.updateOne({ _id: vendorId }, { $inc: { balance: payable } }, { session });
+  // Audit (30 Nov 2026): the acquisition with its tax split, and a WHT choice that differs from the
+  // vendor's default (a tax override).
+  const actor = userId ? await mongoose.model('User').findById(userId).select('name email').session(session || null).lean() : null;
+  await auditService.record({ user: actor || (userId ? { _id: userId } : null), module: 'ERP', entity: 'FixedAsset', entityId: asset._id, entityLabel: name, action: 'fixedAsset.acquisition', before: null, after: { cost, vatAmount, withholdingTaxCode: wht.code, withholdingTaxAmount: whtAmount, vendorPayable: payable, journalEntry: String(entry._id) } }, { session });
+  const vendorDefault = vendorDoc && vendorDoc.whtApplicable ? vendorDoc.whtTaxCode || null : null;
+  if (wht.source !== 'vendor' && (wht.code || null) !== vendorDefault && (withholdingTaxCode !== undefined || withholdingTaxPercentage !== undefined)) {
+    await auditService.record({ user: actor || (userId ? { _id: userId } : null), module: 'ERP', entity: 'FixedAsset', entityId: asset._id, entityLabel: name, action: 'tax.wht.override', before: { vendorDefaultWhtTaxCode: vendorDefault }, after: { whtTaxCode: wht.code, ratePct: wht.ratePct } }, { session });
+  }
   return asset;
 }
 

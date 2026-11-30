@@ -39,6 +39,18 @@ export default function CreateFixedAssetModal({
   const [vatPercentage, setVatPercentage] = useState<string | number>(0);
   const [vatTreatment, setVatTreatment] = useState<VatTreatmentValue>(DEFAULT_VAT_TREATMENT);
   const [notes, setNotes] = useState("");
+  // Withholding Tax (30 Nov 2026): a configured WHT rate (tax settings); the vendor's default is suggested.
+  const [whtRates, setWhtRates] = useState<{ code: string; ratePct: number; name: string }[]>([]);
+  const [whtCode, setWhtCode] = useState<string | null>(null);
+  useEffect(() => {
+    privateRequest({ url: "taxes", params: { type: "WHT", active: "true", appliesTo: "fixed_asset" }, language })
+      .then((res) => setWhtRates((res.data?.taxes || []) as { code: string; ratePct: number; name: string }[]))
+      .catch(() => setWhtRates([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    setWhtCode(vendor?.whtApplicable && vendor.whtTaxCode ? vendor.whtTaxCode : null);
+  }, [vendor]);
 
   const { loading, setLoading, error, setError } = useDataHandler({ initialData: null });
   const { privateRequest: loadOptions, data: options, setData: setOptions } = useDataHandler<FixedAssetAccountOptions | null>({ initialData: null });
@@ -62,6 +74,9 @@ export default function CreateFixedAssetModal({
   // Preview only - the backend independently computes and stores the depreciable cost
   // (utils/vatTreatment.js). Non-recoverable VAT is folded into the depreciable cost itself.
   const depreciableCost = vatTreatment === "non_recoverable" ? cost + vatAmount : cost;
+  // WHT on the cost before VAT; deducted from what the vendor is owed, never from the asset's cost.
+  const whtPct = whtRates.find((r) => r.code === whtCode)?.ratePct || 0;
+  const whtAmount = Math.round(cost * whtPct) / 100;
   const monthly = depreciableCost > 0 && months > 0 ? Math.round((depreciableCost / months) * 100) / 100 : 0;
 
   function handleSubmit(e: React.FormEvent) {
@@ -82,6 +97,8 @@ export default function CreateFixedAssetModal({
           usefulLifeMonths,
           vatPercentage: vat,
           vatTreatment,
+          // null = no WHT (an explicit choice; the backend records it if it differs from the vendor default)
+          ...(whtCode ? { withholdingTaxCode: whtCode } : { withholdingTaxPercentage: 0 }),
           notes: notes || undefined,
         },
       });
@@ -176,6 +193,17 @@ export default function CreateFixedAssetModal({
 
         <VatTreatmentSelect value={vatTreatment} onChange={setVatTreatment} />
 
+        <Select
+          label={translate("Withholding Tax", "ضريبة الخصم من المنبع")}
+          description={translate("Deducted from what the vendor is owed - the asset's cost is not changed.", "تُخصم من مستحقات البائع - لا تتغير تكلفة الأصل.")}
+          placeholder={translate("No Withholding Tax", "بدون ضريبة خصم")}
+          data={whtRates.map((r) => ({ value: r.code, label: `${r.ratePct}% - ${r.name}` }))}
+          value={whtCode}
+          onChange={setWhtCode}
+          clearable
+          data-testid="fa-wht"
+        />
+
         <div className="flex flex-col gap-1 rounded-md bg-gray-50 p-3 text-sm text-gray-700">
           <span>
             {vatTreatment === "non_recoverable"
@@ -184,7 +212,15 @@ export default function CreateFixedAssetModal({
             : <b>{vatAmount.toLocaleString()} {translations.currency}</b>
           </span>
           <span>
-            {translate("Owed to the vendor", "المستحق للبائع")}: <b>{(cost + vatAmount).toLocaleString()} {translations.currency}</b>
+            {translate("Invoice total (cost + VAT)", "إجمالي الفاتورة (التكلفة + الضريبة)")}: <b>{(cost + vatAmount).toLocaleString()} {translations.currency}</b>
+          </span>
+          {whtAmount > 0 && (
+            <span>
+              {translate("Withholding Tax (liability)", "ضريبة الخصم (التزام)")}: <b>{whtAmount.toLocaleString()} {translations.currency}</b>
+            </span>
+          )}
+          <span>
+            {translate("Owed to the vendor", "المستحق للبائع")}: <b>{(cost + vatAmount - whtAmount).toLocaleString()} {translations.currency}</b>
           </span>
           <span>
             {translate("Depreciable cost", "التكلفة القابلة للإهلاك")}: <b>{depreciableCost.toLocaleString()} {translations.currency}</b>

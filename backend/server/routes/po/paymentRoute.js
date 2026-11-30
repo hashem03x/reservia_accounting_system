@@ -17,6 +17,12 @@ router.route('/sales').post(checkUserPermissions({ resource: Resources.salesOrde
 
 router.route('/').get(getAllPayments);
 router.route('/export').get(exportPayments);
+// The Cash module list (30 Nov 2026): every posted cash / bank movement from the ledger - payments, any
+// expense (vendor or not), transfers and manual Journal Entries - with the account it moved through.
+router.get('/cash-transactions', checkUserPermissions({ resource: Resources.cash, action: Actions.read }), require('express-async-handler')(async (req, res) => {
+  const { listCashTransactions } = require('../../services/cash/cashTransactionService');
+  res.status(200).json({ status: 'success', data: await listCashTransactions(req.query) });
+}));
 
 router.route('/:id').get(getPayment);
 
