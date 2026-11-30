@@ -10,6 +10,12 @@ const STAGES = ['new', 'contacted', 'qualified', 'site_survey', 'proposal_sent',
 // services, other, and unknown".
 const SEGMENTS = ['villa', 'compound', 'farm', 'oil_gas', 'factory', 'services', 'other', 'unknown'];
 
+// 30 Nov 2026 (A2): the solar system type a lead is for. Optional (null = not decided yet). It carries
+// to the Deal Engine (category On-Grid C&I / Off-Grid / Hybrid, see utils/commercial/constants.js
+// SYSTEM_TYPE_TO_CATEGORY), to the Won deal and to the ERP project.
+const SYSTEM_TYPES = ['on_grid', 'off_grid', 'hybrid'];
+const SYSTEM_TYPE_LABELS = { on_grid: 'On-Grid', off_grid: 'Off-Grid', hybrid: 'Hybrid' };
+
 // Acquisition channel - how the enquiry physically arrived. Covers both the manual "New lead" form
 // (phone/walk_in/dealer/referral/event/outreach/email/whatsapp) and the automated intake paths
 // (web_form from the website's lead-capture endpoint, landing_page from a campaign page).
@@ -183,6 +189,8 @@ module.exports = {
   FORM_SEGMENTS,
   TARGET_SEGMENTS,
   CHANNELS,
+  SYSTEM_TYPES,
+  SYSTEM_TYPE_LABELS,
   SOURCES,
   GOVERNORATES,
   GOVERNORATE_NAMES_EN,

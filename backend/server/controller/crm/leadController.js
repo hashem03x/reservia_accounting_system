@@ -8,6 +8,7 @@ const factory = require('../handlersFactory');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const { STAGES } = require('../../utils/crm/stageRules');
+const { SYSTEM_TYPES } = require('../../utils/crm/constants');
 
 // 30 Nov 2026 developer requirements, Part B2 - "assigned" is matched by login: a Sales Engineer edits
 // only the leads they handle (`owner`, "Handled by") but views every lead; a Technical Engineer sees
@@ -56,7 +57,7 @@ const ARCHIVE_VISIBILITY_ROLES = ['md', 'bdm'];
 const listLeads = factory.getAll(Lead, 'CrmLead');
 exports.getLeads = (req, res, next) => {
   const filter = {};
-  const { stage, owner, segment, q, includeArchived } = req.query;
+  const { stage, owner, segment, systemType, q, includeArchived } = req.query;
   if (stage) {
     if (!STAGES.includes(stage)) return next(new ApiError('Invalid stage filter.', 400));
     filter.stage = stage;
@@ -66,6 +67,12 @@ exports.getLeads = (req, res, next) => {
     filter.owner = owner;
   }
   if (segment) filter.segment = segment;
+  // A2: 'none' lists the leads whose system type is not set yet.
+  if (systemType) {
+    if (systemType === 'none') filter.systemType = null;
+    else if (SYSTEM_TYPES.includes(systemType)) filter.systemType = systemType;
+    else return next(new ApiError('Invalid system type filter.', 400));
+  }
   if (q) filter.$text = { $search: q };
   if (!(includeArchived && ARCHIVE_VISIBILITY_ROLES.includes(req.crmRole))) filter.archived = { $ne: true };
   // 30 Nov 2026 (B2): a Technical Engineer sees only the leads with a technical task assigned to them.
@@ -75,7 +82,7 @@ exports.getLeads = (req, res, next) => {
     if (!ASSIGNERS.includes(req.crmRole)) return next(new ApiError('Only the MD, BDM, Marketing Coordinator or S&C Director assign leads.', 403));
     filter.owner = null;
   }
-  ['stage', 'owner', 'segment', 'q', 'includeArchived', 'unassigned'].forEach(k => delete req.query[k]);
+  ['stage', 'owner', 'segment', 'systemType', 'q', 'includeArchived', 'unassigned'].forEach(k => delete req.query[k]);
   req.filterObject = filter;
   return listLeads(req, res, next);
 };

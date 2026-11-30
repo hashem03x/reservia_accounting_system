@@ -9,7 +9,8 @@ import handleRequest from "@/utils/helpers/handle-request";
 import { formatDate } from "@/utils/helpers/date-formaters";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import { PaginatedData } from "@/types/global";
-import { CRM_SEGMENTS, CRM_STAGES, CrmLead, CrmRole, CrmSegment, CrmStage } from "@/types/crm";
+import { CRM_SEGMENTS, CRM_STAGES, CRM_SYSTEM_TYPES, CrmLead, CrmRole, CrmSegment, CrmStage } from "@/types/crm";
+import { systemTypeLabel } from "../_shared/lead-display";
 import { Badge, Button, Select, Switch, Table, TextInput } from "@mantine/core";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
@@ -39,6 +40,7 @@ export default function CrmLeads() {
   const [activePage, setActivePage] = useState(parseInt(searchParams.get("page") || "1"));
   const [stage, setStage] = useState((searchParams.get("stage") as CrmStage) || "");
   const [segment, setSegment] = useState((searchParams.get("segment") as CrmSegment) || "");
+  const [systemType, setSystemType] = useState(searchParams.get("systemType") || "");
   const [q, setQ] = useState(searchParams.get("q") || "");
   const [debouncedQ] = useDebounce(q, 350);
   // MD/BDM only (acceptance report finding 7; BDM added by go-live 5.5 alongside the archive/
@@ -51,6 +53,7 @@ export default function CrmLeads() {
     page: activePage.toString(),
     ...(stage ? { stage } : {}),
     ...(segment ? { segment } : {}),
+    ...(systemType ? { systemType } : {}),
     ...(debouncedQ ? { q: debouncedQ } : {}),
     ...(includeArchived && canSeeArchived ? { includeArchived: "1" } : {}),
   };
@@ -83,7 +86,7 @@ export default function CrmLeads() {
     setSearchParams(params, { replace: true });
     const cancelRequest = handleLoadLeads();
     return cancelRequest;
-  }, [activePage, stage, segment, debouncedQ, includeArchived]);
+  }, [activePage, stage, segment, systemType, debouncedQ, includeArchived]);
 
   const [modalOpened, { open: openModal, close: closeModal }] = useDisclosure(false);
   const [importOpened, { open: openImport, close: closeImport }] = useDisclosure(false);
@@ -134,6 +137,14 @@ export default function CrmLeads() {
           label={translate("Segment", "القطاع")}
           clearable
         />
+        <Select
+          value={systemType || null}
+          onChange={(v) => (setActivePage(1), setSystemType(v || ""))}
+          data={[...CRM_SYSTEM_TYPES, "none"].map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
+          label={translate("System type", "نوع النظام")}
+          clearable
+          data-testid="leads-system-type-filter"
+        />
         {canSeeArchived && (
           <Switch
             checked={includeArchived}
@@ -166,6 +177,7 @@ export default function CrmLeads() {
                     <Table.Th>{translate("Name", "الاسم")}</Table.Th>
                     <Table.Th>{translate("Phone", "الهاتف")}</Table.Th>
                     <Table.Th>{translate("Segment", "القطاع")}</Table.Th>
+                    <Table.Th>{translate("System", "النظام")}</Table.Th>
                     <Table.Th>{translate("Stage", "المرحلة")}</Table.Th>
                     <Table.Th>{translate("Owner", "المسؤول")}</Table.Th>
                     <Table.Th className="text-right">{translate("Value", "القيمة")}</Table.Th>
@@ -192,6 +204,7 @@ export default function CrmLeads() {
                       </Table.Td>
                       <Table.Td className="whitespace-nowrap">{lead.phoneE164}</Table.Td>
                       <Table.Td className="whitespace-nowrap">{lead.segment}</Table.Td>
+                      <Table.Td className="whitespace-nowrap">{lead.systemType ? systemTypeLabel(translate)(lead.systemType) : "-"}</Table.Td>
                       <Table.Td className="whitespace-nowrap">
                         <Badge color={stageBadgeColor(lead.stage)} variant="light">
                           {stageLabel(lead.stage)}

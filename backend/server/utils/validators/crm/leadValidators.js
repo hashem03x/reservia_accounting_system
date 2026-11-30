@@ -1,7 +1,7 @@
 const { check } = require('express-validator');
 const validatorMiddleware = require('../../../middleware/validatorMiddleware');
 const { normalizeEgyptianPhone } = require('../../crm/phone');
-const { FORM_SEGMENTS, CHANNELS, LOST_REASONS, SOURCES, GOVERNORATE_NAMES_EN } = require('../../crm/constants');
+const { FORM_SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, SOURCES, GOVERNORATE_NAMES_EN } = require('../../crm/constants');
 const { STAGES } = require('../../crm/stageRules');
 const { toDateOnly } = require('../../crm/businessDate');
 const { EGYPT_REGIONS } = require('../../commercial/regions');
@@ -22,6 +22,7 @@ exports.createLeadValidator = [
   // an existing lead whose value predates these lists; only NEW submissions through this validator
   // are constrained to them.
   check('segment').optional({ nullable: true }).isIn(FORM_SEGMENTS).withMessage('Invalid segment'),
+  check('systemType').optional({ nullable: true }).isIn(SYSTEM_TYPES).withMessage('System type must be On-Grid, Off-Grid or Hybrid.'),
   check('governorate').optional({ nullable: true }).isIn(GOVERNORATE_NAMES_EN).withMessage('Invalid governorate'),
   // Change Request 1, Feature 1/4: "Manually entered lead -> user must select source" / "Do not
   // default manually created leads to Other" - source is REQUIRED here for every channel except
@@ -100,6 +101,7 @@ exports.updateLeadDetailsValidator = [
   check('email').optional({ nullable: true, checkFalsy: true }).isEmail().withMessage('Enter a valid email address.').isLength({ max: 200 }),
   check('governorate').optional({ nullable: true, checkFalsy: true }).isIn(GOVERNORATE_NAMES_EN).withMessage('Choose a governorate from the list.'),
   check('segment').optional({ nullable: true }).isIn(FORM_SEGMENTS).withMessage('Invalid segment'),
+  check('systemType').optional({ nullable: true }).isIn(SYSTEM_TYPES).withMessage('System type must be On-Grid, Off-Grid or Hybrid.'),
   check('monthlyBillEgp').optional({ nullable: true }).isFloat({ min: 0 }),
   check('systemSizeKwp').optional({ nullable: true }).isFloat({ min: 0 }),
   check('partnerName').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),

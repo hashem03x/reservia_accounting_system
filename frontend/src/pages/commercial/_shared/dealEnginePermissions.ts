@@ -79,6 +79,7 @@ export const PRICE_INPUT_KEYS = [
   "moduleUnitPrice", "batteryUnitPrice", "inverterUnitPrice", "installationRatePerKwp", "dcCablePricePerM", "acCablePricePerM",
   "mc4PricePerPair", "dcProtectionPrice", "mountingStructureRatePerKwp", "earthingRatePerKwp", "miscRatePerKwp",
   "transportationRatePerKwp", "contingencyRate", "profitMarginRate", "vatRate",
+  "balanceOfSystem",
 ];
 /** Of those, the SELLING terms (never shown to or set by the Technical Engineer); the rest are cost inputs. */
 export const SELLING_INPUT_KEYS = ["contingencyRate", "profitMarginRate", "vatRate"];

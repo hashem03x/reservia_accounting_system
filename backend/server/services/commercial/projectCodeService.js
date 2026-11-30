@@ -9,6 +9,7 @@ const ApiError = require('../../utils/apiError');
 const CATEGORY_PREFIXES = {
   'On-Grid C&I': 'ONG',
   'Off-Grid': 'OFG',
+  Hybrid: 'HYB',
   'Agriculture Pumping': 'PMP',
   'Utility Scale': 'UTL',
   'Street Lighting': 'STL',

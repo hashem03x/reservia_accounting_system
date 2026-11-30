@@ -4,7 +4,7 @@ const Lead = require('../../models/crm/leadModel');
 const StageHistory = require('../../models/crm/stageHistoryModel');
 const CrmTarget = require('../../models/crm/targetModel');
 const CrmAdSpend = require('../../models/crm/adSpendModel');
-const { SEGMENTS } = require('../../utils/crm/constants');
+const { SEGMENTS, SYSTEM_TYPES } = require('../../utils/crm/constants');
 const { cairoMonthBounds } = require('../../utils/crm/businessDate');
 const { valuePipeline, stageProbabilities } = require('./pipelineValuation');
 const { computeFirstReplyMetrics } = require('./firstReplyService');
@@ -403,13 +403,40 @@ async function getTeamTotals({ year, month }) {
 }
 
 /**
+ * 30 Nov 2026 (A2): leads by system type (On-Grid / Off-Grid / Hybrid / not set) - open pipeline count
+ * and value, and won / lost counts. Every type is always listed, even at zero.
+ */
+async function getSystemTypeBlock({ ownerId }) {
+  const match = { archived: { $ne: true } };
+  if (ownerId) match.owner = oid(ownerId);
+  const rows = await Lead.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: { $ifNull: ['$systemType', 'none'] },
+        open: { $sum: { $cond: [{ $in: ['$stage', ['won', 'lost']] }, 0, 1] } },
+        openValueEgp: { $sum: { $cond: [{ $in: ['$stage', ['won', 'lost']] }, 0, { $ifNull: ['$valueEgp', 0] }] } },
+        won: { $sum: { $cond: [{ $eq: ['$stage', 'won'] }, 1, 0] } },
+        wonValueEgp: { $sum: { $cond: [{ $eq: ['$stage', 'won'] }, { $ifNull: ['$valueEgp', 0] }, 0] } },
+        lost: { $sum: { $cond: [{ $eq: ['$stage', 'lost'] }, 1, 0] } },
+      },
+    },
+  ]);
+  const byId = Object.fromEntries(rows.map(r => [r._id, r]));
+  return [...SYSTEM_TYPES, 'none'].map(systemType => {
+    const r = byId[systemType] || {};
+    return { systemType, open: r.open || 0, openValueEgp: r.openValueEgp || 0, won: r.won || 0, wonValueEgp: r.wonValueEgp || 0, lost: r.lost || 0 };
+  });
+}
+
+/**
  * The full Dashboard payload. `ownerId` null/undefined means "all owners" (MD/admin view); a
  * sales/technical caller should always pass their own id (enforced by the controller, never
  * trusted from the client) - see controller/crm/reportController.js. When `ownerId` is set,
  * `team` carries the SAME organization-wide totals the Pipeline board shows.
  */
 async function getDashboard({ year, month, ownerId }) {
-  const [targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team] = await Promise.all([
+  const [targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes] = await Promise.all([
     getTargetsBlock({ year, month, ownerId }),
     getPipelineBlock({ ownerId }),
     getSpeedBlock({ year, month, ownerId }),
@@ -417,12 +444,14 @@ async function getDashboard({ year, month, ownerId }) {
     getWonLostBlock({ year, month, ownerId }),
     getThisWeekBlock({ ownerId }),
     ownerId ? getTeamTotals({ year, month }) : null,
+    getSystemTypeBlock({ ownerId }),
   ]);
-  return { year, month, owner: ownerId || null, targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team };
+  return { year, month, owner: ownerId || null, targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes };
 }
 
 module.exports = {
   getDashboard,
+  getSystemTypeBlock,
   getTargetsBlock,
   getPipelineBlock,
   getSpeedBlock,

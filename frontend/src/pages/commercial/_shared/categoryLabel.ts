@@ -6,6 +6,7 @@ import { CommercialCategory } from "@/types/commercial";
 const LABELS: Record<CommercialCategory, { en: string; ar: string }> = {
   "On-Grid C&I": { en: "On-Grid C&I", ar: "ربط بالشبكة" },
   "Off-Grid": { en: "Off-Grid", ar: "خارج الشبكة" },
+  Hybrid: { en: "Hybrid", ar: "هجين" },
   "Agriculture Pumping": { en: "Agriculture Pumping", ar: "ضخ مياه زراعي" },
   "Utility Scale": { en: "Utility Scale", ar: "محطات كبرى" },
   "Street Lighting": { en: "Street Lighting", ar: "إنارة الشوارع" },

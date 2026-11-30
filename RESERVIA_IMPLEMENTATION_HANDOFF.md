@@ -87,10 +87,12 @@ The PDFs are not committed (repo is public; `reports & requirments/` and `xlsx d
 - Tests: new `server/test/crm/crmAccess30Nov.test.js` 10/10 (Part E CRM); existing CRM tests updated to the 30 Nov rules (fixtures now give leads a "Handled by"; Sales no longer moves into Site survey; unassign refused; Marketing may Won): stageRules 21/21, quotationService 5/5, leadAssignment 14/14, leadService 10 pass + 4 pre-existing, changeRequest2Acceptance 25 + 1 pre-existing (all = HEAD baseline).
 
 ### Phase 3 – Hybrid (A2)
-- [ ] CRM lead system type (On-Grid / Off-Grid / Hybrid …)
-- [ ] Deal Engine category `Hybrid`, prefix `HYB`, manual inverter + battery from Price Book
-- [ ] ERP project system type; Won → ERP carries it
-- [ ] End-to-end test
+- [x] CRM lead `systemType` (`on_grid` / `off_grid` / `hybrid` / null = not set; `utils/crm/constants.js#SYSTEM_TYPES`): New Lead modal, lead edit (timeline entry), lead page row, leads list column + filter (`GET /crm/leads?systemType=hybrid|...|none`), export column `SystemType` (appended), dashboard block `systemTypes` (open count/value, won count/value, lost per type; `reportService.getSystemTypeBlock`).
+- [x] Lead → Deal Engine: `commercialHandoffService.sectorForLead` - the lead's system type decides the category (on_grid → On-Grid C&I, off_grid → Off-Grid, hybrid → Hybrid); without one the segment mapping is unchanged; sub-type still from the segment. Changing the system type after the project exists never re-types the deal: the lead timeline says to change the project's category (or duplicate it if it has a revision).
+- [x] Deal Engine category `Hybrid` (`CATEGORIES`, frontend `COMMERCIAL_CATEGORIES`/`CATEGORIES_WITH_ENGINE`, label "هجين"), project code `HYB-000001` (own counter; ONG/OFG unchanged), proposal wording "hybrid solar PV system with hybrid inverter and lithium battery storage".
+- [x] Hybrid BOQ (`boqService.runHybrid`, D-12): NO sizing - engineer picks hybrid inverter (Price Book category `Hybrid Inverter`) + lithium battery (`Lithium Batteries`) + optional PV module, types every quantity, and adds balance-of-system lines (description/unit/qty/unit cost). Items priced from the Price Book with the supplier comparison; wrong category refused; an item with no valid price (null/0) refuses the calculation (never 0); feasibility not calculated (`engineeringResult.feasibilityNote`, Feasibility tab says so). `balanceOfSystem` is a COST input (backend + frontend `PRICE_INPUT_KEYS`): Sales can't set it, Technical/MD can, forms that don't show it keep the stored lines. `engineSpecs['Hybrid Inverter']` = optional ratedKw/batteryVoltageV (informative only). Frontend `projects/[id]/_components/hybrid-form.tsx`.
+- [x] ERP: `Project.systemType` (on_grid/off_grid/hybrid/null, indexed) set by `wonToErpService` from the deal category (`systemTypeOfCategory`); shown on the ERP project page next to the deal numbers. The ERP sector stays the deal category: a Hybrid Won needs an active ERP Sector named **"Hybrid"** (Admin → Sectors) - project numbers then come out `HYB-0000001`; without it the handover refuses clearly and creates nothing (sectors are admin-managed; not auto-created). Sector reports (projects by sector, sector profitability/cash flows) therefore break Hybrid out automatically.
+- Tests: `server/test/commercial/hybridLifecycle.test.js` 7/7 (mapping, cost-input guard, BOQ rules incl. missing price / wrong category, full CRM → HYB project → revision → proposal wording → Won → ERP project HYB/hybrid, no-sector refusal, CRM edit/export/dashboard, re-type warning); frontend `hybrid-form.test.tsx` 3/3.
 
 ### Phase 4 – Deal Engine per-line pricing (A3)
 - [ ] Per-line category addition % and discount %; unit selling price; line selling total
@@ -138,7 +140,7 @@ The PDFs are not committed (repo is public; `reports & requirments/` and `xlsx d
 
 ## 3. Overall status
 
-Phases 1 and 2 done and tested (30 Nov 2026). Next: Phase 3 (Hybrid). Remaining Phase 1 item (per-person sales limits) moved to Phase 4.
+Phases 1, 2, 3 (Hybrid), 7, 8 and the Cash module done and tested (30 Nov 2026). Next: Phase 4 (per-line pricing). Remaining Phase 1 item (per-person sales limits) moved to Phase 4.
 
 ## 4–6. Completed / partial / not started
 See the checklist in section 2.
@@ -151,9 +153,11 @@ See the checklist in section 2.
 - New collection `auditlogs` (AuditLog), append-only.
 - `CommercialRevision.stage1/stage2/md.signatures[]` (default []), additive.
 - `CommercialRevision.approvalWorkflow` now 3 for new calculations (field existed).
+- Phase 3: `Lead.systemType` (enum on_grid/off_grid/hybrid/null, default null, indexed); `Project.systemType` (same, indexed); Deal Engine category `Hybrid` (string field, no migration). Existing records read as null = not set. No backfill.
 
 ## 9. API endpoints changed or added
 - `GET /api/v1/audit-log?module&entity&entityId&action&user&from&to&page&limit` — MD (any system) or platform admin.
+- Phase 3: `GET /api/v1/crm/leads?systemType=on_grid|off_grid|hybrid|none`; `POST /crm/leads` and `PATCH /crm/leads/:id` accept `systemType`; CRM dashboard payload adds `systemTypes[]`; lead CSV export appends `SystemType`; Deal Engine form options list `Hybrid`; Hybrid engineering input = `hybridInverterKey/Qty`, `batteryKey/Qty`, `pvModuleKey/Qty` (optional), `balanceOfSystem[]`.
 - `PATCH /api/v1/commercial/approvals/:revisionId/:stage` — rules now workflow 3 (Part C); response unchanged. `GET .../workflow` adds `stages[].signatures`, `missingSigners`, `reasons`, top-level `mdSignoffReasons`, `workflowVersion` 3.
 
 ## 10. Migrations and backfills
@@ -196,6 +200,8 @@ None yet. Rule: additive fields with backward-compatible defaults; no destructiv
 ## 13. Tests executed (baseline)
 - Backend (HEAD 1e7782f, local Mongo): commercial suite — all pass except `commercialWorkflow` (9) and `wonToErpHandover` (2), both pre-existing. CRM/orders/vendor pre-existing failures: changeRequest2Acceptance 1, leadService 4, purchaseInvoicePucCashChangeRequest 1, salesOrderProjectCostJE 10, requisition 4, requisitionInvoiceLinking 1 (verified identical on HEAD).
 - Frontend (1e7782f): `tsc -b` clean, `npm run build` OK, `npm run test:unit` 63/63, `npm run test:component` 15/15.
+- Phase 3 regression (30 Nov, local Mongo, one DB per file; every difference re-run on a clean `git archive` of HEAD 706c237): test/commercial, test/crm, test/project, test/golive, test/reports. 55 files fully green incl. dealEnginePermissions 50/50, boqSupplierComparison 19/19, approvalWorkflow3 10/10, hybridLifecycle 7/7. Failures identical on HEAD (pre-existing): commercialWorkflow 9, wonToErpHandover 2, pricingConfigSalesLimits 1 (R8 expects the S&C Director to save the pricing config - superseded by "Pricing Configuration MD-only"), pvModuleSpecs 1 (expects Technical refused on the Price Book - superseded by B3), ratesMatrix 1 (same pricing-config rule), supplierApproval 1, workbookImport 1, changeRequest2Acceptance 1, leadService 4, golive/acceptanceScenarios 6 (8.1.x go-live role rules superseded by 30 Nov). Rewrite these superseded expectations in Phase 9. One test changed by Phase 3: `crm/performanceReportService` now checks the last-touch export columns by position (the new `SystemType` column is appended) - 8/8.
+- Phase 3 frontend: `tsc -b` clean, `npm run build` OK, `test:unit` 63/63, `test:component` 19/19 (adds `hybrid-form.test.tsx`).
 
 ## 14. Tests not yet executed / to rewrite
 Tests that encode the SUPERSEDED 26 Nov / go-live rules and must be rewritten to Part B3/C (do not delete their intent - adapt the expected roles):
@@ -219,6 +225,7 @@ No new ones yet. Tests use `TEST_DB_URI=mongodb://127.0.0.1:27017/<db>?replicaSe
 - Backend `.env` points at PRODUCTION Atlas and `server/config/env.js` loads it with `override: true`. **Never run `server.js` or `server/scripts/*` locally** — they reach production. Use local Mongo only.
 - Never run `server/test/portal/systemAccess.test.js`.
 - Never commit: `.env`, `reports & requirments/`, `xlsx data/`, the staged `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic CSV at the repo root. Commit with explicit paths.
+- Phase 3 (Hybrid) go-live step for an admin: create an active ERP Sector named exactly "Hybrid" before the first Hybrid deal is marked Won (otherwise its ERP handover is refused with "\"Hybrid\" is not a valid sector" and can be retried after). Optionally create `Hybrid Inverter` Price Book items with a price.
 - 30 Nov 2026: the user asked to push each completed phase to `main` (pushes may trigger the hosting deploy from `main`). No other deploy action, no destructive cleanup, without explicit approval.
 
 ## 19. Exact next steps
@@ -252,4 +259,5 @@ Matrix targets (`utils/commercial/dealEnginePermissions.js`): pricingPolicy → 
 - **D-9 CRM quotation and Request Proposal:** sending a CRM quotation used to move the lead to "Proposal sent" for the sender. With the 30 Nov meaning (the Technical Engineer requests the Deal Engine proposal), the quote is still sent and recorded, but the lead moves only when the sender may make that move (manager or the assigned Technical Engineer); otherwise it stays with the reason on its timeline.
 - **D-10 Tax settings permissions:** no ERP permission resource for taxes exists; managing taxes = ERP admin role, platform admin, or an MD membership; reading = any ERP user (forms need the rates).
 - **D-11 Cash module source:** the Cash list is read from the ledger (cash/bank account lines of posted entries) instead of Payment documents, so every cash movement appears exactly once with the account it used.
+- **D-12 Hybrid without sizing rules:** until the MD approves hybrid sizing rules, a Hybrid revision is a manual Price Book selection plus engineer-typed balance-of-system lines; nothing is estimated (kWp is only modules × Pmax when PV is picked) and no feasibility is produced. The ERP sector "Hybrid" is created by an admin (not seeded) because sectors are admin-managed and creating production records was not approved.
 - **D-6 Taxes module:** none exists; build a `Tax` configuration model (VAT entries mirror company settings; WHT rates configurable) and replace the PO's hard-coded 0/1/3/5 enum with configured rates while keeping old values valid.

@@ -433,6 +433,93 @@ function buildPumpingBoqLines({ pump, motor, module_, strings, dcCable, submersi
   ];
 }
 
+/**
+ * Hybrid (30 Nov 2026): a first-class system type, but there are NO approved hybrid sizing rules yet.
+ * So nothing is sized or estimated here: the engineer picks the hybrid inverter and the lithium battery
+ * (and optionally the PV modules) from the Price Book and enters every quantity; any other line
+ * (mounting, cables, installation...) is typed by the engineer as a balance-of-system line. Prices come
+ * from the Price Book exactly like every other category (supplier comparison included). An item with
+ * no usable price refuses the calculation - a missing price is never treated as zero. Feasibility is
+ * not calculated for Hybrid (computeFeasibility returns null) and the result says so.
+ */
+const HYBRID_PICKS = [
+  { keyField: 'hybridInverterKey', qtyField: 'hybridInverterQty', component: 'Hybrid Inverter', categories: ['Hybrid Inverter'], label: 'hybrid inverter', required: true },
+  { keyField: 'batteryKey', qtyField: 'batteryQty', component: 'Lithium Battery', categories: ['Lithium Batteries'], label: 'lithium battery', required: true },
+  { keyField: 'pvModuleKey', qtyField: 'pvModuleQty', component: 'Solar PV Modules', categories: ['PV Modules'], label: 'PV module', required: false },
+];
+const MAX_HYBRID_BOS_LINES = 30;
+
+function positiveQty(v) {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null;
+}
+
+async function runHybrid({ engineeringInput = {}, manualOverrides }) {
+  const ei = engineeringInput || {};
+  const lines = [];
+  const picked = {};
+  let no = 1;
+  for (const pick of HYBRID_PICKS) {
+    const key = ei[pick.keyField];
+    if (!key) {
+      if (pick.required) throw new ApiError(`Select the ${pick.label} from the Price Book (Hybrid has no automatic sizing yet).`, 400);
+      continue;
+    }
+    const qty = positiveQty(ei[pick.qtyField]);
+    if (qty == null) throw new ApiError(`Enter the ${pick.label} quantity (a number above 0).`, 400);
+    const item = await priceBook.getItemByKey(key);
+    if (!pick.categories.includes(item.category)) throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a ${pick.label}.`, 400);
+    if (!(typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0)) {
+      throw new ApiError(`Price Book item "${item.key}" (${pick.label}) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
+    }
+    picked[pick.component] = { item, qty };
+    lines.push({
+      no: no++, component: pick.component, unit: item.unit || 'pcs', qty, unitPrice: item.unitPrice, total: qty * item.unitPrice,
+      ...linePriceFields(item.priceInfo, item.key),
+      description: `${item.brand || ''} ${item.model || ''} - ${item.spec || ''}`.trim().slice(0, 200),
+    });
+  }
+
+  const bos = Array.isArray(ei.balanceOfSystem) ? ei.balanceOfSystem : [];
+  if (bos.length > MAX_HYBRID_BOS_LINES) throw new ApiError(`At most ${MAX_HYBRID_BOS_LINES} balance-of-system lines.`, 400);
+  const seen = new Set(lines.map(l => l.component));
+  for (const [i, raw] of bos.entries()) {
+    const component = String(raw?.component || '').trim().slice(0, 120);
+    if (!component) throw new ApiError(`Balance-of-system line ${i + 1}: enter a description.`, 400);
+    if (seen.has(component)) throw new ApiError(`Balance-of-system line "${component}" is listed twice - each line needs its own name.`, 400);
+    seen.add(component);
+    const qty = positiveQty(raw.qty);
+    if (qty == null) throw new ApiError(`Balance-of-system line "${component}": enter a quantity above 0.`, 400);
+    const unitPrice = typeof raw.unitPrice === 'string' && raw.unitPrice.trim() !== '' ? Number(raw.unitPrice) : raw.unitPrice;
+    if (!(typeof unitPrice === 'number' && Number.isFinite(unitPrice) && unitPrice > 0)) throw new ApiError(`Balance-of-system line "${component}": enter its unit price (above 0).`, 400);
+    lines.push({ no: no++, component, unit: String(raw.unit || 'lot').slice(0, 20), qty, unitPrice, total: qty * unitPrice, source: 'manual', description: 'Entered by the engineer (no Hybrid sizing rule yet)' });
+  }
+
+  const finalLines = applyManualOverrides(lines, manualOverrides);
+  const boqTotal = finalLines.reduce((s, l) => s + (l.total || 0), 0);
+  const inv = picked['Hybrid Inverter'];
+  const bat = picked['Lithium Battery'];
+  const pv = picked['Solar PV Modules'];
+  const pmaxW = pv ? pv.item.attrs?.pmaxW || pv.item.n1 || null : null;
+  const pvKwp = pv && pmaxW > 0 ? Math.round(((pv.qty * pmaxW) / 1000) * 1000) / 1000 : null;
+  const batteryV = bat.item.attrs?.voltageV ?? bat.item.n1 ?? null;
+  const batteryAh = bat.item.attrs?.capacityAh ?? bat.item.n2 ?? null;
+  return {
+    engineeringResult: {
+      method: 'manual-selection',
+      sizingNote: 'No approved Hybrid sizing rules yet - the hybrid inverter, lithium battery and quantities were selected manually by the engineer. Nothing was calculated or estimated.',
+      feasibilityNote: 'Feasibility (payback / savings) is not calculated for Hybrid systems until the Hybrid rules are approved.',
+      inverter: { key: inv.item.key, qty: inv.qty, ratedKw: inv.item.attrs?.ratedKw ?? null, totalKw: inv.item.attrs?.ratedKw > 0 ? inv.item.attrs.ratedKw * inv.qty : null },
+      battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null },
+      pv: pv ? { key: pv.item.key, qty: pv.qty, pmaxW, kWp: pvKwp } : null,
+      batteryLineTotal: finalLines.find(l => l.component === 'Lithium Battery')?.total || 0,
+    },
+    lines: finalLines,
+    boqTotal,
+    kWp: pvKwp,
+  };
+}
+
 async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map() }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
@@ -447,6 +534,7 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));
   if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region }));
   if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
+  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides }));
   // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
   // workbooks (see the implementation plan) - flagged rather than faked.
   throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);
@@ -521,4 +609,4 @@ async function verifyAcCableSizing(revision, project) {
   return { applicable: true, ok: !problems.length, problems };
 }
 
-module.exports = { buildBoq, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };
+module.exports = { buildBoq, runHybrid, priceBoq,computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };

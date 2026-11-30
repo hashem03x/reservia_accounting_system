@@ -212,6 +212,8 @@ const PRICE_INPUT_KEYS = [
   'moduleUnitPrice', 'batteryUnitPrice', 'inverterUnitPrice', 'installationRatePerKwp', 'dcCablePricePerM', 'acCablePricePerM',
   'mc4PricePerPair', 'dcProtectionPrice', 'mountingStructureRatePerKwp', 'earthingRatePerKwp', 'miscRatePerKwp',
   'transportationRatePerKwp', 'contingencyRate', 'profitMarginRate', 'vatRate',
+  // Hybrid (30 Nov 2026): the engineer-typed balance-of-system lines carry unit costs.
+  'balanceOfSystem',
 ];
 // Of those, the ones that are SELLING terms (margin, contingency on the price, VAT), not costs: never
 // shown to or set by a cost-only role (Technical). Every other price input is a COST input.

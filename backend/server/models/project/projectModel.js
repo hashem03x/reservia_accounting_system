@@ -224,6 +224,10 @@ const projectSchema = new Schema(
     // `projectNumber` (sector-based, e.g. AGR-0000005) - the document is explicit both are shown
     // together, not one replacing the other.
     dealProjectNumber: { type: String, trim: true, default: null },
+    // 30 Nov 2026 (A2): the solar system type of a project handed over from a Won deal (On-Grid /
+    // Off-Grid / Hybrid, from the Deal Engine category). null for projects created directly in the ERP
+    // or for other deal types (pumping...); the sector still carries the deal category as before.
+    systemType: { type: String, enum: ['on_grid', 'off_grid', 'hybrid', null], default: null },
     // W12: "If it is not 0, the project is created as DRAFT and the MD is alerted." No literal
     // DRAFT status exists in ProjectStatuses (adding one would touch every status filter/badge in
     // the admin UI for a single automated-handover edge case) - `status: 'on_hold'` is the closest
@@ -285,6 +289,7 @@ projectSchema.index({ projectManager: 1 });
 projectSchema.index({ status: 1 });
 projectSchema.index({ createdAt: 1 });
 projectSchema.index({ sector: 1 });
+projectSchema.index({ systemType: 1 });
 projectSchema.index({ customer: 1 });
 projectSchema.index({ 'averageCostLines.account': 1 });
 

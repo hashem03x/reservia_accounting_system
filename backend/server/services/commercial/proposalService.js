@@ -50,6 +50,8 @@ function systemWords(project, revision) {
   switch (project.category) {
     case 'Off-Grid':
       return { title: 'off-grid solar PV system with battery storage, supply and installation', noun: 'off-grid solar PV system' };
+    case 'Hybrid':
+      return { title: 'hybrid solar PV system with hybrid inverter and lithium battery storage, supply and installation', noun: 'hybrid solar PV system' };
     case 'Agriculture Pumping':
       return { title: 'solar water pumping system, supply and installation', noun: 'solar water pumping system' };
     case 'Utility Scale':
@@ -284,4 +286,4 @@ async function releaseCheck(revisionId) {
   return { blockers: releaseBlockers(revision), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
 }
 
-module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers };
+module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords };

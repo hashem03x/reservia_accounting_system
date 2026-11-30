@@ -228,7 +228,8 @@ maybeTest('item 4: Performance groups leads by first-touch Source with the Last 
   assert.ok((await performanceReportService.getPerformance({ year: 2026, month: 11 })).sources, 'getPerformance includes the section');
 
   const { buildLeadExportRows, HEADERS } = require('../../services/crm/leadExportService');
-  assert.deepEqual(HEADERS.slice(-3), ['LastTouchSource', 'LastTouchCampaign', 'LastTouchAt']);
+  // Columns are only ever appended: the last-touch columns keep positions 16-18 (A2 later appended SystemType).
+  assert.deepEqual(HEADERS.slice(16, 19), ['LastTouchSource', 'LastTouchCampaign', 'LastTouchAt']);
   assert.equal(HEADERS.indexOf('Source'), 5, 'existing columns keep their positions');
   const rows = await buildLeadExportRows({ _id: organicThenAd._id });
   const row = Object.fromEntries(HEADERS.map((h, i) => [h, rows[0][i]]));

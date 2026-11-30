@@ -6,6 +6,7 @@ import { canView, projectTabAccess } from "../../../_shared/dealEnginePermission
 import OnGridForm from "./on-grid-form";
 import OffGridForm from "./off-grid-form";
 import PumpingForm from "./pumping-form";
+import HybridForm from "./hybrid-form";
 import DesignChecks from "./design-checks";
 
 // Dispatches to the right dynamic engineering form for the project's category - each category's
@@ -41,6 +42,9 @@ export default function EngineeringTab({ project, revision, onSaved }: { project
   }
   if (project.category === "Off-Grid") {
     return <OffGridForm project={project} revision={revision} onSaved={onSaved} />;
+  }
+  if (project.category === "Hybrid") {
+    return <HybridForm project={project} revision={revision} onSaved={onSaved} />;
   }
   if (project.category === "Agriculture Pumping") {
     return <PumpingForm project={project} revision={revision} onSaved={onSaved} />;

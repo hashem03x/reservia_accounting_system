@@ -33,6 +33,12 @@ const ENGINE_SPECS = {
     { key: 'ratedKw', label: 'Rated AC power', unit: 'kW', required: true, positive: true },
     { key: 'batteryVoltageV', label: 'Battery (DC) voltage', unit: 'V', required: false, positive: true },
   ],
+  // Hybrid (30 Nov 2026): picked MANUALLY by the engineer (boqService.js#runHybrid) - no sizing rule
+  // reads these yet, so they are informative only and never make an item incomplete.
+  'Hybrid Inverter': [
+    { key: 'ratedKw', label: 'Rated AC power', unit: 'kW', required: false, positive: true },
+    { key: 'batteryVoltageV', label: 'Battery (DC) voltage', unit: 'V', required: false, positive: true },
+  ],
   'Lithium Batteries': [
     { key: 'voltageV', label: 'Nominal voltage', unit: 'V', required: true, positive: true },
     { key: 'capacityAh', label: 'Capacity', unit: 'Ah', required: true, positive: true },

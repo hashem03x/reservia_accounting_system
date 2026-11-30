@@ -11,6 +11,7 @@ const { getNextProjectCode } = require('../commercial/projectCodeService');
 const { ensureDealIdentifiers } = require('../commercial/dealNumberService');
 const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { regionForGovernorate } = require('../../utils/commercial/regions');
+const { SYSTEM_TYPE_TO_CATEGORY } = require('../../utils/commercial/constants');
 const wonToErpService = require('./wonToErpService');
 
 // Reservia - the CRM -> Commercial handoff (QA finding B5; Developer Brief 6.1; handover section 4).
@@ -71,8 +72,19 @@ async function findLinkedProject(lead) {
 }
 
 /** Builds the new project's header from the lead. Throws an actionable ApiError when the lead lacks what Commercial needs. */
+/**
+ * The Deal Engine category of a lead (30 Nov 2026): the lead's own system type (On-Grid / Off-Grid /
+ * Hybrid) wins when set, so a Hybrid lead always opens as a Hybrid (HYB) project; without one the
+ * segment mapping decides, as before. The sub-type always comes from the segment.
+ */
+function sectorForLead(lead) {
+  const bySegment = SEGMENT_TO_SECTOR[lead.segment] || SEGMENT_TO_SECTOR.unknown;
+  const fromType = lead.systemType ? SYSTEM_TYPE_TO_CATEGORY[lead.systemType] : null;
+  return fromType ? { category: fromType, subCategory: bySegment.subCategory } : bySegment;
+}
+
 function projectHeaderFromLead(lead, { cityRegions = null } = {}) {
-  const sector = SEGMENT_TO_SECTOR[lead.segment] || SEGMENT_TO_SECTOR.unknown;
+  const sector = sectorForLead(lead);
   if (!lead.name || !String(lead.name).trim()) {
     throw new ApiError('The lead has no customer name - add the name on the lead, then retry the Deal Engine sync.', 400);
   }
@@ -415,6 +427,6 @@ async function onStageChanged(leadId, from, to, { userId = null } = {}) {
 }
 
 module.exports = {
-  syncLeadEvent, retrySync, onStageChanged, ensureProjectForLead, projectHeaderFromLead, erpBudgetFromRevision,
+  syncLeadEvent, retrySync, onStageChanged, ensureProjectForLead, projectHeaderFromLead, sectorForLead, erpBudgetFromRevision,
   eventForStage, SEGMENT_TO_SECTOR, syncProjectNameFromLead, wonReadiness, wonGateBlockerFor,
 };

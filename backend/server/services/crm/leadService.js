@@ -156,6 +156,7 @@ async function intakeLead(input, { userId = null, autoAssign = false, skipRepeat
             phoneE164,
             email: input.email || null,
             segment: input.segment || 'unknown',
+            systemType: input.systemType || null,
             governorate: input.governorate || null,
             // Change Request 1: a WhatsApp lead with no explicit source (the normal case - the
             // validator never requires one for this channel, see leadValidators.js) falls back to
@@ -340,8 +341,8 @@ async function reopenLostOnRepeat(lead, input, { userId = null } = {}) {
 
 // Fields a CRM user may correct on an existing lead (CRM Changes Required, item 1: the governorate
 // must be settable after intake so a failed Deal Engine sync can be fixed and retried).
-const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'monthlyBillEgp', 'systemSizeKwp', 'partnerName'];
-const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', partnerName: 'Partner' };
+const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'systemType', 'monthlyBillEgp', 'systemSizeKwp', 'partnerName'];
+const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', systemType: 'System type', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', partnerName: 'Partner' };
 
 /** Updates a lead's contact / qualification details and records every change on the timeline. */
 async function updateLeadDetails(leadId, input, { userId = null } = {}) {
@@ -364,6 +365,19 @@ async function updateLeadDetails(leadId, input, { userId = null } = {}) {
   if (!changes.length) return shapeLead(lead);
   await lead.save();
   await Activity.create({ lead: lead._id, type: 'system', body: `Lead details updated. ${changes.join('; ')}.`, author: userId });
+  // A2: a system type changed after the Deal Engine project exists does not silently re-type the deal
+  // (its engineering inputs belong to the original category) - the timeline says what to do instead.
+  if (input.systemType !== undefined && lead.commercial?.project) {
+    // eslint-disable-next-line global-require
+    const { sectorForLead } = require('./commercialHandoffService');
+    // eslint-disable-next-line global-require
+    const CommercialProject = require('../../models/commercial/commercialProjectModel');
+    const project = await CommercialProject.findById(lead.commercial.project).select('category projectCode').lean();
+    const wanted = sectorForLead(lead).category;
+    if (project && project.category !== wanted) {
+      await Activity.create({ lead: lead._id, type: 'system', body: `The system type changed, but Deal Engine project ${project.projectCode} is still ${project.category}. Change its category on the project (or duplicate it into ${wanted} if it already has a revision).`, author: userId });
+    }
+  }
   // Pending Fixes item 5: a renamed lead's Deal Engine project name follows it. Never fails the
   // edit itself - same "sync failures are recorded, not thrown" convention as the rest of this handoff.
   if (nameChanged && lead.name) {

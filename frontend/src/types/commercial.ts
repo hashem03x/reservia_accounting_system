@@ -8,14 +8,15 @@
 // Developer Pack's roles matrix (section 5.2/5.4).
 export type CommercialRole = "md" | "commercial_director" | "sales" | "technical" | "procurement" | "member" | "bdm" | "marketing";
 
-export type CommercialCategory = "On-Grid C&I" | "Off-Grid" | "Agriculture Pumping" | "Utility Scale" | "Street Lighting" | "Solar Water Heating";
-export const COMMERCIAL_CATEGORIES: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Agriculture Pumping", "Utility Scale", "Street Lighting", "Solar Water Heating"];
+export type CommercialCategory = "On-Grid C&I" | "Off-Grid" | "Hybrid" | "Agriculture Pumping" | "Utility Scale" | "Street Lighting" | "Solar Water Heating";
+export const COMMERCIAL_CATEGORIES: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Hybrid", "Agriculture Pumping", "Utility Scale", "Street Lighting", "Solar Water Heating"];
 
 // Only these 4 categories have a complete engineering/BOQ model in the source workbooks
 // (backend/server/services/commercial/boqService.js) - Street Lighting/Solar Water Heating are
 // selectable (the Price Book has placeholder entries for them) but have no sizing formula, so the
 // UI must say so rather than pretending a calculation ran.
-export const CATEGORIES_WITH_ENGINE: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Agriculture Pumping", "Utility Scale"];
+// Hybrid (30 Nov 2026): no sizing rules yet - its form is a MANUAL Price Book selection (hybrid-form.tsx).
+export const CATEGORIES_WITH_ENGINE: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Hybrid", "Agriculture Pumping", "Utility Scale"];
 
 export type CommercialScope = "Supply & Installation" | "Supply Only" | "Installation Only";
 export const COMMERCIAL_SCOPES: CommercialScope[] = ["Supply & Installation", "Supply Only", "Installation Only"];

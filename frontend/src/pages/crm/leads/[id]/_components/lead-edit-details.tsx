@@ -6,8 +6,8 @@ import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
-import { CRM_FORM_SEGMENTS, CrmLead } from "@/types/crm";
-import { segmentLabel } from "../../../_shared/lead-display";
+import { CRM_FORM_SEGMENTS, CRM_SYSTEM_TYPES, CrmLead } from "@/types/crm";
+import { segmentLabel, systemTypeLabel } from "../../../_shared/lead-display";
 import GovernorateSelect from "../../../_shared/governorate-select";
 
 // CRM Changes Required (12 Nov 2026), item 1: a lead's contact and qualification details can be
@@ -18,7 +18,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
   const { language, translate } = useLanguage();
   const [opened, { open, close }] = useDisclosure();
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
-  const [form, setForm] = useState({ name: "", email: "", governorate: "", segment: "", monthlyBillEgp: "" as string | number, systemSizeKwp: "" as string | number, partnerName: "" });
+  const [form, setForm] = useState({ name: "", email: "", governorate: "", segment: "", systemType: "", monthlyBillEgp: "" as string | number, systemSizeKwp: "" as string | number, partnerName: "" });
 
   useEffect(() => {
     if (!opened) return;
@@ -27,6 +27,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
       email: lead.email || "",
       governorate: lead.governorate || "",
       segment: lead.segment && lead.segment !== "unknown" ? lead.segment : "",
+      systemType: lead.systemType || "",
       monthlyBillEgp: lead.monthlyBillEgp ?? "",
       systemSizeKwp: lead.systemSizeKwp ?? "",
       partnerName: lead.partnerName || "",
@@ -48,6 +49,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
           email: form.email,
           governorate: form.governorate || null,
           ...(form.segment ? { segment: form.segment } : {}),
+          systemType: form.systemType || null,
           monthlyBillEgp: form.monthlyBillEgp === "" ? null : Number(form.monthlyBillEgp),
           systemSizeKwp: form.systemSizeKwp === "" ? null : Number(form.systemSizeKwp),
           partnerName: form.partnerName,
@@ -77,6 +79,14 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
             value={form.segment || null}
             onChange={(v) => set("segment")(v || "")}
             data={CRM_FORM_SEGMENTS.map((s) => ({ value: s, label: segmentLabel(translate)(s) }))}
+          />
+          <Select
+            label={translate("System type", "نوع النظام")}
+            value={form.systemType || null}
+            onChange={(v) => set("systemType")(v || "")}
+            data={CRM_SYSTEM_TYPES.map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
+            description={translate("On-Grid, Off-Grid or Hybrid - decides the Deal Engine category.", "مرتبط بالشبكة أو خارج الشبكة أو هجين - يحدد فئة محرك الصفقات.")}
+            clearable
           />
           <div className="grid grid-cols-2 gap-3">
             <NumberInput label={translate("Monthly bill - EGP", "الفاتورة الشهرية - جنيه")} value={form.monthlyBillEgp} onChange={set("monthlyBillEgp")} min={0} />

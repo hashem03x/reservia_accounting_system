@@ -1,0 +1,255 @@
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const mongoose = require('mongoose');
+
+// Hybrid as a first-class system type (30 Nov 2026, A2): CRM lead -> Deal Engine project (HYB code,
+// category Hybrid) -> manual BOQ from the Price Book (no sizing, no feasibility, a missing price is
+// never 0) -> Won -> ERP project (sector Hybrid, systemType hybrid). Also the CRM pieces: lead filter
+// field, export column, dashboard breakdown and the edit timeline. LOCAL MongoDB replica set only
+// (the ERP handover runs in a transaction) - self-skips without TEST_DB_URI.
+
+const DB_URI = process.env.TEST_DB_URI;
+const RUN = !!DB_URI;
+const maybeTest = RUN ? test : test.skip;
+
+const sendEmailPath = require.resolve('../../utils/sendEmail');
+require.cache[sendEmailPath] = { id: sendEmailPath, filename: sendEmailPath, loaded: true, exports: async () => {} };
+
+let Lead, Activity, User, MaterialItem, CommercialProject, CommercialRevision, CommercialProposal, Project, Sector, ChartOfAccount;
+let handoff, revisionService, boqService, wonToErpService, leadService, reportService, leadExport;
+
+before(async () => {
+  if (!RUN) return;
+  await mongoose.connect(DB_URI);
+  await mongoose.connection.dropDatabase();
+  Lead = require('../../models/crm/leadModel');
+  Activity = require('../../models/crm/activityModel');
+  User = require('../../models/userModel');
+  MaterialItem = require('../../models/commercial/materialItemModel');
+  CommercialProject = require('../../models/commercial/commercialProjectModel');
+  CommercialRevision = require('../../models/commercial/commercialRevisionModel');
+  CommercialProposal = require('../../models/commercial/commercialProposalModel');
+  Project = require('../../models/project/projectModel');
+  Sector = require('../../models/project/sectorModel');
+  ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
+  require('../../models/inventory/productModel');
+  require('../../models/categoryModel');
+  require('../../models/commercial/supplierModel');
+  handoff = require('../../services/crm/commercialHandoffService');
+  revisionService = require('../../services/commercial/revisionService');
+  boqService = require('../../services/commercial/boqService');
+  wonToErpService = require('../../services/crm/wonToErpService');
+  leadService = require('../../services/crm/leadService');
+  reportService = require('../../services/crm/reportService');
+  leadExport = require('../../services/crm/leadExportService');
+  await Promise.all([Lead.init(), User.init(), MaterialItem.init(), CommercialProject.init(), CommercialRevision.init(), CommercialProposal.init(), Project.init(), Sector.init(), ChartOfAccount.init(), Activity.init()]);
+});
+
+after(async () => {
+  if (!RUN) return;
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+
+beforeEach(async () => {
+  if (!RUN) return;
+  const names = (await mongoose.connection.db.listCollections().toArray()).map(c => c.name);
+  await Promise.all(names.map(n => mongoose.connection.collection(n).deleteMany({})));
+});
+
+let seq = 0;
+async function makeLead(fields = {}) {
+  seq += 1;
+  return Lead.create({
+    refCode: `RSV-HYB-${seq}`, name: `Hybrid Customer ${seq}`, phoneE164: `+2010000${String(seq).padStart(5, '0')}`, channel: 'phone',
+    governorate: 'Cairo', segment: 'villa', replyDueAt: new Date(), ampDeviceId: `dev-${seq}`, ...fields,
+  });
+}
+
+const material = (category, brand, model, unitPrice, attrs = {}, extra = {}) =>
+  MaterialItem.create({ category, brand, model, spec: '', unit: 'pcs', unitPrice, attrs, sourceWorkbook: 'test', sourceSheet: 'test', key: `${brand} | ${model} | `, ...extra });
+
+async function priceBook() {
+  return {
+    inverter: await material('Hybrid Inverter', 'Deye', 'SUN-12K-SG04LP3', 85000, { ratedKw: 12 }),
+    battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100 }),
+    module: await material('PV Modules', 'Jinko', 'JKM575N', 6000, { pmaxW: 575 }),
+    offGridInverter: await material('Off-Grid Inverter', 'Growatt', 'SPF-5000', 30000, { ratedKw: 5 }),
+    unpriced: await material('Hybrid Inverter', 'NoPrice', 'HYB-0', 0, { ratedKw: 5 }),
+  };
+}
+
+// ------------------------------------------------------------------ pure mapping
+
+test('A2: a lead\'s system type decides the Deal Engine category; without one the segment mapping is unchanged', () => {
+  const { sectorForLead } = require('../../services/crm/commercialHandoffService');
+  assert.deepEqual(sectorForLead({ segment: 'villa', systemType: 'hybrid' }), { category: 'Hybrid', subCategory: 'Villa / building' });
+  assert.deepEqual(sectorForLead({ segment: 'farm', systemType: 'off_grid' }), { category: 'Off-Grid', subCategory: 'Farm' });
+  assert.deepEqual(sectorForLead({ segment: 'oil_gas', systemType: 'on_grid' }), { category: 'On-Grid C&I', subCategory: 'O&G camp' });
+  assert.equal(sectorForLead({ segment: 'farm', systemType: null }).category, 'Agriculture Pumping');
+  assert.equal(sectorForLead({ segment: 'oil_gas' }).category, 'Off-Grid');
+  const { CATEGORIES, systemTypeOfCategory } = require('../../utils/commercial/constants');
+  assert.ok(CATEGORIES.includes('Hybrid'));
+  assert.equal(systemTypeOfCategory('Hybrid'), 'hybrid');
+  assert.equal(systemTypeOfCategory('On-Grid C&I'), 'on_grid');
+  assert.equal(systemTypeOfCategory('Agriculture Pumping'), null);
+});
+
+test('A2: the Hybrid balance-of-system lines are a cost input - Sales cannot set them, Technical and MD can, and a form that never showed them keeps the stored ones', () => {
+  const { guardPriceWrites } = require('../../utils/commercial/dealEnginePermissions');
+  const stored = { hybridInverterKey: 'k', balanceOfSystem: [{ component: 'Installation', unit: 'lot', qty: 1, unitPrice: 15000 }] };
+  const changed = { ...stored, balanceOfSystem: [{ component: 'Installation', unit: 'lot', qty: 1, unitPrice: 1 }] };
+  assert.throws(() => guardPriceWrites(['sales'], { engineeringInput: changed, storedInput: stored }), /cost input/);
+  assert.deepEqual(guardPriceWrites(['technical'], { engineeringInput: changed, storedInput: stored }).balanceOfSystem, changed.balanceOfSystem);
+  // Sales recalculating with the field left out keeps the engineer's lines
+  const kept = guardPriceWrites(['sales'], { engineeringInput: { hybridInverterKey: 'k', batteryQty: 3 }, storedInput: stored });
+  assert.deepEqual(kept.balanceOfSystem, stored.balanceOfSystem);
+});
+
+// ------------------------------------------------------------------ BOQ rules
+
+maybeTest('A2: the Hybrid BOQ is built only from what the engineer picked - inverter + battery required, PV and balance-of-system optional, no sizing', async () => {
+  const pb = await priceBook();
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { batteryKey: pb.battery.key, batteryQty: 2 } }), /Select the hybrid inverter/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, hybridInverterQty: 1 } }), /Select the lithium battery/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key, batteryQty: 2 } }), /hybrid inverter quantity/);
+  // an Off-Grid inverter is not a hybrid inverter
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.offGridInverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2 } }), /not a hybrid inverter/);
+  // a 0 / missing price is refused, never priced at 0
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.unpriced.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2 } }), /no valid price/);
+  // a balance-of-system line needs a real price too
+  await assert.rejects(
+    () => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2, balanceOfSystem: [{ component: 'Installation', unit: 'lot', qty: 1, unitPrice: 0 }] } }),
+    /unit price/
+  );
+
+  const built = await boqService.runHybrid({
+    engineeringInput: {
+      hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 3, pvModuleKey: pb.module.key, pvModuleQty: 20,
+      balanceOfSystem: [{ component: 'Installation & Testing', unit: 'lot', qty: 1, unitPrice: 15000 }],
+    },
+    manualOverrides: {},
+  });
+  assert.deepEqual(built.lines.map(l => [l.component, l.qty, l.unitPrice, l.total, l.source]), [
+    ['Hybrid Inverter', 1, 85000, 85000, 'auto'],
+    ['Lithium Battery', 3, 42000, 126000, 'auto'],
+    ['Solar PV Modules', 20, 6000, 120000, 'auto'],
+    ['Installation & Testing', 1, 15000, 15000, 'manual'],
+  ]);
+  assert.equal(built.boqTotal, 346000);
+  assert.equal(built.kWp, 11.5); // 20 x 575 W - a plain product of what was picked, not a sizing
+  assert.equal(built.lines[0].materialItemKey, pb.inverter.key);
+  assert.equal(built.engineeringResult.method, 'manual-selection');
+  assert.equal(built.engineeringResult.battery.totalKwh, 14.4);
+  assert.match(built.engineeringResult.feasibilityNote, /not calculated/);
+});
+
+// ------------------------------------------------------------------ full lifecycle
+
+maybeTest('A2: Hybrid end to end - CRM lead -> HYB Deal Engine project -> manual BOQ revision -> Won -> ERP project typed Hybrid', async () => {
+  const pb = await priceBook();
+  const user = await User.create({ name: 'Hybrid MD', email: 'hyb.md@reservia.test', password: 'x', role: 'operator', type: 'online', systemMemberships: [{ system: 'COMMERCIAL', role: 'md', isActive: true }] });
+  const lead = await makeLead({ systemType: 'hybrid', stage: 'proposal_sent', owner: user._id });
+
+  // CRM -> Deal Engine
+  // the real CRM stage-change sync (what moving the lead to Proposal sent runs)
+  const sync = await handoff.onStageChanged(lead._id, 'site_survey', 'proposal_sent', { userId: user._id });
+  assert.notEqual(sync && sync.ok, false, JSON.stringify(sync));
+  const linked = await Lead.findById(lead._id).lean();
+  assert.equal(linked.commercial.syncStatus, 'synced');
+  const project = await CommercialProject.findById(linked.commercial.project);
+  assert.equal(project.category, 'Hybrid');
+  assert.match(project.projectCode, /^HYB-\d{6}$/);
+  assert.equal(project.subCategory, 'Villa / building');
+  // ONG / OFG numbering untouched and independent
+  const { getNextProjectCode } = require('../../services/commercial/projectCodeService');
+  assert.match(await getNextProjectCode('On-Grid C&I'), /^ONG-000001$/);
+  assert.match(await getNextProjectCode('Off-Grid'), /^OFG-000001$/);
+
+  // Engineering input -> BOQ -> pricing; feasibility explicitly not calculated
+  const revision = await revisionService.createRevision(project._id, {
+    hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2,
+    balanceOfSystem: [{ component: 'Installation & Testing', unit: 'lot', qty: 1, unitPrice: 10000 }],
+  }, { userId: user._id });
+  assert.equal(revision.boqLines.length, 3);
+  assert.equal(revision.boqLines.reduce((s, l) => s + l.total, 0), 85000 + 84000 + 10000);
+  assert.ok(revision.pricing.netExclVat > 179000, 'priced by the standard commercial stack');
+  assert.equal(revision.feasibility ?? null, null);
+  assert.equal(revision.engineeringResult.method, 'manual-selection');
+
+  // Proposal wording
+  const proposalService = require('../../services/commercial/proposalService');
+  assert.match(proposalService.systemWords(project, revision).title, /^hybrid solar PV system with hybrid inverter and lithium battery storage/);
+
+  // Won -> ERP
+  await Sector.create({ name: 'Hybrid', isActive: true });
+  await ChartOfAccount.create([
+    { code: 'HY-RM', name: 'Raw Materials', type: 'cogs' },
+    { code: 'HY-LW', name: 'Labour Wages', type: 'cogs' },
+    { code: 'HY-FL', name: 'Fuel & Logistics', type: 'cogs' },
+  ]);
+  const fresh = await CommercialProject.findById(project._id);
+  fresh.outcome = 'Won';
+  fresh.currentRevision = revision._id;
+  await fresh.save();
+  await CommercialProposal.create({
+    revision: revision._id, project: project._id, version: 1, proposalNumber: `${fresh.dealNumber}-P01`, validUntil: new Date(Date.now() + 86400000),
+    boqLinesSnapshot: revision.boqLines, pricingSnapshot: revision.pricing, issuedBy: user._id,
+  });
+  const { erpProject } = await wonToErpService.createErpProjectForWonDeal(project._id, { userId: user._id });
+  assert.equal(erpProject.systemType, 'hybrid');
+  assert.equal(erpProject.sector, 'Hybrid');
+  assert.match(erpProject.projectNumber, /^HYB-\d{7}$/);
+  assert.equal(erpProject.crmLeadNumber, lead.refCode);
+  assert.equal(await Project.countDocuments({ systemType: 'hybrid' }), 1, 'ERP projects can be listed by system type');
+});
+
+maybeTest('A2: without a "Hybrid" ERP sector the Won handover refuses clearly and creates nothing (sectors stay admin-managed)', async () => {
+  const user = await User.create({ name: 'No Sector', email: 'hyb.nosector@reservia.test', password: 'x', role: 'operator', type: 'online' });
+  const customer = await User.create({ name: 'Cust', phone: '01200000555', role: 'user', isOffline: true, type: 'offline' });
+  const project = await CommercialProject.create({ projectCode: 'HYB-000099', name: 'Hybrid no sector', customer: customer._id, country: 'Egypt', category: 'Hybrid', dealNumber: 'DEAL-HYB-0099', outcome: 'Won' });
+  const revision = await CommercialRevision.create({ project: project._id, revisionNumber: 1, pricing: { netExclVat: 50000 } });
+  project.currentRevision = revision._id;
+  await project.save();
+  await CommercialProposal.create({ revision: revision._id, project: project._id, version: 1, proposalNumber: 'DEAL-HYB-0099-P01', validUntil: new Date(Date.now() + 86400000), boqLinesSnapshot: [], pricingSnapshot: revision.pricing, issuedBy: user._id });
+  await assert.rejects(() => wonToErpService.createErpProjectForWonDeal(project._id, { userId: user._id }), /"Hybrid" is not a valid sector/);
+  assert.equal(await Project.countDocuments({}), 0);
+});
+
+// ------------------------------------------------------------------ CRM
+
+maybeTest('A2: CRM - system type is editable (timeline), exported, and broken down on the dashboard', async () => {
+  const a = await makeLead({ systemType: 'hybrid', valueEgp: 500000 });
+  const b = await makeLead({ systemType: 'hybrid', stage: 'won', valueEgp: 300000 });
+  await makeLead({ systemType: 'on_grid', valueEgp: 100000 });
+  const d = await makeLead({});
+
+  const updated = await leadService.updateLeadDetails(d._id, { systemType: 'off_grid' }, { userId: null });
+  assert.equal(updated.systemType, 'off_grid');
+  const note = await Activity.findOne({ lead: d._id, type: 'system' }).lean();
+  assert.match(note.body, /System type: \(empty\) -> off_grid/);
+
+  const block = await reportService.getSystemTypeBlock({});
+  const hybrid = block.find(r => r.systemType === 'hybrid');
+  assert.deepEqual(hybrid, { systemType: 'hybrid', open: 1, openValueEgp: 500000, won: 1, wonValueEgp: 300000, lost: 0 });
+  assert.equal(block.find(r => r.systemType === 'off_grid').open, 1);
+  assert.equal(block.find(r => r.systemType === 'none').open, 0);
+
+  assert.equal(leadExport.HEADERS[leadExport.HEADERS.length - 1], 'SystemType', 'appended, never inserted');
+  const rows = await leadExport.buildLeadExportRows({ _id: { $in: [a._id, b._id] } });
+  assert.deepEqual(rows.map(r => r[r.length - 1]), ['Hybrid', 'Hybrid']);
+
+  // the schema refuses an unknown type
+  await assert.rejects(() => makeLead({ systemType: 'solar_thermal' }), /systemType/);
+});
+
+maybeTest('A2: changing the system type after the Deal Engine project exists never re-types the deal silently - the timeline says what to do', async () => {
+  const lead = await makeLead({ systemType: 'on_grid' });
+  const { project } = await handoff.ensureProjectForLead(lead, { userId: null });
+  assert.equal(project.category, 'On-Grid C&I');
+  await Lead.updateOne({ _id: lead._id }, { $set: { commercial: { project: project._id } } });
+  await leadService.updateLeadDetails(lead._id, { systemType: 'hybrid' }, { userId: null });
+  assert.equal((await CommercialProject.findById(project._id).lean()).category, 'On-Grid C&I');
+  const notes = await Activity.find({ lead: lead._id, type: 'system' }).lean();
+  assert.ok(notes.some(n => /still On-Grid C&I/.test(n.body) && /Hybrid/.test(n.body)), notes.map(n => n.body).join(' | '));
+});

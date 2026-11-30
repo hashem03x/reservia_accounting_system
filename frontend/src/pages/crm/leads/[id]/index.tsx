@@ -24,7 +24,7 @@ import { outlineIcons } from "@/components/icons";
 import TruncatedText from "@/components/ui/truncated-text";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import { crmStageLabel, stageBadgeColor } from "../../_shared/stage";
-import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements } from "../../_shared/lead-display";
+import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements, systemTypeLabel } from "../../_shared/lead-display";
 import { formatCairoDateTime, formatFollowUpDate, isFollowUpOverdue } from "../../_shared/business-date";
 import LeadAttachments from "./_components/lead-attachments";
 
@@ -274,6 +274,7 @@ function InfoCard({
       {lead.email && row(translate("Email", "البريد الإلكتروني"), <TruncatedText text={lead.email} maxWidthClassName="max-w-[180px]" />)}
       {row(translate("Channel", "القناة"), channelLabel(translate)(lead.channel))}
       {row(translate("Segment", "القطاع"), segmentLabel(translate)(lead.segment))}
+      {row(translate("System type", "نوع النظام"), systemTypeLabel(translate)(lead.systemType))}
       {row(translate("Source", "المصدر"), lead.source)}
       {campaign && row(translate("Campaign", "الحملة"), <TruncatedText text={campaign} maxWidthClassName="max-w-[180px]" />)}
       {row(translate("Governorate", "المحافظة"), lead.governorate || "-")}

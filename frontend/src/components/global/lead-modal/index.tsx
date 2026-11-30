@@ -3,11 +3,11 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
-import { CRM_CHANNELS, CRM_FORM_SEGMENTS, CRM_GOVERNORATES, CRM_SOURCES, CrmChannel, CrmLead, CrmRole, CrmSegment, CrmSource } from "@/types/crm";
+import { CRM_CHANNELS, CRM_FORM_SEGMENTS, CRM_GOVERNORATES, CRM_SOURCES, CRM_SYSTEM_TYPES, CrmChannel, CrmLead, CrmRole, CrmSegment, CrmSource, CrmSystemType } from "@/types/crm";
 import { Button, NumberInput, Select, TextInput } from "@mantine/core";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
-import { segmentLabel } from "@/pages/crm/_shared/lead-display";
+import { segmentLabel, systemTypeLabel } from "@/pages/crm/_shared/lead-display";
 
 const CHANNEL_LABELS: Record<CrmChannel, { en: string; ar: string }> = {
   phone: { en: "Phone", ar: "هاتف" },
@@ -43,6 +43,7 @@ export default function LeadModal({
   const [campaign, setCampaign] = useState("");
   const [channel, setChannel] = useState<CrmChannel | "">("");
   const [segment, setSegment] = useState<CrmSegment | "">("");
+  const [systemType, setSystemType] = useState<CrmSystemType | "">("");
   const [source, setSource] = useState<CrmSource | "">("");
   const [governorate, setGovernorate] = useState("");
   const [valueEgp, setValueEgp] = useState<string | number>("");
@@ -67,6 +68,7 @@ export default function LeadModal({
     setCampaign("");
     setChannel("");
     setSegment("");
+    setSystemType("");
     setSource("");
     setGovernorate("");
     setValueEgp("");
@@ -93,6 +95,7 @@ export default function LeadModal({
           campaign: campaign.trim() || undefined,
           channel,
           segment: segment || undefined,
+          systemType: systemType || undefined,
           source: source || undefined,
           governorate: governorate || undefined,
           valueEgp: valueEgp === "" ? undefined : Number(valueEgp),
@@ -143,6 +146,15 @@ export default function LeadModal({
           data={CRM_FORM_SEGMENTS.map((s) => ({ value: s, label: segmentLabel(translate)(s) }))}
           label={translate("Segment (optional)", "القطاع (اختياري)")}
           clearable
+        />
+        <Select
+          value={systemType || null}
+          onChange={(v) => setSystemType((v as CrmSystemType) || "")}
+          data={CRM_SYSTEM_TYPES.map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
+          label={translate("System type (optional)", "نوع النظام (اختياري)")}
+          description={translate("Decides the Deal Engine category (Hybrid opens as an HYB project).", "يحدد فئة محرك الصفقات (الهجين يفتح كمشروع HYB).")}
+          clearable
+          data-testid="lead-system-type"
         />
         <Select
           value={source || null}

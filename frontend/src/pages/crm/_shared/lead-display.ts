@@ -34,7 +34,19 @@ export const SEGMENT_LABELS: Record<string, { en: string; ar: string }> = {
   unknown: { en: "Unknown", ar: "غير محدد" },
 };
 
+export const SYSTEM_TYPE_LABELS: Record<string, { en: string; ar: string }> = {
+  on_grid: { en: "On-Grid", ar: "مرتبط بالشبكة" },
+  off_grid: { en: "Off-Grid", ar: "خارج الشبكة" },
+  hybrid: { en: "Hybrid", ar: "هجين" },
+  none: { en: "Not set", ar: "غير محدد" },
+};
+
 type Translate = (en: string, ar: string) => string;
+
+export const systemTypeLabel = (translate: Translate) => (systemType: string | null | undefined) => {
+  const entry = SYSTEM_TYPE_LABELS[systemType || "none"];
+  return entry ? translate(entry.en, entry.ar) : String(systemType);
+};
 
 export const channelLabel = (translate: Translate) => (channel: string) => {
   const entry = CHANNEL_LABELS[channel];

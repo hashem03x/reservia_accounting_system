@@ -257,11 +257,15 @@ export default function ProjectDetail() {
       {/* Won to ERP Handover, W8/W12: only present on a project created automatically from a Won
           Deal Engine deal - invisible on every normal, manually-created project. */}
       {project.dealNumber && (
-        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <SummaryCard label={translate("Deal Number", "رقم الصفقة")} value={project.dealNumber} />
           <SummaryCard label={translate("Proposal Number", "رقم العرض")} value={project.proposalNumber || "-"} />
           <SummaryCard label={translate("CRM Lead Number", "رقم العميل المحتمل")} value={project.crmLeadNumber || "-"} />
           <SummaryCard label={translate("Deal Project Number", "رقم مشروع الصفقة")} value={project.dealProjectNumber || "-"} />
+          <SummaryCard
+            label={translate("System Type", "نوع النظام")}
+            value={project.systemType === "hybrid" ? translate("Hybrid", "هجين") : project.systemType === "off_grid" ? translate("Off-Grid", "خارج الشبكة") : project.systemType === "on_grid" ? translate("On-Grid", "مرتبط بالشبكة") : "-"}
+          />
         </div>
       )}
       {project.budgetCheck && !project.budgetCheck.balanced && (

@@ -2,6 +2,7 @@
 
 const Lead = require('../../models/crm/leadModel');
 const { toDateOnly } = require('../../utils/crm/businessDate');
+const { SYSTEM_TYPE_LABELS } = require('../../utils/crm/constants');
 
 // Reservia CRM - weekly Marketing Dashboard CSV export (Developer Brief: "weekly CSV export...
 // Arabic/UTF-8... formula-injection protection"). Reuses utils/exportToCsv.js (the same BOM +
@@ -33,7 +34,7 @@ function sanitizeCell(value) {
 // position keep working. FollowUpAt is a calendar date (YYYY-MM-DD), never a timestamp.
 // CRM Changes Required (12 Nov 2026), item 4: Source/Campaign stay the FIRST touch; the last touch is
 // appended as its own columns.
-const HEADERS = ['RefCode', 'Name', 'Phone', 'Channel', 'Segment', 'Source', 'Governorate', 'Stage', 'Owner', 'ValueEgp', 'CreatedAt', 'FirstReplyAt', 'FollowUpAt', 'Email', 'Campaign', 'SubmittedAt', 'LastTouchSource', 'LastTouchCampaign', 'LastTouchAt'];
+const HEADERS = ['RefCode', 'Name', 'Phone', 'Channel', 'Segment', 'Source', 'Governorate', 'Stage', 'Owner', 'ValueEgp', 'CreatedAt', 'FirstReplyAt', 'FollowUpAt', 'Email', 'Campaign', 'SubmittedAt', 'LastTouchSource', 'LastTouchCampaign', 'LastTouchAt', 'SystemType'];
 
 const isoDate = d => (d ? new Date(d).toISOString() : '');
 // `.lean()` skips the model's caster, so a not-yet-migrated legacy Date is converted here too.
@@ -60,6 +61,7 @@ function rowFor(lead) {
     sanitizeCell(lead.lastTouch?.source),
     sanitizeCell(lead.lastTouch?.campaign || lead.lastTouch?.utmCampaign),
     isoDate(lead.lastTouch?.at),
+    sanitizeCell(SYSTEM_TYPE_LABELS[lead.systemType] || ''),
   ];
 }
 

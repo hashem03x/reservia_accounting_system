@@ -16,7 +16,7 @@ import ErrorSection from "@/components/ui/sections/error";
 import { outlineIcons } from "@/components/icons";
 import { CrmDashboard, CrmRole } from "@/types/crm";
 import { crmStageLabel } from "../_shared/stage";
-import { segmentLabel } from "../_shared/lead-display";
+import { segmentLabel, systemTypeLabel } from "../_shared/lead-display";
 import TargetsModal from "./_components/targets-modal";
 
 // Brand colors (acceptance report section 4).
@@ -364,6 +364,41 @@ export default function CrmDashboardPage() {
                 </Table.ScrollContainer>
               </section>
             </div>
+
+            {/* A2: leads by system type (On-Grid / Off-Grid / Hybrid / not set). */}
+            {data.systemTypes && (
+              <section className="rounded-lg border border-gray-100 p-2.5" data-testid="crm-system-types">
+                <h3 className="mb-2 text-sm font-semibold" style={{ color: TITLE }}>
+                  {translate("By system type", "حسب نوع النظام")}
+                </h3>
+                <Table.ScrollContainer minWidth={380}>
+                  <Table verticalSpacing={2} fz="xs">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>{translate("System type", "نوع النظام")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Open", "مفتوح")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Open value", "القيمة المفتوحة")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Won", "مكسوب")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Won value", "قيمة المكسوب")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Lost", "مفقود")}</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {data.systemTypes.map((r) => (
+                        <Table.Tr key={r.systemType}>
+                          <Table.Td>{systemTypeLabel(translate)(r.systemType)}</Table.Td>
+                          <Table.Td className="text-right">{r.open}</Table.Td>
+                          <Table.Td className="text-right">{formatAmount(r.openValueEgp, translations.currency)}</Table.Td>
+                          <Table.Td className="text-right">{r.won}</Table.Td>
+                          <Table.Td className="text-right">{formatAmount(r.wonValueEgp, translations.currency)}</Table.Td>
+                          <Table.Td className="text-right">{r.lost}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
+              </section>
+            )}
 
             {/* Team totals (Change Request 1, Feature 3) - the SAME org-wide reconciliation figures
                 the Pipeline board shows, surfaced here whenever this view is scoped to a single

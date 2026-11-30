@@ -14,6 +14,7 @@ const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { getNextProjectNumber } = require('../project/projectNumberService');
 const { resolveProjectSector } = require('../project/sectorService');
 const pricingConfigService = require('../commercial/pricingConfigService');
+const { systemTypeOfCategory } = require('../../utils/commercial/constants');
 
 // Won to ERP Handover, Changes Required (19 Nov 2026), W6-W14. The ERP project page already has
 // the right place for a budget (Average Cost) and a BOQ comparison (Raw Materials, BOQ Price vs
@@ -319,6 +320,8 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
             proposalNumber: proposal.proposalNumber,
             crmLeadNumber: project.crmLeadRef || null,
             dealProjectNumber,
+            // A2: On-Grid / Off-Grid / Hybrid carried from the Deal Engine category (null for the others).
+            systemType: systemTypeOfCategory(project.category),
             budgetCheck,
             createdBy: userId,
           },

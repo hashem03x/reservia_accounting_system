@@ -19,6 +19,11 @@ export const CRM_SEGMENTS: CrmSegment[] = ["villa", "compound", "farm", "oil_gas
 // actively picks from a dropdown.
 export const CRM_FORM_SEGMENTS: CrmSegment[] = ["villa", "compound", "farm", "oil_gas", "factory", "services", "other"];
 
+// 30 Nov 2026 (A2): the solar system type (backend utils/crm/constants.js SYSTEM_TYPES) - decides the
+// Deal Engine category (Hybrid -> HYB) and carries to the Won deal and the ERP project. null = not set.
+export type CrmSystemType = "on_grid" | "off_grid" | "hybrid";
+export const CRM_SYSTEM_TYPES: CrmSystemType[] = ["on_grid", "off_grid", "hybrid"];
+
 // Fixed marketing-source list (acceptance report finding 4; extended by Change Request 1, Feature
 // 4: adds TikTok and splits Direct out of Organic) - mirrors backend/server/utils/crm/constants.js's
 // SOURCES exactly. The Lead.source field itself stays free text server-side (so historical values
@@ -144,6 +149,7 @@ export type CrmLead = {
   name: string | null;
   phoneE164: string;
   segment: CrmSegment;
+  systemType?: CrmSystemType | null;
   governorate: string | null;
   source: string;
   channel: CrmChannel;
@@ -340,6 +346,8 @@ export type CrmDashboard = {
   wonLost: CrmDashboardWonLost;
   thisWeek: CrmDashboardThisWeek;
   team: CrmTeamTotals | null;
+  // A2: by system type (always on_grid, off_grid, hybrid, none). Absent from an older backend.
+  systemTypes?: { systemType: CrmSystemType | "none"; open: number; openValueEgp: number; won: number; wonValueEgp: number; lost: number }[];
 };
 
 // ===================== Performance tab (acceptance report section 5) =====================

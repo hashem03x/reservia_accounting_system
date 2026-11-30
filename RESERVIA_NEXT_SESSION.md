@@ -4,26 +4,24 @@
 
 ## Current repository state
 - Repo: `d:\hashem\work\Reservia\Reservia Portal` (git root), branch `main`.
-- Phases 1-2 pushed to main as `b17fa7f` (30 Nov 2026). The user asked (30 Nov): **push each completed phase to `main`**, do not only commit locally. Still: no production deploy actions, no destructive cleanup.
+- Pushed to main (30 Nov 2026): Phases 1-2 (`b17fa7f`), Withholding Tax + Cash (`706c237`), Phase 3 Hybrid (this session's commit - see `git log`). The user asked: **push each completed phase to `main`**, do not only commit locally. Still: no production deploy actions, no destructive cleanup.
 - Pre-existing staged files that must NEVER be committed: `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic-named CSV at the repo root. Always commit with explicit paths.
 
 ## Current phase
-Phases 0-2 done and pushed (`b17fa7f`). Withholding Tax (Phases 7-8) and the Cash module changes are done (see handoff). Next: Phase 3 - Hybrid.
+Phases 0-3, 7-8 and the Cash module are done and pushed. Next: Phase 4 - Deal Engine per-line pricing (A3) + per-person sales limits.
 
 ## Completed in the last session
-- Phase 0: specs read, architecture mapped, decisions D-1..D-9 (handoff section 20).
-- Phase 1: generic audit log (+ GET /api/v1/audit-log), approval workflow 3 (Part C), Deal Engine B3 cost/selling split (backend + frontend), Pricing Configuration MD-only, proposal print/issue rules.
-- Phase 2: CRM mandatory Handled by, Request Proposal rename, technical task + stage ownership, Sales/Technical scoping, Performance/Integrations/Dashboard access, quotation D-9, audit.
-- Superseded tests rewritten to the 30 Nov rules; all suites at HEAD baseline (handoff section 13/14).
+- Phase 3 Hybrid (A2): CRM lead `systemType` (form, edit, filter, list column, export, dashboard), lead system type -> Deal Engine category (`sectorForLead`), category `Hybrid` with code `HYB-NNNNNN`, manual Hybrid BOQ (`boqService.runHybrid` - Price Book picks + typed quantities + balance-of-system lines, no sizing, no feasibility, missing price refused), proposal wording, ERP `Project.systemType` from the Won deal. Tests: `server/test/commercial/hybridLifecycle.test.js` 7/7, frontend `hybrid-form.test.tsx` 3/3. Decision D-12.
+- Go-live note for an admin: create the ERP Sector "Hybrid" before the first Hybrid Won (handoff section 18).
 
 ## What remains
-Phases 3-10 (handoff section 2). Phase 4 also owns the per-person sales approval limits.
+Phases 4, 5, 6, 9, 10 (handoff section 2). Phase 4 also owns the per-person sales approval limits.
 
 ## Files to inspect first
 1. `RESERVIA_IMPLEMENTATION_HANDOFF.md` (sections 1, 2, 11, 20)
-2. `backend/server/utils/commercial/dealEnginePermissions.js`
-3. `backend/server/services/commercial/approvalService.js`
-4. `backend/server/utils/crm/stageRules.js`, `backend/server/services/crm/leadService.js`
+2. `backend/server/services/commercial/commercialPricingService.js`, `boqService.js#priceBoq`, `revisionService.js#computeAndSave`
+3. `backend/server/services/commercial/approvalService.js` (MD sign-off reasons: belowCost, GP floor)
+4. `frontend/src/pages/commercial/projects/[id]/` (Pricing tab, BOQ tab)
 
 ## Commands
 ```sh
@@ -36,7 +34,7 @@ cd frontend && npx tsc -b && npm run build && npm run test:unit && npm run test:
 ```
 
 ## Exact next task
-Phase 3 (Hybrid): add 'Hybrid' to `backend/server/utils/commercial/constants.js#CATEGORIES` and `services/commercial/projectCodeService.js` (prefix HYB, keep ONG/OFG), a CRM lead system type (On-Grid/Off-Grid/Hybrid...) carried into the Deal Engine project (`services/crm/commercialHandoffService.js`), an ERP project system type set by `services/crm/wonToErpService.js`, and a Hybrid engineering form with MANUAL hybrid inverter + lithium battery selection from the Price Book (no fake sizing; see the Off-Grid form for the Price Book Select pattern). Test the CRM -> Deal Engine -> Won -> ERP lifecycle.
+Phase 4 (A3): per-BOQ-line category addition % and discount % (unit selling price, line selling total), remove the project Pricing tab and show the price summary under the BOQ, below-cost line -> warning + MD sign-off (any change resets sign-offs), Feasibility and Proposal read the same totals; per-person sales limits. Keep revision-level levers working for existing revisions (backward compatible).
 
 ## Known issues – do not repeat
 - Never run `server.js` or `server/scripts/*` locally: backend `.env` is PRODUCTION and loads with override.
@@ -46,3 +44,4 @@ Phase 3 (Hybrid): add 'Hybrid' to `backend/server/utils/commercial/constants.js#
 - `node --test` treats `[id]` in paths as a glob class.
 - PDF text: use non-layout `pdftotext` (layout mode scrambles the tables).
 - The supplier cleanup (SUP-0001..0007) is dry-run only until the MD approves.
+- A test that needs the lead linked to its Deal Engine project must go through `commercialHandoffService.onStageChanged` (it sets `lead.commercial`), not `ensureProjectForLead` alone.

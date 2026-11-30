@@ -1,5 +1,5 @@
 const { Schema, model } = require('mongoose');
-const { STAGES, SEGMENTS, CHANNELS, LOST_REASONS, FIRST_REPLY_VIA } = require('../../utils/crm/constants');
+const { STAGES, SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, FIRST_REPLY_VIA } = require('../../utils/crm/constants');
 const { toDateOnly } = require('../../utils/crm/businessDate');
 
 // Change Request 2, item 2: a follow-up is a CALENDAR DATE, stored as 'YYYY-MM-DD'. Legacy
@@ -80,6 +80,8 @@ const leadSchema = new Schema(
     // always the canonical '+20...' form, never the raw input a channel delivered.
     phoneE164: { type: String, required: true, unique: true, trim: true },
     segment: { type: String, enum: SEGMENTS, default: 'unknown' },
+    // 30 Nov 2026 (A2): On-Grid / Off-Grid / Hybrid - decides the Deal Engine category (HYB for Hybrid).
+    systemType: { type: String, enum: [...SYSTEM_TYPES, null], default: null },
     governorate: { type: String, trim: true, maxlength: 100, default: null },
     // CRM/Deal Engine Pending Fixes (19 Nov 2026), item 3: a one-time region choice made AT Proposal
     // sent, when the governorate's nearest-Rates-region mapping is wrong for this specific deal. Takes
@@ -238,6 +240,7 @@ const leadSchema = new Schema(
 leadSchema.index({ stage: 1 });
 leadSchema.index({ owner: 1 });
 leadSchema.index({ segment: 1 });
+leadSchema.index({ systemType: 1 });
 leadSchema.index({ archived: 1 });
 leadSchema.index({ createdAt: -1 });
 leadSchema.index({ submittedAt: -1 });

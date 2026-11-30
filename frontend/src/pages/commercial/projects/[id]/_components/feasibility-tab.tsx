@@ -64,7 +64,9 @@ export default function FeasibilityTab({ project, revision }: { project: Commerc
       <EmptySection
         useDefaultImg
         message={
-          project.category === "Agriculture Pumping"
+          project.category === "Hybrid"
+            ? translate("Feasibility is not calculated for Hybrid systems until the Hybrid sizing and feasibility rules are approved.", "لا يتم حساب الجدوى للأنظمة الهجينة حتى اعتماد قواعد التصميم والجدوى الخاصة بها.")
+            : project.category === "Agriculture Pumping"
             ? translate("Solar_Pumping3.xlsx has no financial feasibility worksheet - none is modeled here.", "لا يوجد نموذج جدوى مالية في ملف الضخ الزراعي المرجعي.")
             : legacy
               ? translate("This revision was calculated with the old cost-basis model - recalculate it on the Engineering Input tab to see the customer feasibility on the final price.", "تم حساب هذه النسخة بالنموذج القديم - أعد الحساب لعرض الجدوى على السعر النهائي.")
