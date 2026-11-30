@@ -6,7 +6,7 @@ import { ApprovalStage, CommercialProject, CommercialRevision } from "@/types/co
 import { formatAmount } from "@/utils/helpers/format-amount";
 import SectionCard from "@/components/ui/section-card";
 import { outlineIcons } from "@/components/icons";
-import { STAGE_META, STAGE_META_V2, approverName, displayStatus, statusColor } from "../../../_shared/approvalStages";
+import { approverName, displayStatus, statusColor, stageMetaFor } from "../../../_shared/approvalStages";
 import { perKwpBasis, ruleVersionLabel } from "../../../_shared/ruleVersion";
 import usePricingAccess from "../../../_shared/usePricingAccess";
 
@@ -151,10 +151,10 @@ export default function OverviewTab({
           <p className="text-sm text-gray-500">{translate("Approvals start once a revision is calculated.", "تبدأ الموافقات بعد حساب نسخة.")}</p>
         ) : (
           <>
-            {(revision.approvalWorkflow === 2 ? STAGE_META_V2 : STAGE_META).map((s) => {
+            {stageMetaFor(revision.approvalWorkflow).map((s) => {
               const stage = revision[s.key] as ApprovalStage;
               // The earlier workflow's MD sign-off depended on the deal value; Stage 3 is always required.
-              const notRequired = revision.approvalWorkflow !== 2 && s.key === "md" && revision.mdRequired === false;
+              const notRequired = revision.approvalWorkflow === 3 ? s.key === "md" && revision.md?.status === "Pending" && !revision.md?.requiresReapproval && revision.releaseStatus === "APPROVED FOR ISSUE" : revision.approvalWorkflow !== 2 && s.key === "md" && revision.mdRequired === false;
               const name = approverName(stage);
               return (
                 <Row

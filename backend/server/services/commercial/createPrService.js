@@ -1,7 +1,7 @@
 'use strict';
 
 const ApiError = require('../../utils/apiError');
-const { canSeePricing, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
+const { canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialSupplier = require('../../models/commercial/supplierModel');
@@ -167,7 +167,7 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
     throw new ApiError(`Only ${freshRemaining} ${line.unit || ''} remain unprocured on this BOQ line - someone else just procured some of it. Refresh and try again.`, 409);
   }
 
-  const withPrice = canSeePricing(roles || [role]);
+  const withPrice = canSeeCosts(roles || [role]);
   let created;
   try {
     created = await Requisition.create({

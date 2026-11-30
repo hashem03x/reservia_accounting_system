@@ -60,24 +60,50 @@ maybeTest('createQuotation: multi-line totals are the sum of each line, not a re
   assert.equal(quotation.total, 134520);
 });
 
-maybeTest('sendQuotation: sending a quote moves a lead at Site survey to Proposal sent', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01088899900', channel: 'phone' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
-  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales' });
-  await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-12-01' }, { role: 'sales' });
+// 30 Nov 2026 (Part A1 / B2, D-9): a lead has a "Handled by" (owner); Site Visit and Request Proposal are
+// the assigned Technical Engineer's. Sending a quote moves the lead to Request Proposal only when the
+// sender may make that move; a Sales Engineer's quote is still sent and the lead stays, with the reason.
+let OWNER;
+let TECH;
+let MD;
+let userSeq = 0;
+async function person(role) {
+  userSeq += 1;
+  const u = await mongoose.model('User').create({ name: `${role} ${userSeq}`, email: `q.${role}.${userSeq}@reservia.test`, password: 'x', role: 'operator', type: 'online', systemMemberships: [{ system: 'CRM', role, isActive: true }] });
+  return u._id;
+}
+async function ownedLead(phone) {
+  require('../../models/userModel');
+  OWNER = await person('sales');
+  TECH = await person('technical');
+  MD = await person('md');
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone, channel: 'phone' });
+  await Lead.updateOne({ _id: lead._id }, { $set: { owner: OWNER, technicalAssignee: TECH } });
+  return lead;
+}
 
-  const quotation = await quotationService.createQuotation(lead._id, { items: [{ description: 'Kit', unitPriceEgp: 100000, quantity: 1 }] });
-  await quotationService.sendQuotation(quotation._id, { role: 'sales' });
+maybeTest('sendQuotation: the assigned Technical Engineer sending a quote moves a lead at Site survey to Request Proposal; a Sales Engineer quote leaves it there with the reason', async () => {
+  const Activity = require('../../models/crm/activityModel');
+  const lead = await ownedLead('01088899900');
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'md', userId: MD });
+  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'md', userId: MD });
+  await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-12-01' }, { role: 'md', userId: MD });
 
-  const fresh = await Lead.findById(lead._id).lean();
-  assert.equal(fresh.stage, 'proposal_sent');
+  const q1 = await quotationService.createQuotation(lead._id, { items: [{ description: 'Kit', unitPriceEgp: 100000, quantity: 1 }] });
+  await quotationService.sendQuotation(q1._id, { role: 'sales', userId: OWNER });
+  assert.equal((await Lead.findById(lead._id).lean()).stage, 'site_survey', 'Sales does not move a lead into Request Proposal');
+  assert.ok(await Activity.findOne({ lead: lead._id, body: /Technical Engineer/ }).lean(), 'the reason is on the timeline');
+
+  const q2 = await quotationService.createQuotation(lead._id, { items: [{ description: 'Kit', unitPriceEgp: 100000, quantity: 1 }] });
+  await quotationService.sendQuotation(q2._id, { role: 'technical', userId: TECH });
+  assert.equal((await Lead.findById(lead._id).lean()).stage, 'proposal_sent');
 });
 
 maybeTest('Change Request 2: sending a quote never makes a lead skip stages - a Qualified lead stays Qualified and the timeline says why', async () => {
   const Activity = require('../../models/crm/activityModel');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01088899901', channel: 'phone' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
-  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-12-01' }, { role: 'sales' });
+  const lead = await ownedLead('01088899901');
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'md', userId: MD });
+  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-12-01' }, { role: 'md', userId: MD });
 
   const quotation = await quotationService.createQuotation(lead._id, { items: [{ description: 'Kit', unitPriceEgp: 100000, quantity: 1 }] });
   const sent = await quotationService.sendQuotation(quotation._id, { role: 'sales' });

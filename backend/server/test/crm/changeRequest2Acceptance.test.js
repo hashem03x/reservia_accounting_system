@@ -201,14 +201,17 @@ maybeTest('Test 2 - stage progression: New -> Contacted -> Site survey is BLOCKE
   const sales = await makeUser('Rep', crm('sales'));
   const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110001', channel: 'phone', source: 'Referral' }, { userId: sales._id });
   await leadService.changeStage(lead._id, { to: 'contacted' }, { userId: sales._id, role: 'sales' });
+  // 30 Nov 2026 (B2): Site Visit is not the Sales Engineer's move - the BDM (or the assigned Technical
+  // Engineer) works it; the stage-order rule is the same for them.
+  const bdm = await makeUser('Stage BDM', crm('bdm'));
   await assert.rejects(
-    leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-11-12' }, { userId: sales._id, role: 'sales' }),
+    leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-11-12' }, { userId: bdm._id, role: 'bdm' }),
     err => err.statusCode === 400 && /move it to Qualified first/.test(err.message)
   );
   assert.equal((await Lead.findById(lead._id).lean()).stage, 'contacted', 'nothing changed');
 
   await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-11-12' }, { userId: sales._id, role: 'sales' });
-  const done = await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-11-13' }, { userId: sales._id, role: 'sales' });
+  const done = await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: '2026-11-13' }, { userId: bdm._id, role: 'bdm' });
   assert.equal(done.stage, 'site_survey');
   const trail = (await StageHistory.find({ lead: lead._id }).sort({ createdAt: 1 }).lean()).map(h => `${h.from}->${h.to}`);
   assert.deepEqual(trail, ['null->new', 'new->contacted', 'contacted->qualified', 'qualified->site_survey'], 'stage history intact and in order');
@@ -271,9 +274,10 @@ maybeTest('Test 2 / Test 10 - override is MD-only and data-integrity rules can n
 // ===================================================================================== Test 3
 
 maybeTest('Test 3 - follow-up 12 November 2026 is stored, returned and exported as 2026-11-12 (no 02:00 AM), and legacy Date values read back correctly', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110004', channel: 'phone', source: 'Referral' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
-  const moved = await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-11-12' }, { role: 'sales' });
+  const rep3 = await makeUser('Rep3', crm('sales'));
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110004', channel: 'phone', source: 'Referral' }, { userId: rep3._id });
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: rep3._id });
+  const moved = await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-11-12' }, { role: 'sales', userId: rep3._id });
   assert.equal(moved.followUpAt, '2026-11-12', 'API response');
   const raw = await mongoose.connection.collection('crmleads').findOne({ _id: lead._id });
   assert.equal(raw.followUpAt, '2026-11-12', 'stored as a date-only string, not a timestamp');
@@ -295,9 +299,10 @@ maybeTest('Test 3 - follow-up 12 November 2026 is stored, returned and exported 
 });
 
 maybeTest('Test 3 - an impossible follow-up date is rejected, not silently shifted', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110005', channel: 'phone', source: 'Referral' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
-  await assert.rejects(leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-02-30' }, { role: 'sales' }), /calendar date|Cast/);
+  const rep3b = await makeUser('Rep3b', crm('sales'));
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110005', channel: 'phone', source: 'Referral' }, { userId: rep3b._id });
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: rep3b._id });
+  await assert.rejects(leadService.changeStage(lead._id, { to: 'qualified', followUpAt: '2026-02-30' }, { role: 'sales', userId: rep3b._id }), /calendar date|Cast/);
 });
 
 // ===================================================================================== Test 4
@@ -328,8 +333,9 @@ maybeTest('Test 4 - logging one call on a new lead sets the first reply; hours t
 });
 
 maybeTest('Test 4 - the first move out of New counts as the first reply (the reported "moved to Contacted at once, yet n=0" case)', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110007', channel: 'phone', source: 'Referral' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
+  const rep4 = await makeUser('Rep4', crm('sales'));
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011110007', channel: 'phone', source: 'Referral' }, { userId: rep4._id });
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: rep4._id });
   const fresh = await Lead.findById(lead._id).lean();
   assert.ok(fresh.firstReplyAt);
   assert.equal(fresh.firstReplyVia, 'stage_change');
@@ -351,7 +357,7 @@ maybeTest('Test 4 - WhatsApp and email replies count; the EARLIEST event wins an
 
   await leadService.recordActivity(lead._id, { type: 'email', body: 'Follow-up email' });
   await leadService.recordActivity(lead._id, { type: 'call', body: 'Call' });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: other._id });
   const final = await Lead.findById(lead._id).lean();
   assert.equal(final.firstReplyAt.getTime(), first.getTime(), 'later replies never overwrite the first');
   assert.equal(final.firstReplyVia, 'whatsapp_out');
@@ -729,7 +735,7 @@ maybeTest('Test 10 - permissions over HTTP: MD / admin / sales / technical each 
 
   // Stage override over HTTP.
   const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01077770000', channel: 'phone', source: 'Referral' }, { userId: sales._id });
-  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' });
+  await leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: sales._id });
   const body = { to: 'site_survey', followUpAt: '2026-11-12', overrideReason: 'skip' };
   assert.equal((await api('PATCH', `/api/v1/crm/leads/${lead._id}/stage`, { user: sales, body })).status, 403);
   assert.equal((await api('PATCH', `/api/v1/crm/leads/${lead._id}/stage`, { user: admin, body })).status, 403);
@@ -743,8 +749,9 @@ maybeTest('Test 10 - permissions over HTTP: MD / admin / sales / technical each 
   assert.equal((await api('PATCH', `/api/v1/crm/leads/${lead._id}/archive`, { user: admin, body: { reason: 'x' } })).status, 403);
   assert.equal((await api('GET', '/api/v1/crm/leads', { user: outsider })).status, 403);
   const techMove = await api('PATCH', `/api/v1/crm/leads/${lead._id}/stage`, { user: tech, body: { to: 'lost', lostReason: 'Price' } });
-  assert.equal(techMove.status, 400);
-  assert.match(techMove.body.message, /Technical can move leads to Site survey or Proposal sent only/);
+  // 30 Nov 2026 (B2): a Technical Engineer with no technical task on this lead is refused outright (403).
+  assert.equal(techMove.status, 403);
+  assert.match(techMove.body.message, /technical task assigned to you/);
 });
 
 // ===================================================================================== Phase 0 / item 13

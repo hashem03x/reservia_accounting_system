@@ -8,6 +8,34 @@ const factory = require('../handlersFactory');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const { STAGES } = require('../../utils/crm/stageRules');
+
+// 30 Nov 2026 developer requirements, Part B2 - "assigned" is matched by login: a Sales Engineer edits
+// only the leads they handle (`owner`, "Handled by") but views every lead; a Technical Engineer sees
+// ONLY leads with a technical task assigned to them (`technicalAssignee`). Enforced here on every
+// lead-scoped request, not only by hiding rows.
+const ASSIGNERS = ['md', 'admin', 'bdm', 'marketing', 'commercial_director'];
+const sameId = (a, b) => !!a && !!b && String(a._id || a) === String(b._id || b);
+function assertCanViewLead(lead, req) {
+  if (req.crmRole === 'technical' && !sameId(lead.technicalAssignee, req.user._id)) {
+    throw new ApiError('This lead has no technical task assigned to you.', 403);
+  }
+}
+function assertCanEditLead(lead, req) {
+  assertCanViewLead(lead, req);
+  if (req.crmRole === 'sales' && !sameId(lead.owner, req.user._id)) {
+    throw new ApiError('You can only edit leads you handle - this lead is handled by someone else.', 403);
+  }
+}
+/** Loads the lead for a lead-scoped route and checks the caller may see (or edit) it. */
+exports.leadAccess = mode => asyncHandler(async (req, res, next) => {
+  const id = req.params.id || req.params.leadId;
+  if (!mongoose.Types.ObjectId.isValid(String(id))) return next(new ApiError('Invalid lead id.', 400));
+  const lead = await Lead.findById(id).select('owner technicalAssignee').lean();
+  if (!lead) return next(new ApiError('Lead not found.', 404));
+  if (mode === 'edit') assertCanEditLead(lead, req);
+  else assertCanViewLead(lead, req);
+  return next();
+});
 const leadService = require('../../services/crm/leadService');
 const { valuePipeline } = require('../../services/crm/pipelineValuation');
 const { hoursToFirstReply, SLA_WORKING_HOURS, leadOriginAt } = require('../../services/crm/firstReplyService');
@@ -40,7 +68,14 @@ exports.getLeads = (req, res, next) => {
   if (segment) filter.segment = segment;
   if (q) filter.$text = { $search: q };
   if (!(includeArchived && ARCHIVE_VISIBILITY_ROLES.includes(req.crmRole))) filter.archived = { $ne: true };
-  ['stage', 'owner', 'segment', 'q', 'includeArchived'].forEach(k => delete req.query[k]);
+  // 30 Nov 2026 (B2): a Technical Engineer sees only the leads with a technical task assigned to them.
+  if (req.crmRole === 'technical') filter.technicalAssignee = req.user._id;
+  // 30 Nov 2026 (A1): the BDM's assignment list - leads with no "Handled by" (they stay where they are).
+  if (req.query.unassigned === '1' || req.query.unassigned === 'true') {
+    if (!ASSIGNERS.includes(req.crmRole)) return next(new ApiError('Only the MD, BDM, Marketing Coordinator or S&C Director assign leads.', 403));
+    filter.owner = null;
+  }
+  ['stage', 'owner', 'segment', 'q', 'includeArchived', 'unassigned'].forEach(k => delete req.query[k]);
   req.filterObject = filter;
   return listLeads(req, res, next);
 };
@@ -51,8 +86,10 @@ exports.getLeads = (req, res, next) => {
 // the Cash Flow Forecast (services/cashflow/cashFlowForecastService.js). Archived leads never
 // count toward the pipeline, for the same reason getLeads excludes them by default.
 exports.getPipelineSummary = asyncHandler(async (req, res) => {
+  // A Technical Engineer's board counts only their assigned leads (B2).
+  const match = { archived: { $ne: true }, ...(req.crmRole === 'technical' ? { technicalAssignee: req.user._id } : {}) };
   const rows = await Lead.aggregate([
-    { $match: { archived: { $ne: true } } },
+    { $match: match },
     { $group: { _id: '$stage', count: { $sum: 1 }, valueEgp: { $sum: { $ifNull: ['$valueEgp', 0] } } } },
   ]);
   // weightedValueEgp (acceptance report finding 6) - each open stage's value discounted by its
@@ -72,6 +109,7 @@ exports.getLeadById = asyncHandler(async (req, res, next) => {
   // Direct-URL protection (not just "hidden from the list") - an archived lead is as good as gone
   // for anyone but the MD, who alone can also restore it.
   if (lead.archived && req.crmRole !== 'md') return next(new ApiError('Lead not found.', 404));
+  assertCanViewLead(lead, req);
   const [activities, stageHistory] = await Promise.all([
     Activity.find({ lead: lead._id }).sort({ createdAt: 1 }),
     StageHistory.find({ lead: lead._id }).sort({ createdAt: 1 }),
@@ -95,7 +133,8 @@ exports.getLeadById = asyncHandler(async (req, res, next) => {
 // field is silently dropped for them server-side (defense in depth - the New Lead form never shows
 // it to begin with), falling back to intakeLead's own creator/auto-assign default.
 exports.createLead = asyncHandler(async (req, res) => {
-  const canSetOwner = req.crmRole === 'md' || req.crmRole === 'admin';
+  // 30 Nov 2026 (B2): "Assign Handled by" = MD, BDM, Marketing Coordinator (and admin / S&C Director).
+  const canSetOwner = ASSIGNERS.includes(req.crmRole);
   const input = canSetOwner ? req.body : { ...req.body, owner: undefined };
   const { lead, created } = await leadService.intakeLead(input, { userId: req.user._id });
   res.status(created ? 201 : 200).json(apiResponse(created ? 'Lead created successfully' : 'A lead for this phone number already exists - merged.', true, lead));
@@ -114,8 +153,15 @@ exports.updateLeadDetails = asyncHandler(async (req, res) => {
 });
 
 exports.reassignLead = asyncHandler(async (req, res) => {
-  const lead = await leadService.reassignLead(req.params.id, req.body.owner || null, { userId: req.user._id });
+  const lead = await leadService.reassignLead(req.params.id, req.body.owner || null, { userId: req.user._id, role: req.crmRole, actor: req.user });
   res.status(200).json(apiResponse('Lead reassigned successfully', true, lead));
+});
+
+// PATCH /leads/:id/technical-assignee - 30 Nov 2026 (A1 / B2): the technical task (Site Visit and
+// Request Proposal) of a lead. MD, BDM, Marketing Coordinator, S&C Director, admin (route gate).
+exports.assignTechnical = asyncHandler(async (req, res) => {
+  const lead = await leadService.assignTechnical(req.params.id, req.body.technicalAssignee || null, { userId: req.user._id, role: req.crmRole, actor: req.user });
+  res.status(200).json(apiResponse('Technical task updated', true, lead));
 });
 
 // PATCH /leads/:id/archive and /leads/:id/restore - MD only (requireCrmRole('md') on the route),

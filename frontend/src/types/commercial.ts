@@ -54,12 +54,18 @@ export type ApprovalWorkflowStage = {
   cannotActReason: string | null;
   // Stage 1: why Approve is refused (server AC cable sizing check); returning the deal stays possible.
   approveBlockedReason?: string | null;
+  // Workflow 3: Stage 2's two signatures (BDM and S&C Director) and who is still missing.
+  signatures?: { role: string; roleLabel: string; status: "Approved" | "Rejected"; approverName: string | null; decidedAt: string; note: string }[];
+  missingSigners?: string[];
+  // Workflow 3: why the MD must sign.
+  reasons?: string[];
 };
 export type ApprovalWorkflowView = {
   revisionId: string;
   revisionNumber: number;
   isCurrent: boolean;
-  workflowVersion: 1 | 2;
+  workflowVersion: 1 | 2 | 3;
+  mdSignoffReasons?: string[];
   workflowStatus: string;
   fullyApproved: boolean;
   finalApproval: { approvedAt: string; byName: string | null; byRole: string | null; revisionNumber: number | null; calculatedAt: string | null } | null;

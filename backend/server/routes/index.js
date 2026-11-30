@@ -144,6 +144,7 @@ const mountRoutes = app => {
   // administration (docs section "Central Business Portal").
   app.use('/api/v1/me', require('./portal/portalRoute'));
   app.use('/api/v1/admin/platform', require('./portal/platformAdminRoute'));
+  app.use('/api/v1/audit-log', require('./portal/auditLogRoute'));
 
   // Reservia CRM (Developer Brief) - leads, pipeline, activity timeline (services/crm/leadService.js).
   app.use('/api/v1/crm/leads', require('./crm/leadRoute'));

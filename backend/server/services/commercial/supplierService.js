@@ -22,7 +22,10 @@ const { SUPPLIER_STATUSES, DOCUMENT_KINDS } = Supplier;
 // Go-live Developer Pack section 5.4/5.8/D9: "Propose suppliers" gains bdm (Edit). Approval moves
 // to the S&C Director as the PRIMARY approver (D9: "Supplier approval by the S&C Director, never
 // by the person who proposed it"), with md kept for the explicit MD override the brief allows.
-const EDIT_ROLES = ['md', 'commercial_director', 'procurement', 'bdm'];
+// 30 Nov 2026 (Part B3 / Part C): Suppliers are edited by the MD, the BDM, the Marketing Coordinator
+// (admin: add, edit) and the Technical Engineer - the proposers; Sales views only. The S&C Director
+// approves (STATUS_ROLES), the MD may override, and the proposer can never approve (setStatus).
+const EDIT_ROLES = ['md', 'commercial_director', 'procurement', 'bdm', 'marketing', 'technical'];
 const STATUS_ROLES = {
   Approved: ['md', 'commercial_director'],
   Conditional: ['md', 'commercial_director'],
@@ -193,7 +196,7 @@ async function setStatus(id, { status, note, reviewDate }, { user, role }) {
 }
 
 async function addNote(id, body, { user, role }) {
-  assertRole(role, [...EDIT_ROLES, 'sales'], 'Adding a supplier note');
+  assertRole(role, EDIT_ROLES, 'Adding a supplier note');
   const supplier = await getSupplier(id);
   const t = text(body.text, 2000);
   if (!t) throw new ApiError('The note is empty.', 400);

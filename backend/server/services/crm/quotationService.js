@@ -58,7 +58,13 @@ async function sendQuotation(quotationId, { userId, role } = {}) {
   const lead = await Lead.findById(quotation.lead);
   if (lead && lead.stage !== 'proposal_sent' && lead.stage !== 'negotiation' && lead.stage !== 'won' && lead.stage !== 'lost') {
     const followUpAt = lead.followUpAt || new Date(Date.now() + 86400000);
-    const violations = evaluateStageTransition({ from: lead.stage, to: 'proposal_sent', role, followUpAt, mdApproved: lead.mdApproved });
+    // 30 Nov 2026 (D-9): the lead moves to Request Proposal only when the sender may make that move (the
+    // Technical Engineer on its assigned task, or a manager) - a Sales Engineer's quote is still sent and
+    // recorded, and the lead stays where it is with the reason on its timeline.
+    const violations = evaluateStageTransition({
+      from: lead.stage, to: 'proposal_sent', role, followUpAt, mdApproved: lead.mdApproved,
+      actorId: userId, ownerId: lead.owner?._id || lead.owner || null, technicalAssigneeId: lead.technicalAssignee?._id || lead.technicalAssignee || null,
+    });
     if (violations.length === 0) {
       await leadService.changeStage(lead._id, { to: 'proposal_sent', followUpAt }, { userId, role });
     } else {

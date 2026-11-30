@@ -113,9 +113,16 @@ describe("Supplier-aware BOQ tab", () => {
     expect(screen.getAllByTestId("boq-line-supplier-state").map((n) => n.textContent)).toEqual(["Selection invalid", "No supplier price available"]);
   });
 
-  it("a non-pricing role (Technical) gets the technical BOQ: no prices, no suppliers' offers, no summary", () => {
+  it("30 Nov (B3): the Technical Engineer sees costs and the supplier comparison, and may change the supplier (cost editor)", () => {
+    renderTab(revision([baseLine({ supplierComparison: comparison() as never })]), "technical");
+    expect(screen.getByTestId("boq-line-best").textContent).toContain("1,200");
+    expect(screen.getByTestId("boq-line-total").textContent).toContain("12,000");
+    expect(screen.getByTestId("boq-compare-suppliers").getAttribute("data-variant")).toBe("light");
+  });
+
+  it("a role without cost access (Procurement) gets the technical BOQ: no prices, no suppliers' offers, no summary", () => {
     const line = baseLine({ unitPrice: null, total: null, priceSource: null, supplierCode: null, supplierName: null, supplierComparison: null });
-    renderTab(revision([line], { boqTotal: undefined, supplierSummary: undefined }), "technical");
+    renderTab(revision([line], { boqTotal: undefined, supplierSummary: undefined }), "procurement");
     expect(screen.queryByTestId("boq-supplier-summary")).toBeNull();
     expect(screen.queryByText("Best price")).toBeNull();
     expect(screen.queryByTestId("boq-compare-suppliers")).toBeNull();

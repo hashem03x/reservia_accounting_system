@@ -11,7 +11,7 @@ import { solidIcons } from "@/components/icons";
 import { notifyError } from "@/utils/helpers/notifiers";
 import errorMessage from "@/utils/helpers/error-message";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
-import { canEdit, canSeePricing, projectTabAccess } from "../../../_shared/dealEnginePermissions";
+import { canEdit, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import BoqSupplierSummary from "./boq-supplier-summary";
@@ -47,7 +47,10 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   // would always get a 403 on save, so the inputs below must not invite them to try.
   const canEditBoq = canEdit(projectTabAccess(roles, "boqLines"));
   // Pricing confidentiality: roles outside MD / S&C Director / Sales get the TECHNICAL BOQ.
-  const costs = canSeePricing(roles);
+  // Part B3: costs (unit cost, supplier, COGS) for every cost role, the Technical Engineer included; the
+  // unit cost and the supplier choice are changed by the Technical Engineer and the MD only.
+  const costs = canSeeCosts(roles);
+  const costEditor = canEditCosts(roles);
   const [overrides, setOverrides] = useState<Record<string, { qty?: number; unitPrice?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
 
@@ -348,7 +351,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                         ))}
                       </div>
                       {cmp && (
-                        <Button size="compact-xs" variant={canChooseSupplier(line, { canSelect: costs, locked: isLocked }) ? "light" : "subtle"} mt={4} onClick={() => setCompareFor(line.component)} data-testid="boq-compare-suppliers">
+                        <Button size="compact-xs" variant={canChooseSupplier(line, { canSelect: costEditor, locked: isLocked }) ? "light" : "subtle"} mt={4} onClick={() => setCompareFor(line.component)} data-testid="boq-compare-suppliers">
                           {offerCount > 1
                             ? translate(`Compare ${offerCount} offers`, `مقارنة ${offerCount} عروض`)
                             : offerCount === 1
@@ -360,7 +363,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   )}
                   {costs && (
                     <Table.Td className="text-right align-top">
-                      <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!canEditBoq || isLocked} />
+                      <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!costEditor || isLocked} />
                     </Table.Td>
                   )}
                   {costs && (
@@ -433,7 +436,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       )}
 
       <CreatePrModal showPrices={costs} opened={!!prLine} onClose={() => setPrLine(null)} revisionId={revision._id} line={prLine} suppliers={suppliers} onCreated={onChanged} />
-      {costs && <SupplierComparisonDrawer line={compareLine} revisionId={revision._id} currency={project.currency} canSelect={costs} locked={isLocked} onClose={() => setCompareFor(null)} onChanged={onChanged} />}
+      {costs && <SupplierComparisonDrawer line={compareLine} revisionId={revision._id} currency={project.currency} canSelect={costEditor} locked={isLocked} onClose={() => setCompareFor(null)} onChanged={onChanged} />}
     </div>
   );
 }

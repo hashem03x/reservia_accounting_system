@@ -12,6 +12,7 @@ const { addWorkingHours } = require('../../utils/crm/workingHours');
 const { generateRefCode } = require('../../utils/crm/refCode');
 const { evaluateStageTransition, canOverride, canSuperAdminOverride, STAGES, STAGE_LABELS } = require('../../utils/crm/stageRules');
 const { logOverride } = require('../system/superAdminAuditService');
+const auditService = require('../system/auditService');
 const { trackEvent } = require('./amplitudeService');
 const { pickAutoAssignee, notifyAssignment, notifyReassignment, notifyUnassigned, notifyReopened, assignmentStrategy, AUTO_ASSIGN_CHANNELS } = require('./leadAssignmentService');
 const { GOVERNORATE_NAMES_EN } = require('../../utils/crm/constants');
@@ -483,6 +484,11 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
     governorate: input.governorate ?? lead.governorate ?? null,
     dealBlocker: input.to === 'won' ? dealBlockerFor(lead, input.governorate ?? lead.governorate ?? null) : null,
     wonGateBlocker,
+    // 30 Nov 2026 (Part A1 / B2): "Handled by" (the owner) is required, Sales moves only leads they
+    // handle, Technical only on its assigned technical task.
+    actorId: userId,
+    ownerId: lead.owner?._id || lead.owner || null,
+    technicalAssigneeId: lead.technicalAssignee?._id || lead.technicalAssignee || null,
   };
   if (input.governorate && !GOVERNORATE_NAMES_EN.includes(input.governorate)) throw new ApiError('Choose a governorate from the list.', 400);
   const violations = evaluateStageTransition(ctx);
@@ -498,6 +504,9 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
     const overridable = overridableCheck(violations) && (role === 'md' || isSuperAdmin);
     if (!overridable || !overrideReason) {
       const message = violations.map(v => v.message).join(' ');
+      // A permission refusal ("Assign Handled by...", not your lead, not your task) is a 403.
+      const forbidden = violations.find(v => v.status === 403);
+      if (forbidden && !overridable) throw new ApiError(forbidden.message, 403, { rules: violations.map(v => v.code) });
       if (overridable) {
         throw new ApiError(`${message} ${isSuperAdmin ? 'As Super Admin' : 'As MD'} you can override this - give a reason for the override.`, 400, {
           overridable: true,
@@ -596,14 +605,23 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
   // eslint-disable-next-line global-require
   const { onStageChanged } = require('./commercialHandoffService');
   await onStageChanged(lead._id, from, input.to, { userId });
+  await auditService.record({
+    user: actor || (userId ? { _id: userId } : null), role, module: 'CRM', entity: 'CrmLead', entityId: lead._id, entityLabel: lead.refCode,
+    action: 'lead.stage.change', before: { stage: from }, after: { stage: input.to }, reason: isOverride ? overrideReason : null,
+  });
 
   return shapeLead(await Lead.findById(lead._id));
 }
 
-/** Reassigns a lead's owner - the brief's "admin officer reassigns leads" (role-gated by the caller). */
-async function reassignLead(leadId, ownerId, { userId = null } = {}) {
+/**
+ * Reassigns a lead's owner ("Handled by") - the brief's "admin officer reassigns leads" (role-gated by
+ * the caller). 30 Nov 2026 (Part A1): "Handled by" can't be cleared - only moved to another person.
+ */
+async function reassignLead(leadId, ownerId, { userId = null, role = null, actor = null } = {}) {
+  if (!ownerId) throw new ApiError('"Handled by" can\'t be cleared - choose the person who will handle this lead.', 400);
   const lead = await Lead.findById(leadId);
   if (!lead) throw new ApiError('Lead not found.', 404);
+  const before = lead.owner?._id || lead.owner || null;
   // The lead's own pre-save populate hook resolves `owner` to {_id, name} - read the PREVIOUS
   // owner's name before overwriting it, so the audit trail (Change Request 1, Feature 2:
   // "Preserve the previous owner in the assignment history") actually names both sides of the
@@ -619,6 +637,36 @@ async function reassignLead(leadId, ownerId, { userId = null } = {}) {
   await Activity.create({ lead: lead._id, type: 'system', body, author: userId });
 
   if (newOwner) notifyReassignment(newOwner, lead); // fire-and-forget, same as the auto-assignment notification
+  await auditService.record({
+    user: actor || (userId ? { _id: userId } : null), role, module: 'CRM', entity: 'CrmLead', entityId: lead._id, entityLabel: lead.refCode,
+    action: 'lead.handledBy.change', before: { owner: before ? String(before) : null, ownerName: previousOwnerName }, after: { owner: newOwner ? String(newOwner._id) : null, ownerName: newOwner?.name || null },
+  });
+  return shapeLead(lead);
+}
+
+/**
+ * 30 Nov 2026 (Part A1 / B2): assigns (or clears) the lead's technical task - the Technical Engineer
+ * who may work Site Visit and Request Proposal on it, and the only lead(s) a Technical Engineer sees.
+ */
+async function assignTechnical(leadId, technicalId, { userId = null, role = null, actor = null } = {}) {
+  const lead = await Lead.findById(leadId);
+  if (!lead) throw new ApiError('Lead not found.', 404);
+  let engineer = null;
+  if (technicalId) {
+    engineer = await User.findById(technicalId).select('_id name email systemMemberships').lean();
+    const isTechnical = (engineer?.systemMemberships || []).some(m => m.system === 'CRM' && m.isActive && m.role === 'technical');
+    if (!engineer || !isTechnical) throw new ApiError('Choose a Technical Engineer (an active CRM technical user).', 400);
+  }
+  const before = lead.technicalAssignee?._id || lead.technicalAssignee || null;
+  lead.technicalAssignee = engineer ? engineer._id : null;
+  lead.technicalAssignedAt = engineer ? new Date() : null;
+  lead.technicalAssignedBy = engineer ? userId : null;
+  await lead.save();
+  await Activity.create({ lead: lead._id, type: 'system', body: engineer ? `Technical task assigned to ${engineer.name}.` : 'Technical task unassigned.', author: userId });
+  await auditService.record({
+    user: actor || (userId ? { _id: userId } : null), role, module: 'CRM', entity: 'CrmLead', entityId: lead._id, entityLabel: lead.refCode,
+    action: 'lead.technicalAssignee.change', before: { technicalAssignee: before ? String(before) : null }, after: { technicalAssignee: engineer ? String(engineer._id) : null, name: engineer?.name || null },
+  });
   return shapeLead(lead);
 }
 
@@ -645,4 +693,4 @@ async function setLeadArchived(leadId, archived, { userId = null, reason = null 
   return shapeLead(lead);
 }
 
-module.exports = { intakeLead, recordActivity, changeStage, reassignLead, setLeadArchived, updateLeadDetails, STAGES, reopenSla };
+module.exports = { intakeLead, recordActivity, changeStage, reassignLead, assignTechnical, setLeadArchived, updateLeadDetails, STAGES, reopenSla };

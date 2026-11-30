@@ -48,10 +48,11 @@ test('contracts above EGP 1,500,000 need MD approval unless the actor is the MD'
 
 // Go-live Developer Pack section 5.5: Sales/Technical Engineers' real CRM role (sales_viewer)
 // and the Marketing Coordinator can never mark a lead Won, regardless of value.
-test('sales_viewer and marketing can never mark a lead Won', () => {
+// 30 Nov 2026 (Part B2, decision N2): the Marketing Coordinator has the BDM's CRM rights, Won included.
+test('sales_viewer can never mark a lead Won; marketing (same rights as BDM) can', () => {
   const attempt = role => base({ from: 'negotiation', to: 'won', valueEgp: 500000, role });
   assert.ok(validateStageTransition(attempt('sales_viewer')).includes('This role cannot mark a lead Won.'));
-  assert.ok(validateStageTransition(attempt('marketing')).includes('This role cannot mark a lead Won.'));
+  assert.deepEqual(validateStageTransition(attempt('marketing')), []);
   assert.deepEqual(validateStageTransition(attempt('bdm')), []);
   assert.deepEqual(validateStageTransition(attempt('commercial_director')), []);
 });
@@ -121,12 +122,12 @@ test('a follow-up date is required from Qualified onwards, never for New or Cont
   assert.deepEqual(validateStageTransition(base({ from: 'contacted', to: 'qualified', followUpAt: '2026-12-01' })), []);
 });
 
-test('Technical users may only move a lead to Site survey or Proposal sent, regardless of origin stage', () => {
+test('Technical users may only move a lead to Site survey or Request Proposal, regardless of origin stage', () => {
   assert.deepEqual(validateStageTransition(base({ from: 'qualified', to: 'site_survey', role: 'technical', followUpAt: '2026-12-01' })), []);
   assert.deepEqual(validateStageTransition(base({ from: 'site_survey', to: 'proposal_sent', role: 'technical', followUpAt: '2026-12-01' })), []);
-  assert.ok(validateStageTransition(base({ from: 'new', to: 'contacted', role: 'technical' })).includes('Technical can move leads to Site survey or Proposal sent only.'));
-  assert.ok(validateStageTransition(base({ from: 'negotiation', to: 'won', role: 'technical', valueEgp: 500000 })).includes('Technical can move leads to Site survey or Proposal sent only.'));
-  assert.ok(validateStageTransition(base({ from: 'negotiation', to: 'lost', role: 'technical', lostReason: 'Price' })).includes('Technical can move leads to Site survey or Proposal sent only.'));
+  assert.ok(validateStageTransition(base({ from: 'new', to: 'contacted', role: 'technical' })).includes('Technical can move leads to Site survey or Request Proposal only.'));
+  assert.ok(validateStageTransition(base({ from: 'negotiation', to: 'won', role: 'technical', valueEgp: 500000 })).includes('Technical can move leads to Site survey or Request Proposal only.'));
+  assert.ok(validateStageTransition(base({ from: 'negotiation', to: 'lost', role: 'technical', lostReason: 'Price' })).includes('Technical can move leads to Site survey or Request Proposal only.'));
 });
 
 test('a fully valid, typical sales-rep move produces zero errors', () => {

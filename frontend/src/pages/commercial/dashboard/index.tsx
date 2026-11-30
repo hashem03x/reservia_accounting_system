@@ -27,7 +27,8 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip);
 // CommercialProject/CommercialRevision documents at request time - nothing here is a static
 // sample, matching the same "no fabricated statistics" rule CRM's own dashboard follows.
 export default function CommercialDashboardPage() {
-  const { canSeePricing: showMoney } = usePricingAccess();
+  // Selling KPIs for selling roles; the material cost for cost roles (the Technical Engineer too) - Part B3.
+  const { canSeePricing: showMoney, canSeeCosts: showCosts } = usePricingAccess();
   const { translate, language } = useLanguage();
   const colorScheme = useComputedColorScheme("light");
   const isDark = colorScheme === "dark";
@@ -86,10 +87,11 @@ export default function CommercialDashboardPage() {
         <KpiCard label={translate("Pending Commercial Approval", "في انتظار الموافقة التجارية")} value={data?.pendingCommercialApproval ?? 0} loading={loading} />
         <KpiCard label={translate("Approved Projects", "مشاريع معتمدة")} value={data?.approvedProjects ?? 0} loading={loading} />
         {/* Pricing confidentiality: the money KPIs exist only for pricing roles (the API omits them otherwise). */}
+        {showCosts && <KpiCard label={translate("Total Estimated Material Cost", "إجمالي تكلفة المواد")} value={formatAmount(data?.totalEstimatedMaterialCost, "EGP")} loading={loading} />}
         {showMoney && (
           <>
             <KpiCard label={translate("Total Estimated Project Value", "القيمة التقديرية الإجمالية")} value={formatAmount(data?.totalEstimatedProjectValue, "EGP")} loading={loading} />
-            <KpiCard label={translate("Total Estimated Material Cost", "إجمالي تكلفة المواد")} value={formatAmount(data?.totalEstimatedMaterialCost, "EGP")} loading={loading} />
+
             <KpiCard label={translate("Expected Gross Profit", "إجمالي الربح المتوقع")} value={formatAmount(data?.expectedGrossProfit, "EGP")} loading={loading} />
             <KpiCard
               label={translate("Average Margin", "متوسط الهامش")}

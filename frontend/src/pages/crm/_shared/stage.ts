@@ -8,7 +8,9 @@ const LABELS: Record<CrmStage, { en: string; ar: string }> = {
   contacted: { en: "Contacted", ar: "تم التواصل" },
   qualified: { en: "Qualified", ar: "مؤهل" },
   site_survey: { en: "Site survey", ar: "مسح الموقع" },
-  proposal_sent: { en: "Proposal sent", ar: "تم إرسال العرض" },
+  // 30 Nov 2026 (Part A1): "Request Proposal" - the Technical Engineer asks the Deal Engine for the
+  // proposal; NOT when it goes to the client. Key unchanged, history kept.
+  proposal_sent: { en: "Request Proposal", ar: "طلب عرض السعر" },
   negotiation: { en: "Negotiation", ar: "تفاوض" },
   won: { en: "Won", ar: "تم الفوز" },
   lost: { en: "Lost", ar: "خسارة" },

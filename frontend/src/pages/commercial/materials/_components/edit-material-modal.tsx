@@ -17,7 +17,7 @@ let specFieldsCache: Record<string, SpecField[]> | null = null;
 
 export default function EditMaterialModal({ opened, onClose, material, onSaved }: { opened: boolean; onClose: () => void; material: MaterialItem | null; onSaved: () => void }) {
   const { translate, language } = useLanguage();
-  const { canSeePricing: showMoney } = usePricingAccess();
+  const { canSeeCosts: showMoney } = usePricingAccess();
   const [unitPrice, setUnitPrice] = useState<number>(0);
   // ERP BOQ mapping fix: the real catalog Product this Price Book item corresponds to - used by
   // wonToErpService.js#buildErpBoqLines as the one trustworthy match for a Won deal's BOQ transfer.

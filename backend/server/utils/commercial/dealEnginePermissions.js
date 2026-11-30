@@ -65,78 +65,55 @@ const ALL_ROLES = ['md', 'commercial_director', 'sales', 'technical', 'procureme
 //     edit, never issue, never Pricing.
 //   - `bdm` never gets Pricing Config (pricingPolicy) - explicit "BDM: full Deal Engine admin
 //     EXCEPT Pricing Config" in the task brief.
+// 30 Nov 2026 developer requirements, Part B3 (Deal Engine access by role) - replaces the go-live and
+// 26 Nov matrices for md, bdm, marketing, sales and technical. commercial_director (S&C Director)
+// keeps its 23 Nov rights except Pricing Configuration (MD only) and signs Stage 2 with the BDM.
+// procurement and member are not in the 30 Nov matrix and keep their earlier rights ("no prices").
+// "hidden" = removed from the page AND refused by the API, including exports and BOQ downloads.
+// The Technical Engineer owns costs and engineering but never sees selling prices or margins.
 const PROJECT_TAB_MATRIX = {
-  // Section 4.1. "Hidden" here means the API omits the field/section entirely (R12) - not just an
-  // empty value.
-  overview: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'view', procurement: 'view', member: 'view', bdm: 'edit', marketing: 'view' },
-  // Price, GP, release status sub-section of Overview - derived from each role's Pricing-tab level
-  // below (view-or-higher on Pricing => view here; hidden on Pricing => hidden here), since the
-  // go-live matrix does not split this out as its own row.
-  // Pricing confidentiality (26 Nov 2026): deal value / price / GP for PRICING_ROLES only (BDM out).
-  overviewPricing: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
-  // R3: design inputs (module, kWp, inverter, structure, area...) - go-live section 5.4's single
-  // "Engineering Input" row, applied uniformly (see header note above).
-  engineeringInputDesign: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'hidden' },
-  engineeringInputCustomer: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'hidden' },
-  // Judgment call (table cell garbled, no direct acceptance test): a pass/fail engineering QA
-  // checklist, not needed by Sales/S&C for their commercial work. MD keeps full access everywhere.
-  designChecks: { md: 'edit', commercial_director: 'hidden', sales: 'hidden', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
-  // Go-live F6: commercial_director GAINS BOQ access (edit) - was hidden under Rev 02.
-  boqLines: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'view', member: 'hidden', bdm: 'edit', marketing: 'hidden' },
-  // Pricing confidentiality (26 Nov 2026, MD instruction): BOQ prices are PRICING_ROLES only -
-  // Technical moves from view to hidden and BDM from edit to hidden (both keep every quantity and
-  // specification, and BDM keeps editing quantities).
-  boqCosts: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
-  // The Pricing tab itself (five levers + category addition + discount + price corridor). "limited"
-  // for bdm = category addition + discount only, same enforcement as the old Sales row (section
-  // 5.2's "BDM Pricing 'Limited'" note) - `sales` moves to plain VIEW per the new matrix (Sales
-  // Engineer no longer touches pricing levers at all, only sees the numbers).
-  // Pricing confidentiality: BDM stays 'limited' - it may SET the category addition % and discount %
-  // (and sees those two percentages), but never sees a price, a lever, a margin or the commission
-  // (shapeRevisionForRole reduces its `pricing` to those two values).
-  pricing: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'limited', marketing: 'hidden' },
-  // Go-live: Sales Engineer moves to View (was edit); Marketing gets explicit View (new).
-  // Pricing confidentiality: the feasibility capex IS the final deal price - Marketing loses it.
-  feasibility: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
-  // Stage 1 (sales/technical/bdm may sign - approvalService.js STAGE1 role list; a Sales Engineer
-  // may only sign a deal they OWN - see commercialProjectModel.js#owner and approvalService.js's
-  // own ownership check, not this tab-visibility matrix). S&C/MD view only until it's their stage.
-  approvalsStage1: { md: 'edit', commercial_director: 'view', sales: 'edit', technical: 'edit', procurement: 'hidden', member: 'view', bdm: 'edit', marketing: 'hidden' },
-  // Stage 2 (commercial_director only, per approvalService.js STAGE2) + MD final sign-off view.
-  approvalsStage2: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'view', bdm: 'view', marketing: 'hidden' },
-  // Go-live: Marketing gets explicit View (preview/download only, never issue - see
-  // assertCanIssueProposal below); Sales Engineer keeps edit (may issue on deals they own).
-  // Pricing confidentiality: the proposal states the final price - Marketing loses its preview.
-  proposal: { md: 'edit', commercial_director: 'edit', sales: 'edit', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
+  overview: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'view', member: 'view', bdm: 'edit', marketing: 'view' },
+  // Deal value / price / GP on the Overview = selling information.
+  overviewPricing: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // B3 "Project: Overview, Engineering Input": MD full, BDM view/edit, Marketing view, Sales view, Technical view/edit.
+  engineeringInputDesign: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'view' },
+  engineeringInputCustomer: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'view' },
+  designChecks: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // B3 "BOQ: quantity and unit cost": MD full, BDM/Marketing/Sales view only, Technical view/edit.
+  boqLines: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'view', member: 'hidden', bdm: 'view', marketing: 'view' },
+  boqCosts: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // B3 "BOQ: category addition % and discount %": MD full, BDM edit, Marketing view, Sales edit, Technical edit (sees % only).
+  boqMarkup: { md: 'edit', commercial_director: 'edit', sales: 'edit', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'view' },
+  // B3 "BOQ: selling prices, margins, price summary": MD full, BDM/Marketing/Sales view, Technical hidden.
+  boqSelling: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // The project-level pricing stack (to be replaced by per-line pricing, Part A3): selling information,
+  // read-only for everyone but the MD (overhead/contingency/profit/bonus/incentive come only from
+  // Pricing Configuration). 'limited' = may set the category addition % and discount %.
+  // Until per-line pricing (Part A3) replaces it: BDM, Sales and Technical may set the category addition %
+  // and discount % ('limited'; Technical sees only those two percentages), S&C Director keeps its 23 Nov
+  // 'edit', Marketing views.
+  pricing: { md: 'edit', commercial_director: 'edit', sales: 'limited', technical: 'limited', procurement: 'hidden', member: 'hidden', bdm: 'limited', marketing: 'view' },
+  feasibility: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  approvalsStage1: { md: 'view', commercial_director: 'view', sales: 'edit', technical: 'edit', procurement: 'hidden', member: 'view', bdm: 'view', marketing: 'view' },
+  approvalsStage2: { md: 'view', commercial_director: 'edit', sales: 'view', technical: 'view', procurement: 'hidden', member: 'view', bdm: 'edit', marketing: 'view' },
+  // B3 "Proposal": MD full, BDM view + print Draft, Marketing view, Sales view (+ final issue once all
+  // stages are signed - Part C), Technical: the final ISSUED proposal only (handled by the issued-
+  // proposal endpoints, not this row). 'edit' here = may issue.
+  proposal: { md: 'edit', commercial_director: 'edit', sales: 'edit', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'view' },
 };
 
 const ENGINE_PAGE_MATRIX = {
-  // A12: procurement "can open Materials and Suppliers"; role definitions section 3: "procurement
-  // owns Materials, Suppliers and price list uploads." READS stay open to every Commercial-access
-  // role for both pages - deliberate, pre-existing, documented behaviour this matrix must NOT
-  // regress: BOQ lines reference both a materialItemKey and a supplierCode
-  // (commercialRevisionModel.js#boqLineSchema), so even Technical reading a BOQ needs to resolve
-  // what they mean (supplierRoute.js's own comment: "Every Deal Engine user can read the supplier
-  // list - the BOQ shows supplier codes"). Only WRITE access is role-restricted below. Go-live:
-  // commercial_director gains edit (Materials/Price Book = Edit); bdm gets view.
-  materials: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'view', procurement: 'edit', member: 'view', bdm: 'view', marketing: 'hidden' },
-  // Suppliers' write gate already exists and is correct (services/commercial/supplierService.js
-  // EDIT_ROLES = md/commercial_director/procurement/bdm - go-live adds bdm, "Propose suppliers:
-  // Edit") - this row is for reference/the frontend's tab visibility only; the API gate is NOT
-  // re-applied here to avoid a second, possibly-diverging source of truth for a route that already
-  // enforces this correctly.
-  suppliers: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'view', procurement: 'edit', member: 'view', bdm: 'edit', marketing: 'hidden' },
-  // Pricing Policy / Engineering Settings / Exchange Rates / Proposal Text do not exist as separate
-  // pages yet (R5 - today's single combined Pricing Config page; see Phase 3). Listed here for the
-  // page split's own future reference; pricingConfigController.js already enforces exactly this
-  // read/write split today via canManagePricingConfig (md/commercial_director), independently of
-  // this matrix. Go-live: BDM and every other non-md/commercial_director role is explicitly NEVER
-  // given Pricing Config - "BDM: full Deal Engine admin EXCEPT Pricing Config."
-  pricingPolicy: { md: 'edit', commercial_director: 'edit', sales: 'hidden', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
-  // Pricing confidentiality: supplier price lists (uploads, previews, stored rows, discounts) are
-  // PRICING_ROLES only. Procurement no longer uploads them (MD decision, 26 Nov 2026 - "strict: no
-  // prices"); Sales may view, the S&C Director and the MD upload.
-  priceLists: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
+  // B3 "Dashboard": MD full, BDM view, Marketing hidden, Sales hidden, Technical view.
+  dashboard: { md: 'edit', commercial_director: 'view', sales: 'hidden', technical: 'view', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'hidden' },
+  // B3 "Materials (Price Book)" and "Suppliers": MD full, BDM view/edit, Marketing admin (add, edit),
+  // Sales view only, Technical view/edit. S&C Director approves suppliers (Part C).
+  materials: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'edit', member: 'view', bdm: 'edit', marketing: 'edit' },
+  suppliers: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'edit', member: 'view', bdm: 'edit', marketing: 'edit' },
+  // B3 "Pricing Configuration": the MD only (page and API).
+  pricingPolicy: { md: 'edit', commercial_director: 'hidden', sales: 'hidden', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'hidden', marketing: 'hidden' },
+  // Supplier price lists carry COST prices: the roles that administer suppliers/materials and may see
+  // costs upload them; Sales views; procurement/member keep "no prices".
+  priceLists: { md: 'edit', commercial_director: 'edit', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'edit' },
 };
 
 /**
@@ -149,15 +126,40 @@ const ENGINE_PAGE_MATRIX = {
  * enforced HERE on every API response (never only in the browser). The matrix rows that carry money
  * must never be wider than this list - checked at load below (pricing: 'limited' is the BDM write).
  */
-const PRICING_ROLES = ['md', 'commercial_director', 'sales'];
-for (const row of ['boqCosts', 'pricing', 'overviewPricing', 'feasibility', 'proposal']) {
-  const wider = Object.entries(PROJECT_TAB_MATRIX[row]).filter(([r, lvl]) => lvl !== 'hidden' && !PRICING_ROLES.includes(r) && !(row === 'pricing' && lvl === 'limited'));
-  if (wider.length) throw new Error(`dealEnginePermissions: ${row} is visible to non-pricing role(s) ${wider.map(w => w[0]).join(', ')}`);
+//
+// 30 Nov 2026 (Part B3) splits this in two (decision D-8 in RESERVIA_IMPLEMENTATION_HANDOFF.md):
+//   SELLING information (selling prices, margins, price summary, the pricing stack, feasibility,
+//   proposal values, deal value): MD, S&C Director, BDM, Marketing Coordinator, Sales Engineer.
+//   COST information (BOQ unit costs, supplier prices, Price Book prices, COGS): the selling roles
+//   AND the Technical Engineer, who owns costs but never sees a selling price or a margin.
+//   Unit cost is EDITED by the Technical Engineer and the MD only (Part A3).
+// `PRICING_ROLES` / `canSeePricing` keep their names and mean SELLING.
+const PRICING_ROLES = ['md', 'commercial_director', 'bdm', 'marketing', 'sales'];
+const COST_VIEW_ROLES = [...PRICING_ROLES, 'technical'];
+const COST_EDIT_ROLES = ['md', 'technical'];
+for (const row of ['pricing', 'overviewPricing', 'feasibility', 'proposal', 'boqSelling']) {
+  // 'limited' on pricing for Technical = the two percentages only (shapeRevisionForRole keeps nothing else).
+  const wider = Object.entries(PROJECT_TAB_MATRIX[row]).filter(([r, lvl]) => lvl !== 'hidden' && !PRICING_ROLES.includes(r) && !(row === 'pricing' && r === 'technical' && lvl === 'limited'));
+  if (wider.length) throw new Error(`dealEnginePermissions: ${row} is visible to non-selling role(s) ${wider.map(w => w[0]).join(', ')}`);
+}
+for (const row of ['boqCosts']) {
+  const wider = Object.entries(PROJECT_TAB_MATRIX[row]).filter(([r, lvl]) => lvl !== 'hidden' && !COST_VIEW_ROLES.includes(r));
+  if (wider.length) throw new Error(`dealEnginePermissions: ${row} is visible to role(s) without cost access ${wider.map(w => w[0]).join(', ')}`);
 }
 
-/** True only for a Pricing role (R13: any of the user's Commercial roles). */
+/** True only for a role that may see SELLING information (R13: any of the user's Commercial roles). */
 function canSeePricing(roles) {
   return (roles || []).some(r => PRICING_ROLES.includes(r));
+}
+
+/** True for a role that may see COST information (unit costs, supplier and Price Book prices). */
+function canSeeCosts(roles) {
+  return (roles || []).some(r => COST_VIEW_ROLES.includes(r));
+}
+
+/** True for a role that may change a unit cost (Technical Engineer, MD - Part A3). */
+function canEditCosts(roles) {
+  return (roles || []).some(r => COST_EDIT_ROLES.includes(r));
 }
 
 /** The user's active Commercial roles straight from the authenticated user (for routes outside requireCommercialAccess). */
@@ -166,7 +168,11 @@ function commercialRolesOf(user) {
 }
 
 function assertCanSeePricing(roles, what = 'pricing information') {
-  if (!canSeePricing(roles)) throw new ApiError(`You do not have access to ${what} - only the MD, the Sales and Commercial Director and Sales can see prices.`, 403);
+  if (!canSeePricing(roles)) throw new ApiError(`You do not have access to ${what} - selling prices are for the MD, the S&C Director, the BDM, the Marketing Coordinator and Sales.`, 403);
+}
+
+function assertCanSeeCosts(roles, what = 'cost prices') {
+  if (!canSeeCosts(roles)) throw new ApiError(`You do not have access to ${what}.`, 403);
 }
 
 /**
@@ -207,14 +213,27 @@ const PRICE_INPUT_KEYS = [
   'mc4PricePerPair', 'dcProtectionPrice', 'mountingStructureRatePerKwp', 'earthingRatePerKwp', 'miscRatePerKwp',
   'transportationRatePerKwp', 'contingencyRate', 'profitMarginRate', 'vatRate',
 ];
+// Of those, the ones that are SELLING terms (margin, contingency on the price, VAT), not costs: never
+// shown to or set by a cost-only role (Technical). Every other price input is a COST input.
+const SELLING_INPUT_KEYS = ['contingencyRate', 'profitMarginRate', 'vatRate'];
+const COST_INPUT_KEYS = PRICE_INPUT_KEYS.filter(k => !SELLING_INPUT_KEYS.includes(k));
 
-/** BOQ line fields that carry a price or its supplier source. */
+/** BOQ line fields that carry a COST or its supplier source. */
 const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison'];
+/** BOQ line fields that carry SELLING information (per-line pricing, Part A3). */
+const BOQ_LINE_SELLING_FIELDS = ['unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
+
+/** A BOQ line with costs but no selling information (the Technical Engineer's BOQ). */
+function costBoqLine(line) {
+  const out = { ...line };
+  for (const k of BOQ_LINE_SELLING_FIELDS) delete out[k];
+  return out;
+}
 
 /** A BOQ line with quantities and specifications only (the technical BOQ). */
 function technicalBoqLine(line) {
   const out = { ...line };
-  for (const k of BOQ_LINE_PRICE_FIELDS) delete out[k];
+  for (const k of [...BOQ_LINE_PRICE_FIELDS, ...BOQ_LINE_SELLING_FIELDS]) delete out[k];
   for (const k of ['description', 'notes', 'flag']) if (out[k]) out[k] = scrubMoneyText(out[k]);
   return out;
 }
@@ -225,21 +244,29 @@ function technicalBoqLine(line) {
  * are KEPT (merged back) instead of being wiped by a form that never showed them.
  */
 function guardPriceWrites(roles, { engineeringInput, storedInput, manualOverrides, storedLines, applyCurrentConfig } = {}) {
-  if (canSeePricing(roles)) return engineeringInput;
-  if (applyCurrentConfig) throw new ApiError('Re-applying the pricing configuration is a pricing action - only the MD, the Sales and Commercial Director and Sales can do it.', 403);
-  for (const [component, o] of Object.entries(manualOverrides || {})) {
-    if (o && typeof o === 'object' && o.unitPrice !== undefined) throw new ApiError(`"${component}": a unit price override is a pricing action - only quantities can be changed by your role.`, 403);
-    if (o === null && (storedLines || []).some(l => l.component === component && l.source === 'override' && l.unitPrice != null && l.unitPrice !== l.autoUnitPrice)) {
-      throw new ApiError(`"${component}" has a price override - only a pricing role can reset it.`, 403);
+  if (roles && roles.includes('md')) return engineeringInput;
+  // Re-applying the pricing configuration changes the SELLING terms - a selling role's action.
+  if (applyCurrentConfig && !canSeePricing(roles)) throw new ApiError('Re-applying the pricing configuration is a pricing action - your role cannot do it.', 403);
+  // Unit costs (BOQ unit-price overrides) belong to the Technical Engineer and the MD (Part A3).
+  if (!canEditCosts(roles)) {
+    for (const [component, o] of Object.entries(manualOverrides || {})) {
+      if (o && typeof o === 'object' && o.unitPrice !== undefined) throw new ApiError(`"${component}": the unit cost is set by the Technical Engineer or the MD - your role can change quantities only where it may edit the BOQ.`, 403);
+      if (o === null && (storedLines || []).some(l => l.component === component && l.source === 'override' && l.unitPrice != null && l.unitPrice !== l.autoUnitPrice)) {
+        throw new ApiError(`"${component}" has a unit cost override - only the Technical Engineer or the MD can reset it.`, 403);
+      }
     }
   }
   if (!engineeringInput || typeof engineeringInput !== 'object') return engineeringInput;
   // A project's FIRST revision has no stored rates to keep: the form's default rates are accepted.
   if (!storedInput) return engineeringInput;
-  const sent = PRICE_INPUT_KEYS.filter(k => engineeringInput[k] !== undefined && JSON.stringify(engineeringInput[k]) !== JSON.stringify(storedInput?.[k]));
-  if (sent.length) throw new ApiError(`"${sent[0]}" is a price input - only the MD, the Sales and Commercial Director and Sales can set it.`, 403);
+  // Cost inputs: cost editors only. Selling inputs (margin, contingency, VAT rate): selling roles only.
+  const guarded = [...(canEditCosts(roles) ? [] : COST_INPUT_KEYS), ...(canSeePricing(roles) ? [] : SELLING_INPUT_KEYS)];
+  const sent = guarded.filter(k => engineeringInput[k] !== undefined && JSON.stringify(engineeringInput[k]) !== JSON.stringify(storedInput?.[k]));
+  if (sent.length) {
+    throw new ApiError(SELLING_INPUT_KEYS.includes(sent[0]) ? `"${sent[0]}" is a selling term - your role cannot set it.` : `"${sent[0]}" is a cost input - only the Technical Engineer or the MD can set it.`, 403);
+  }
   const merged = { ...engineeringInput };
-  for (const k of PRICE_INPUT_KEYS) if (storedInput && storedInput[k] !== undefined) merged[k] = storedInput[k];
+  for (const k of guarded) if (storedInput && storedInput[k] !== undefined) merged[k] = storedInput[k];
   return merged;
 }
 
@@ -375,7 +402,7 @@ function assertCanAccessApprovals(roles) {
 function assertCanAccessEnginePage(roles, page, action = 'view') {
   const level = enginePageAccess(roles, page);
   if (action === 'view' && !canView(level)) {
-    throw new ApiError(`You do not have access to ${{ materials: 'Materials', suppliers: 'Suppliers', priceLists: 'supplier price lists', pricingPolicy: 'Pricing Config' }[page] || page} in the Deal Engine.`, 403);
+    throw new ApiError(`You do not have access to ${{ materials: 'Materials', suppliers: 'Suppliers', priceLists: 'supplier price lists', pricingPolicy: 'Pricing Configuration', dashboard: 'the Deal Engine dashboard' }[page] || page} in the Deal Engine.`, 403);
   }
   if (action === 'edit' && !canEditFully(level)) {
     throw new ApiError(`You are not allowed to change ${{ materials: 'Materials', suppliers: 'Suppliers', priceLists: 'supplier price lists', pricingPolicy: 'Pricing Config' }[page] || page} in the Deal Engine.`, 403);
@@ -405,6 +432,20 @@ function shapeProjectForRole(projectObj, roles) {
   return out;
 }
 
+/** A recalculation summary without selling figures (net/gross/price per kWp/GP), costs kept. */
+function costRecalcSummary(summary) {
+  if (!summary || typeof summary !== 'object') return summary;
+  const SELLING = /net|gross|perkwp|profit|margin|vat|feasib|capex|payback|npv|lcoe|price(?!d)/i;
+  const strip = v => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (!v || typeof v !== 'object' || v instanceof Date) return v;
+    const o = {};
+    for (const [k, x] of Object.entries(v)) if (!SELLING.test(k) || /unitprice|boqtotal|cost/i.test(k)) o[k] = strip(x);
+    return o;
+  };
+  return strip(summary);
+}
+
 /** R12: redacts a plain CommercialRevision object - pricing/feasibility/BOQ-cost fields per the matrix. */
 function shapeRevisionForRole(revisionObj, roles) {
   if (!revisionObj) return revisionObj;
@@ -412,12 +453,26 @@ function shapeRevisionForRole(revisionObj, roles) {
   // Pricing confidentiality: a non-pricing role gets the revision with NO money anywhere - the
   // pricing stack (incl. sales bonus = commission), levers, policy override, deal value checks,
   // the engineering result's prices/costs, the price inputs, the BOQ's prices and supplier sources.
-  if (!canSeePricing(roles)) {
-    // BDM ('limited' on Pricing): only the two percentages it is allowed to set.
+  if (!canSeePricing(roles) && canSeeCosts(roles)) {
+    // Technical Engineer (Part B3): costs yes - unit costs, supplier offers, COGS - but NO selling
+    // price, margin, price summary, pricing stack or feasibility, and only the category addition %
+    // and discount % it may set ("Edit (sees % only)").
+    const pct = out.pricing ? { categoryAdditionPct: out.pricing.categoryAdditionPct, discountPct: out.pricing.discountPct } : null;
+    for (const k of ['pricing', 'pricingConfigApplied', 'policyOverride', 'feasibility', 'dieselComparison', 'mdRequired', 'mdThresholdOverride', 'finalApproval']) delete out[k];
+    if (out.engineeringInput) {
+      out.engineeringInput = { ...out.engineeringInput };
+      for (const k of SELLING_INPUT_KEYS) delete out.engineeringInput[k];
+    }
+    if (out.engineSettingsApplied) out.engineSettingsApplied = redactMoney(out.engineSettingsApplied);
+    if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(costBoqLine);
+    if (out.recalcSummary) out.recalcSummary = costRecalcSummary(out.recalcSummary);
+    if (pct) out.pricing = pct;
+  } else if (!canSeePricing(roles)) {
+    // No cost access either (procurement, member, anyone else): quantities and specifications only.
     const limited = widestLevel(PROJECT_TAB_MATRIX.pricing, roles) === 'limited' && out.pricing
       ? { categoryAdditionPct: out.pricing.categoryAdditionPct, discountPct: out.pricing.discountPct, discountAboveAuthority: out.pricing.discountAboveAuthority }
       : null;
-    for (const k of ['pricing', 'pricingConfigApplied', 'policyOverride', 'feasibility', 'dieselComparison', 'mdRequired', 'mdThresholdOverride', 'priceChangedSinceCalculation', 'priceChangedItems']) delete out[k];
+    for (const k of ['pricing', 'pricingConfigApplied', 'policyOverride', 'feasibility', 'dieselComparison', 'mdRequired', 'mdThresholdOverride', 'priceChangedSinceCalculation', 'priceChangedItems', 'finalApproval']) delete out[k];
     if (out.engineeringResult) out.engineeringResult = redactMoney(out.engineeringResult);
     if (out.engineSettingsApplied) out.engineSettingsApplied = redactMoney(out.engineSettingsApplied);
     if (out.engineeringInput) {
@@ -426,7 +481,6 @@ function shapeRevisionForRole(revisionObj, roles) {
     }
     if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(technicalBoqLine);
     delete out.boqTotal;
-    // Supplier offers, Best-Price and selected totals - procurement cost, pricing roles only.
     delete out.supplierSummary;
     if (out.recalcSummary) out.recalcSummary = redactMoney(out.recalcSummary);
     if (limited) out.pricing = limited;
@@ -437,7 +491,7 @@ function shapeRevisionForRole(revisionObj, roles) {
   // tab-visibility gate, which it does not share a row with. Caught by re-reading this function
   // against every PROJECT_TAB_MATRIX row, not by a failing test.
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.designChecks, roles))) delete out.engineeringResult;
-  if (!canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles))) delete out.pricing;
+  if (!canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles)) && canSeePricing(roles)) delete out.pricing;
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.feasibility, roles))) {
     delete out.feasibility;
     delete out.dieselComparison;
@@ -531,7 +585,16 @@ function assertOverrideReasonGiven(overrideReason) {
 
 module.exports = {
   PRICING_ROLES,
+  COST_VIEW_ROLES,
+  COST_EDIT_ROLES,
   canSeePricing,
+  canSeeCosts,
+  canEditCosts,
+  assertCanSeeCosts,
+  costBoqLine,
+  BOQ_LINE_SELLING_FIELDS,
+  SELLING_INPUT_KEYS,
+  COST_INPUT_KEYS,
   commercialRolesOf,
   assertCanSeePricing,
   redactMoney,

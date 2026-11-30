@@ -336,7 +336,8 @@ maybeTest('7/8/9/16 manual override: Supplier B prices the line, totals, COGS, p
   const { B } = await quotePvModule();
   const { revision } = await deal(t);
   const before = await stored(revision._id);
-  const r = await select(t.sales, revision._id, 'PV Modules', { supplierId: String(B._id), expectedUnitPrice: 4100 });
+  // 30 Nov 2026 (A3 / D-8): the supplier sets the unit cost - the Technical Engineer (or the MD) chooses it.
+  const r = await select(t.tech, revision._id, 'PV Modules', { supplierId: String(B._id), expectedUnitPrice: 4100 });
   assert.equal(r.status, 200, r.text);
   const rev = await stored(revision._id);
   const line = pv(rev);
@@ -508,27 +509,30 @@ maybeTest('18 ERP: the BOQ transfer uses the selected supplier cost and the mate
   assert.equal(again.lines.length, lines.length);
 });
 
-maybeTest('20 permissions: only pricing roles choose a supplier; non-pricing roles never receive offers or the summary', async () => {
+maybeTest('20 permissions (30 Nov B3 / A3): the cost editors (Technical, MD) choose a supplier; cost roles see the offers; roles without cost access never receive them', async () => {
   const t = await team();
   const { B } = await quotePvModule();
   const { revision } = await deal(t);
-  for (const role of ['tech', 'proc', 'bdm']) {
+  // Unit cost = Technical Engineer and MD only: Sales, BDM, S&C Director and Procurement are refused.
+  for (const role of ['sales', 'bdm', 'cd', 'proc']) {
     const r = await select(t[role], revision._id, 'PV Modules', { supplierId: String(B._id) });
     assert.equal(r.status, 403, `${role}: ${r.text}`);
-    const got = await api('GET', `/api/v1/commercial/revisions/${revision._id}`, { user: t[role] });
-    assert.equal(got.status, 200);
-    assert.ok(!got.text.includes('supplierComparison'), `${role} received supplier offers`);
-    assert.ok(!got.text.includes('supplierSummary'), `${role} received the costing summary`);
-    assert.ok(!got.text.includes('"unitPrice"'), `${role} received a unit price`);
-    assert.ok(!got.text.includes('SUP-C') && !got.text.includes('SUP-B'), `${role} received other suppliers' identities`);
   }
-  for (const role of ['md', 'cd', 'sales']) {
-    const got = await api('GET', `/api/v1/commercial/revisions/${revision._id}`, { user: t[role] });
-    assert.ok(pv(got.body.data).supplierComparison, `${role} sees the comparison`);
+  // Procurement (no cost access): no offers, no summary, no unit price, no supplier identities.
+  const got = await api('GET', `/api/v1/commercial/revisions/${revision._id}`, { user: t.proc });
+  assert.equal(got.status, 200);
+  assert.ok(!got.text.includes('supplierComparison'), 'procurement received supplier offers');
+  assert.ok(!got.text.includes('supplierSummary'), 'procurement received the costing summary');
+  assert.ok(!got.text.includes('"unitPrice"'), 'procurement received a unit price');
+  assert.ok(!got.text.includes('SUP-C') && !got.text.includes('SUP-B'), "procurement received other suppliers' identities");
+  // Every cost role sees the comparison (the Technical Engineer included).
+  for (const role of ['md', 'cd', 'sales', 'bdm', 'tech']) {
+    const g = await api('GET', `/api/v1/commercial/revisions/${revision._id}`, { user: t[role] });
+    assert.ok(pv(g.body.data).supplierComparison, `${role} sees the comparison`);
   }
   // the offers live on the BOQ line only - never copied into the stored engineering result
   assert.ok(!JSON.stringify((await stored(revision._id)).engineeringResult).includes('comparison'));
-  assert.equal((await select(t.cd, revision._id, 'PV Modules', { supplierId: String(B._id) })).status, 200);
+  assert.equal((await select(t.tech, revision._id, 'PV Modules', { supplierId: String(B._id) })).status, 200);
   assert.equal(pv(await stored(revision._id)).supplierCode, 'SUP-B');
 });
 

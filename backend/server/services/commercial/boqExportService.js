@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
-const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
+const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
 
 // Deal Engine - export one revision's BOQ (Excel or CSV). Built from the STORED revision in MongoDB
 // (never the dashboard's state), so the file is exactly what was calculated and saved. The current
@@ -117,8 +117,10 @@ async function loadExport(revisionId, roles) {
   if (!revision.boqLines?.length) throw new ApiError('This revision has no BOQ lines to export yet - calculate it first.', 400);
   // Pricing confidentiality: a role that may not see prices gets the TECHNICAL BOQ - no price, total,
   // supplier, exchange rate or pricing column, no amount inside a description, no pricing summary.
-  const costs = canSeePricing(roles) && canView(widestLevel(PROJECT_TAB_MATRIX.boqCosts, roles));
-  const pricing = costs && canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles));
+  // Costs (unit cost, supplier) for cost roles; the pricing summary (selling) for selling roles only -
+  // the Technical Engineer's export carries costs but no selling price (Part B3).
+  const costs = canSeeCosts(roles) && canView(widestLevel(PROJECT_TAB_MATRIX.boqCosts, roles));
+  const pricing = costs && canSeePricing(roles) && canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles));
   const keys = [...new Set(revision.boqLines.map(l => l.materialItemKey).filter(Boolean))];
   const items = keys.length ? await MaterialItem.find({ key: { $in: keys } }).select('key category brand model spec attrs').lean() : [];
   const byKey = new Map(items.map(i => [i.key, i]));

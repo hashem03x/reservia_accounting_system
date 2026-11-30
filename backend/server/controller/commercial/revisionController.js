@@ -12,7 +12,7 @@ const { setFileHeaders } = require('../../utils/contentDisposition');
 const {
   shapeRevisionForRole, assertEngineeringInputWriteAllowed, assertPricingWriteAllowed,
   isPolicyLeverOverride, assertOverrideReasonGiven, PROJECT_TAB_MATRIX, widestLevel, canView,
-  canSeePricing, guardPriceWrites, redactMoney, scrubMoneyText,
+  canSeePricing, canSeeCosts, guardPriceWrites, redactMoney, scrubMoneyText,
 } = require('../../utils/commercial/dealEnginePermissions');
 
 /**
@@ -21,8 +21,9 @@ const {
  */
 function summaryForRole(summary, roles) {
   if (!summary) return null;
-  // Pricing confidentiality: no totals, no unit prices, and no amounts inside changed descriptions.
-  if (!canSeePricing(roles)) {
+  // Pricing confidentiality: no totals, no unit prices, and no amounts inside changed descriptions
+  // for a role without cost access; a cost-only role (Technical) keeps costs, loses selling figures.
+  if (!canSeeCosts(roles)) {
     const r = redactMoney(summary);
     r.changedLines = (r.changedLines || []).map(l => (l.description ? { ...l, description: { from: scrubMoneyText(l.description.from), to: scrubMoneyText(l.description.to) } } : l))
       .filter(l => l.change !== 'changed' || l.qty || (l.description && l.description.from !== l.description.to));
@@ -30,7 +31,8 @@ function summaryForRole(summary, roles) {
     return r;
   }
   const costs = canView(widestLevel(PROJECT_TAB_MATRIX.boqCosts, roles));
-  const pricing = canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles));
+  // Selling figures (net / gross) for selling roles only - Technical's 'limited' Pricing access is the two percentages.
+  const pricing = canSeePricing(roles) && canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles));
   const money = t => ({ boqTotal: costs ? t.boqTotal : undefined, netExclVat: pricing ? t.netExclVat : undefined, grossInclVat: pricing ? t.grossInclVat : undefined });
   const lines = summary.changedLines
     .map(({ unitPrice, ...rest }) => (costs ? { ...rest, unitPrice } : rest))
@@ -91,12 +93,12 @@ exports.selectBoqLineSupplier = asyncHandler(async (req, res, next) => {
 exports.getBoqLineProcurementStatus = asyncHandler(async (req, res) => {
   const status = await createPrService.getBoqLineProcurementStatus(req.params.id, decodeURIComponent(req.params.component));
   // Purchase Order amounts are BOQ money - quantities and statuses only for non-pricing roles.
-  res.status(200).json(apiResponse('BOQ line procurement status', true, canSeePricing(req.commercialRoles) ? status : redactMoney(status)));
+  res.status(200).json(apiResponse('BOQ line procurement status', true, canSeeCosts(req.commercialRoles) ? status : redactMoney(status)));
 });
 exports.createPr = asyncHandler(async (req, res) => {
   const requisition = await createPrService.createPrFromBoqLine(req.params.id, decodeURIComponent(req.params.component), { supplierId: req.body?.supplierId, quantity: req.body?.quantity }, { role: req.commercialRole, roles: req.commercialRoles });
   const data = requisition.toJSON();
-  res.status(201).json(apiResponse('Purchase Order created', true, canSeePricing(req.commercialRoles) ? data : redactMoney(data)));
+  res.status(201).json(apiResponse('Purchase Order created', true, canSeeCosts(req.commercialRoles) ? data : redactMoney(data)));
 });
 
 /**

@@ -87,6 +87,14 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
           </span>
         )}
       </div>
+      {view.workflowVersion === 2 && (
+        <Alert color="gray" variant="light">
+          {translate(
+            "This revision was signed under the 26 Nov workflow and keeps those rules until it is recalculated. Its next recalculation moves it to the 30 Nov workflow: Stage 1 (Sales or Technical Engineer) -> Stage 2 (BDM and S&C Director) -> MD only when required.",
+            "وُقّعت هذه النسخة وفق مسار 26 نوفمبر وتبقى عليه حتى إعادة الحساب، فتنتقل إلى مسار 30 نوفمبر: المرحلة 1 (مهندس المبيعات أو الفني) ثم المرحلة 2 (تطوير الأعمال والمدير التجاري) ثم المدير العام عند الحاجة."
+          )}
+        </Alert>
+      )}
       {view.workflowVersion === 1 && (
         <Alert color="gray" variant="light">
           {translate(
@@ -118,6 +126,26 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
                   {s.decidedAt ? ` - ${dayjs(s.decidedAt).format("DD MMM YYYY HH:mm")}` : ""}
                   {s.revisionNumber != null ? ` - ${translate("revision", "النسخة")} ${s.revisionNumber}` : ""}
                 </p>
+              )}
+              {s.signatures && (
+                // Workflow 3: Stage 2 needs both the BDM and the S&C Director.
+                <ul className="flex flex-col gap-0.5 text-xs" data-testid={`approval-stage-${s.number}-signatures`}>
+                  {s.signatures.map((g) => (
+                    <li key={g.role} className={g.status === "Rejected" ? "text-red-600" : "text-gray-700"}>
+                      {g.roleLabel}: <strong>{g.approverName}</strong> - {g.status === "Rejected" ? translate("returned", "أعادها") : translate("approved", "وافق")} {dayjs(g.decidedAt).format("DD MMM YYYY HH:mm")}
+                    </li>
+                  ))}
+                  {s.status === "Pending" && (s.missingSigners || []).length > 0 && (
+                    <li className="text-gray-500">{translate("Waiting for", "بانتظار")}: {(s.missingSigners || []).join(", ")}</li>
+                  )}
+                </ul>
+              )}
+              {s.reasons && s.reasons.length > 0 && (
+                <ul className="list-disc ps-4 text-xs text-amber-700" data-testid={`approval-stage-${s.number}-reasons`}>
+                  {s.reasons.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
               )}
               {s.note && <p className={`text-xs ${s.status === "Rejected" ? "text-red-600" : "text-gray-500"}`}>{s.note}</p>}
               {s.canAct ? (

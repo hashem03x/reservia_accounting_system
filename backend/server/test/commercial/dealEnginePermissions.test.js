@@ -45,15 +45,17 @@ test('R13: a user with no Commercial role gets "hidden" on every row - sees no D
 });
 
 test('R13: a single-role user gets exactly that role\'s level', () => {
-  assert.equal(projectTabAccess(['technical'], 'pricing'), 'hidden');
-  // Go-live section 5.4: Sales Engineer's Pricing access is plain View - only BDM gets "Limited".
-  assert.equal(projectTabAccess(['sales'], 'pricing'), 'view');
+  // 30 Nov 2026 (Part B3): BDM, Sales and Technical may set the category addition % and discount %
+  // ('limited'); Marketing views; the MD has full access.
+  assert.equal(projectTabAccess(['technical'], 'pricing'), 'limited');
+  assert.equal(projectTabAccess(['sales'], 'pricing'), 'limited');
   assert.equal(projectTabAccess(['bdm'], 'pricing'), 'limited');
+  assert.equal(projectTabAccess(['marketing'], 'pricing'), 'view');
   assert.equal(projectTabAccess(['md'], 'pricing'), 'edit');
 });
 
-test('R13: a user holding BOTH technical (hidden on Pricing) and bdm (limited on Pricing) gets the WIDER right - limited, not hidden', () => {
-  assert.equal(projectTabAccess(['technical', 'bdm'], 'pricing'), 'limited');
+test('R13: a user holding BOTH procurement (hidden on Pricing) and bdm (limited on Pricing) gets the WIDER right - limited, not hidden', () => {
+  assert.equal(projectTabAccess(['procurement', 'bdm'], 'pricing'), 'limited');
 });
 
 test('R13: a user holding both bdm (limited) and commercial_director (edit) gets edit - the widest of the two', () => {
@@ -61,26 +63,54 @@ test('R13: a user holding both bdm (limited) and commercial_director (edit) gets
 });
 
 test('R13: widest-access resolution works identically for engine pages (Materials/Suppliers), not just project tabs', () => {
-  assert.equal(enginePageAccess(['technical'], 'materials'), 'view');
-  assert.equal(enginePageAccess(['technical', 'procurement'], 'materials'), 'edit');
+  assert.equal(enginePageAccess(['sales'], 'materials'), 'view');
+  assert.equal(enginePageAccess(['sales', 'marketing'], 'materials'), 'edit');
 });
 
 // ---------------------------------------------------------------- A1/A4/A12/A13: tab visibility ground truth
 
-test('A1: technical gets Overview without prices, Engineering Input (design), Design checks, BOQ - and NOT Pricing/Feasibility/Proposal', () => {
-  assert.equal(projectTabAccess(['technical'], 'overview'), 'view');
+test('B3: technical owns engineering and costs (edit), sees the category/discount % only, never selling (overview price, selling, feasibility, proposal hidden)', () => {
+  assert.equal(projectTabAccess(['technical'], 'overview'), 'edit');
   assert.equal(projectTabAccess(['technical'], 'overviewPricing'), 'hidden');
   assert.equal(projectTabAccess(['technical'], 'engineeringInputDesign'), 'edit');
   assert.equal(projectTabAccess(['technical'], 'designChecks'), 'edit');
   assert.equal(projectTabAccess(['technical'], 'boqLines'), 'edit');
-  assert.equal(projectTabAccess(['technical'], 'pricing'), 'hidden');
+  assert.equal(projectTabAccess(['technical'], 'boqCosts'), 'edit');
+  assert.equal(projectTabAccess(['technical'], 'boqMarkup'), 'edit');
+  assert.equal(projectTabAccess(['technical'], 'boqSelling'), 'hidden');
   assert.equal(projectTabAccess(['technical'], 'feasibility'), 'hidden');
   assert.equal(projectTabAccess(['technical'], 'proposal'), 'hidden');
+  assert.equal(enginePageAccess(['technical'], 'pricingPolicy'), 'hidden');
+  assert.equal(enginePageAccess(['technical'], 'dashboard'), 'view');
 });
 
-test('Go-live section 5.4: BDM gets Pricing as "limited" (five levers read-only, category addition/discount editable); Sales Engineer gets plain View', () => {
-  assert.equal(projectTabAccess(['bdm'], 'pricing'), 'limited');
-  assert.equal(projectTabAccess(['sales'], 'pricing'), 'view');
+test('B3: BDM, Sales and Marketing view costs and selling; only BDM/Sales edit category/discount; nobody but the MD edits unit cost (S&C views)', () => {
+  for (const r of ['bdm', 'sales', 'marketing']) {
+    assert.equal(projectTabAccess([r], 'boqCosts'), 'view', r);
+    assert.equal(projectTabAccess([r], 'boqSelling'), 'view', r);
+    assert.equal(projectTabAccess([r], 'feasibility'), 'view', r);
+  }
+  assert.equal(projectTabAccess(['bdm'], 'boqMarkup'), 'edit');
+  assert.equal(projectTabAccess(['sales'], 'boqMarkup'), 'edit');
+  assert.equal(projectTabAccess(['marketing'], 'boqMarkup'), 'view');
+  assert.equal(projectTabAccess(['commercial_director'], 'boqCosts'), 'view');
+  assert.equal(projectTabAccess(['md'], 'boqCosts'), 'edit');
+});
+
+test('B3: Pricing Configuration is the MD\'s only; the Deal Engine dashboard is hidden from Sales and Marketing', () => {
+  for (const r of ['commercial_director', 'bdm', 'sales', 'technical', 'marketing', 'procurement', 'member']) assert.equal(enginePageAccess([r], 'pricingPolicy'), 'hidden', r);
+  assert.equal(enginePageAccess(['md'], 'pricingPolicy'), 'edit');
+  assert.equal(enginePageAccess(['sales'], 'dashboard'), 'hidden');
+  assert.equal(enginePageAccess(['marketing'], 'dashboard'), 'hidden');
+  assert.equal(enginePageAccess(['bdm'], 'dashboard'), 'view');
+});
+
+test('B3: Marketing administers Suppliers and Materials; Sales views them only', () => {
+  assert.equal(enginePageAccess(['marketing'], 'suppliers'), 'edit');
+  assert.equal(enginePageAccess(['marketing'], 'materials'), 'edit');
+  assert.equal(enginePageAccess(['sales'], 'suppliers'), 'view');
+  assert.equal(enginePageAccess(['sales'], 'materials'), 'view');
+  assert.throws(() => assertCanAccessEnginePage(['sales'], 'materials', 'edit'), /not allowed to change Materials/);
 });
 
 test('Go-live section 5.4: Sales Engineer is VIEW ONLY on Engineering Input, both design and customer-facing sub-sections - never edit', () => {
@@ -105,9 +135,9 @@ test('A13: member sees Overview only, with no prices, nothing else', () => {
   assert.equal(projectTabAccess(['member'], 'proposal'), 'hidden');
 });
 
-test('A14: md has full edit access everywhere, including Materials and Suppliers', () => {
+test('A14: md has full edit access everywhere, including Materials and Suppliers (but does not sign Stage 1 or 2 - Part C)', () => {
   for (const tab of Object.keys(PROJECT_TAB_MATRIX)) {
-    assert.equal(projectTabAccess(['md'], tab), 'edit', `md must have edit on "${tab}"`);
+    assert.equal(projectTabAccess(['md'], tab), /^approvalsStage[12]$/.test(tab) ? 'view' : 'edit', `md on "${tab}"`);
   }
   assert.equal(enginePageAccess(['md'], 'materials'), 'edit');
   assert.equal(enginePageAccess(['md'], 'suppliers'), 'edit');
@@ -116,14 +146,16 @@ test('A14: md has full edit access everywhere, including Materials and Suppliers
 // ---------------------------------------------------------------- A3/A8: API write enforcement
 
 test('A3-equivalent: a role with Pricing hidden cannot touch pricingOverrides at all, even an empty-looking patch', () => {
-  assert.throws(() => assertPricingWriteAllowed(['technical'], { categoryAdditionPct: 0.15 }), /do not have access to Pricing/);
   assert.throws(() => assertPricingWriteAllowed(['procurement'], { discountPct: 0.02 }), /do not have access to Pricing/);
   assert.throws(() => assertPricingWriteAllowed(['member'], { overheadPct: 0.1 }), /do not have access to Pricing/);
 });
 
-test('Go-live: sales (plain View on Pricing) sending ANY pricing field at all is refused, including the category/discount fields BDM may touch', () => {
-  assert.throws(() => assertPricingWriteAllowed(['sales'], { overheadPct: 0.12 }), /read-only for this role/);
-  assert.throws(() => assertPricingWriteAllowed(['sales'], { categoryAdditionPct: 0.15, discountPct: 0.03 }), /read-only for this role/);
+test('B3: Sales and Technical may set the category addition % and discount % but never a policy lever; Marketing (view) may set nothing', () => {
+  for (const r of ['sales', 'technical']) {
+    assert.doesNotThrow(() => assertPricingWriteAllowed([r], { categoryAdditionPct: 0.15, discountPct: 0.03 }), r);
+    assert.throws(() => assertPricingWriteAllowed([r], { overheadPct: 0.12 }), /overheadPct.*read-only/, r);
+  }
+  assert.throws(() => assertPricingWriteAllowed(['marketing'], { discountPct: 0.03 }), /read-only for this role/);
 });
 
 test('A8: bdm sending a policy lever (overhead) through the API is refused, naming the field', () => {
@@ -200,10 +232,11 @@ test('procurement is refused access to Approvals; every other role can at least 
 });
 
 test('assertCanViewPricing throws for every role Pricing is hidden from, and passes for the rest', () => {
-  for (const role of ['technical', 'procurement', 'member']) {
+  for (const role of ['procurement', 'member']) {
     assert.throws(() => assertCanViewPricing([role]), /Pricing/);
   }
-  for (const role of ['sales', 'commercial_director', 'md']) {
+  // Technical's 'limited' Pricing access = the two percentages only (shapeRevisionForRole).
+  for (const role of ['sales', 'commercial_director', 'md', 'bdm', 'marketing', 'technical']) {
     assert.doesNotThrow(() => assertCanViewPricing([role]));
   }
 });
@@ -237,15 +270,24 @@ test('shapeProjectForRole also redacts an embedded currentRevision (the same obj
   assert.equal(shaped.currentRevision.boqLines[0].component, 'Pump', 'component/qty must stay visible to procurement');
 });
 
-// Pricing confidentiality (26 Nov 2026): Technical keeps the BOQ quantities/specs but no longer its costs.
-test('shapeRevisionForRole strips pricing, feasibility and BOQ costs for technical, keeps BOQ lines (technical owns the quantities)', () => {
-  const revision = { pricing: { netExclVat: 999 }, feasibility: { paybackYears: 5 }, boqLines: [{ component: 'Pump', unitPrice: 50, total: 50 }], boqTotal: 50 };
+// 30 Nov 2026 (Part B3): Technical owns costs (unit cost, COGS) but never sees a selling price, a margin,
+// the price summary or the feasibility; of the pricing stack it keeps the two percentages it may set.
+test('shapeRevisionForRole: technical keeps BOQ costs and COGS, loses selling (pricing stack, per-line selling, feasibility)', () => {
+  const revision = {
+    pricing: { netExclVat: 999, grossProfit: 300, categoryAdditionPct: 0.1, discountPct: 0.05 }, feasibility: { paybackYears: 5 },
+    boqLines: [{ component: 'Pump', unitPrice: 50, total: 50, unitSellingPrice: 80, lineSellingTotal: 80, lineMarginPct: 0.375, belowCost: false }], boqTotal: 50,
+    engineeringInput: { kWp: 10, profitMarginRate: 0.2, acPricePerMOverride: 600 },
+  };
   const shaped = shapeRevisionForRole(revision, ['technical']);
-  assert.equal(shaped.pricing, undefined);
+  assert.deepEqual(shaped.pricing, { categoryAdditionPct: 0.1, discountPct: 0.05 });
   assert.equal(shaped.feasibility, undefined);
-  assert.equal(shaped.boqLines[0].unitPrice, undefined, 'no BOQ prices for technical (boqCosts hidden)');
-  assert.equal(shaped.boqLines[0].component, 'Pump');
-  assert.equal(shaped.boqTotal, undefined);
+  assert.equal(shaped.boqLines[0].unitPrice, 50, 'unit cost visible');
+  assert.equal(shaped.boqLines[0].unitSellingPrice, undefined);
+  assert.equal(shaped.boqLines[0].lineSellingTotal, undefined);
+  assert.equal(shaped.boqLines[0].lineMarginPct, undefined);
+  assert.equal(shaped.boqTotal, 50, 'COGS visible');
+  assert.equal(shaped.engineeringInput.profitMarginRate, undefined, 'selling input hidden');
+  assert.equal(shaped.engineeringInput.acPricePerMOverride, 600, 'cost input visible');
 });
 
 // Go-live section 5.4: Sales Engineer gains BOQ view access (items AND costs) - was fully hidden
@@ -259,14 +301,15 @@ test('shapeRevisionForRole keeps pricing/feasibility/BOQ (incl. costs) for sales
   assert.equal(shaped.boqTotal, 50);
 });
 
-// Pricing confidentiality (26 Nov 2026): Marketing loses Feasibility too (its capex is the final price).
-test('shapeRevisionForRole strips pricing, BOQ and feasibility for marketing', () => {
-  const revision = { pricing: { netExclVat: 999 }, feasibility: { paybackYears: 5 }, boqLines: [{ component: 'Pump', total: 50 }], boqTotal: 50 };
+// 30 Nov 2026 (Part B3): the Marketing Coordinator views the BOQ (costs and selling) and the feasibility.
+test('shapeRevisionForRole: marketing sees pricing, BOQ (costs and selling) and feasibility, read-only', () => {
+  const revision = { pricing: { netExclVat: 999 }, feasibility: { paybackYears: 5 }, boqLines: [{ component: 'Pump', total: 50, unitSellingPrice: 80 }], boqTotal: 50 };
   const shaped = shapeRevisionForRole(revision, ['marketing']);
-  assert.equal(shaped.pricing, undefined);
-  assert.equal(shaped.feasibility, undefined);
-  assert.equal(shaped.boqLines, undefined);
-  assert.equal(shaped.boqTotal, undefined);
+  assert.equal(shaped.pricing.netExclVat, 999);
+  assert.equal(shaped.feasibility.paybackYears, 5);
+  assert.equal(shaped.boqLines[0].total, 50);
+  assert.equal(shaped.boqLines[0].unitSellingPrice, 80);
+  assert.equal(shaped.boqTotal, 50);
 });
 
 test('shapeRevisionForRole gives md everything untouched', () => {
@@ -278,11 +321,10 @@ test('shapeRevisionForRole gives md everything untouched', () => {
 // designChecks is 'hidden' for sales/commercial_director/bdm/marketing/procurement/member - the
 // inverter pick and DC/AC ratio (engineeringResult) must not reach them, even though they're not
 // a pricing/feasibility/BOQ field and so weren't covered by any of the redactions above.
-test('shapeRevisionForRole strips engineeringResult for sales and commercial_director (designChecks=hidden)', () => {
+test('shapeRevisionForRole: the design checks (engineeringResult) are viewable by every B3 project role, hidden from procurement/member', () => {
   const revision = { engineeringResult: { inverter: { model: 'X1' }, dcAc: { ratio: 1.2 } }, pricing: { netExclVat: 999 } };
-  assert.equal(shapeRevisionForRole(revision, ['sales']).engineeringResult, undefined);
-  assert.equal(shapeRevisionForRole(revision, ['commercial_director']).engineeringResult, undefined);
-  assert.equal(shapeRevisionForRole(revision, ['bdm']).engineeringResult, undefined);
+  for (const r of ['sales', 'commercial_director', 'bdm', 'marketing']) assert.equal(shapeRevisionForRole(revision, [r]).engineeringResult.inverter.model, 'X1', r);
+  assert.equal(shapeRevisionForRole(revision, ['procurement']).engineeringResult, undefined);
 });
 
 test('shapeRevisionForRole keeps engineeringResult for md and technical (designChecks=edit)', () => {
@@ -338,8 +380,10 @@ test('category addition above the maximum is refused, naming the field', () => {
 test('gross profit below the floor is refused, independent of the concession check', () => {
   // Deliberately tiny profit lever to drag GP% below a 40% floor - isolates the GP-floor branch.
   const pricing = priced(0.19, 0);
-  // BDM may not see margins: refused without the figures.
-  assert.throws(() => assertSalesPricingWithinLimits(['bdm'], pricing, { ...EXAMPLE_LIMITS, gpFloorPct: 0.4 }), /below the gross profit floor/);
+  // 30 Nov 2026 (B3): the BDM sees margins - refused with the figures; the Technical Engineer (sets the
+  // percentages, never sees a margin) is refused without them.
+  assert.throws(() => assertSalesPricingWithinLimits(['bdm'], pricing, { ...EXAMPLE_LIMITS, gpFloorPct: 0.4 }), /Gross profit .* is below the 40% floor/);
+  assert.throws(() => assertSalesPricingWithinLimits(['technical'], pricing, { ...EXAMPLE_LIMITS, gpFloorPct: 0.4 }), /below the gross profit floor/);
 });
 
 test('every Sales-limits check is SKIPPED (not approximated) when its limit is unset (null) - "do not invent missing business limits"', () => {

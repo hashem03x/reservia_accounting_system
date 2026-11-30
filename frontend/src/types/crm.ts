@@ -152,6 +152,8 @@ export type CrmLead = {
   systemSizeKwp: number | null;
   valueEgp: number | null;
   owner: { _id: string; name: string; email?: string } | null;
+  // 30 Nov 2026 (Part A1 / B2): the Technical Engineer with the lead's technical task (null = none).
+  technicalAssignee?: { _id: string; name: string } | null;
   email?: string | null;
   // Change Request 2, item 2: a CALENDAR DATE "YYYY-MM-DD" - never parse it with new Date();
   // always format it with pages/crm/_shared/business-date.ts#formatFollowUpDate.

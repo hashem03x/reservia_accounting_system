@@ -5,6 +5,7 @@ const CommercialProject = require('../../models/commercial/commercialProjectMode
 const User = require('../../models/userModel');
 const { roleLabel } = require('../../utils/commercial/dealEnginePermissions');
 const { fingerprints, changedParts } = require('../../utils/commercial/approvalFingerprint');
+const auditService = require('../system/auditService');
 
 // Reservia Deal Engine - the approval workflow. Everything is enforced HERE (server side, from the
 // authenticated user's own Commercial roles) - the Approvals tab only reflects it.
@@ -28,6 +29,19 @@ const { fingerprints, changedParts } = require('../../utils/commercial/approvalF
 //
 // WORKFLOW 1 (legacy): revisions priced before workflow 2 keep the earlier 2-stage + MD rules until
 // their next recalculation, which resets their sign-offs and moves them to workflow 2.
+//
+// WORKFLOW 3 (30 Nov 2026 developer requirements, Part C - current for every new calculation):
+//   Stage 1  Technical                    -> Sales Engineer OR Technical Engineer, one signature
+//                                            (a Sales Engineer only on a deal they own)
+//   Stage 2  Commercial                   -> BOTH the BDM AND the S&C Director (two signatures)
+//   MD sign-off (stored in `md`)          -> the MD only, and only when needed: net above EGP 1.5M
+//                                            excl. VAT, a BOQ line discounted below cost, or gross
+//                                            profit below the GP floor (decision D-7). The MD never
+//                                            signs Stage 1 or 2.
+//   Fully approved = Stage 1 and Stage 2 Approved (+ MD when needed). One person signs at most one
+//   stage of a revision. ANY change to a signed revision (engineering, BOQ line, category addition,
+//   discount, price) resets all its sign-offs. Revisions on workflow 2 keep its rules until their
+//   next recalculation, which resets their sign-offs and moves them to workflow 3.
 
 const STAGE_FIELD = { STAGE1: 'stage1', STAGE2: 'stage2', MD: 'md' };
 const STAGE_ORDER = ['STAGE1', 'STAGE2', 'MD'];
@@ -35,14 +49,22 @@ const STAGE_ORDER = ['STAGE1', 'STAGE2', 'MD'];
 const STAGE_ROLES_V2 = { STAGE1: ['technical'], STAGE2: ['sales', 'bdm'], MD: ['commercial_director', 'md'] };
 const STAGE_LABEL_V2 = { STAGE1: 'Stage 1 - Technical Approval', STAGE2: 'Stage 2 - Sales / BDM Approval', MD: 'Stage 3 - Final Commercial Approval' };
 
+const STAGE_ROLES_V3 = { STAGE1: ['sales', 'technical'], STAGE2: ['bdm', 'commercial_director'], MD: ['md'] };
+const STAGE_LABEL_V3 = { STAGE1: 'Stage 1 - Technical', STAGE2: 'Stage 2 - Commercial (BDM and S&C Director)', MD: 'MD sign-off' };
+// Stage 2 of workflow 3 is complete only when EVERY one of these roles has approved.
+const STAGE2_SIGNERS_V3 = ['bdm', 'commercial_director'];
+const CURRENT_WORKFLOW = 3;
+
 // Legacy (workflow 1) routing - unchanged.
 const STAGE_ROLES = { STAGE1: ['sales', 'technical', 'bdm'], STAGE2: ['commercial_director'], MD: ['md'] };
 const STAGE_LABEL = { STAGE1: 'Stage 1', STAGE2: 'Stage 2', MD: 'MD sign-off' };
 
-const isV2 = revision => revision.approvalWorkflow === 2;
-const rolesFor = (revision, stage) => (isV2(revision) ? STAGE_ROLES_V2 : STAGE_ROLES)[stage];
-const labelFor = (revision, stage) => (isV2(revision) ? STAGE_LABEL_V2 : STAGE_LABEL)[stage];
-const stageRoleLabel = (revision, stage) => rolesFor(revision, stage).map(roleLabel).join(' or ');
+// isV2: the sequential STAGE1 -> STAGE2 -> MD structure (workflows 2 and 3); isV3: the 30 Nov rules.
+const isV2 = revision => revision.approvalWorkflow === 2 || revision.approvalWorkflow === 3;
+const isV3 = revision => revision.approvalWorkflow === 3;
+const rolesFor = (revision, stage) => (isV3(revision) ? STAGE_ROLES_V3 : isV2(revision) ? STAGE_ROLES_V2 : STAGE_ROLES)[stage];
+const labelFor = (revision, stage) => (isV3(revision) ? STAGE_LABEL_V3 : isV2(revision) ? STAGE_LABEL_V2 : STAGE_LABEL)[stage];
+const stageRoleLabel = (revision, stage) => rolesFor(revision, stage).map(roleLabel).join(isV3(revision) && stage === 'STAGE2' ? ' and ' : ' or ');
 
 const GP_FLOOR_DEFAULT = 0.15; // ASSUMPTION per the brief section 9 - confirm with Ahmed
 const MD_THRESHOLD_EGP_DEFAULT = 1500000; // brief section 9 / CRM rule
@@ -51,8 +73,39 @@ function computeMdRequired(netExclVat, mdThreshold = MD_THRESHOLD_EGP_DEFAULT) {
   return netExclVat > mdThreshold;
 }
 
+/**
+ * Workflow 3: why this revision needs the MD's sign-off ([] = it does not). Net above the threshold
+ * (Part C), a BOQ line discounted below its cost (Part A3; lines flagged `belowCost` by the pricing),
+ * or gross profit below the GP floor (decision D-7: an explicit MD override instead of a dead end).
+ */
+function mdSignoffReasons(revision) {
+  const reasons = [];
+  const net = revision.pricing?.netExclVat ?? 0;
+  const threshold = revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT;
+  if (computeMdRequired(net, threshold)) reasons.push(`Net price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
+  const below = (revision.boqLines || []).filter(l => l && l.belowCost === true);
+  if (below.length) reasons.push(`Discount below cost on: ${below.map(l => l.component).join(', ')}`);
+  if (revision.pricing && revision.pricing.grossProfitPct != null && revision.pricing.grossProfitPct < GP_FLOOR_DEFAULT) {
+    reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
+  }
+  return reasons;
+}
+
+/** Workflow 3, Stage 2: the roles that have approved so far, and the ones still missing. */
+function stage2Progress(revision) {
+  const sigs = (revision.stage2 && revision.stage2.signatures) || [];
+  const approved = STAGE2_SIGNERS_V3.filter(r => sigs.some(s => s.role === r && s.status === 'Approved'));
+  return { approved, missing: STAGE2_SIGNERS_V3.filter(r => !approved.includes(r)), signatures: sigs };
+}
+
 function computeReleaseStatus(revision) {
   if (revision.status === 'Draft') return 'NOT RELEASED';
+  if (isV3(revision)) {
+    const s1 = revision.stage1?.status === 'Approved';
+    const s2 = revision.stage2?.status === 'Approved';
+    const md = !mdSignoffReasons(revision).length || revision.md?.status === 'Approved';
+    return s1 && s2 && md ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
+  }
   const gpOk = (revision.pricing?.grossProfitPct ?? 0) >= GP_FLOOR_DEFAULT;
   if (isV2(revision)) {
     return STAGE_ORDER.every(s => revision[STAGE_FIELD[s]]?.status === 'Approved') && gpOk ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
@@ -71,6 +124,20 @@ function workflowStatus(revision) {
     return revision.releaseStatus === 'APPROVED FOR ISSUE' ? 'Fully Approved' : 'Awaiting approval (earlier workflow)';
   }
   const [s1, s2, s3] = STAGE_ORDER.map(s => revision[STAGE_FIELD[s]]?.status);
+  if (isV3(revision)) {
+    if (s1 === 'Rejected') return 'Returned for technical revisions';
+    if (s1 !== 'Approved') return 'Awaiting Stage 1 (Sales or Technical Engineer)';
+    if (s2 === 'Rejected') return 'Returned for revisions (Stage 2)';
+    if (s2 !== 'Approved') {
+      const { missing } = stage2Progress(revision);
+      return `Awaiting Stage 2 (${missing.map(roleLabel).join(' and ')})`;
+    }
+    if (mdSignoffReasons(revision).length) {
+      if (s3 === 'Rejected') return 'Returned for revisions (MD)';
+      if (s3 !== 'Approved') return 'Awaiting MD sign-off';
+    }
+    return 'Fully Approved';
+  }
   if (s1 === 'Rejected') return 'Returned for technical revisions';
   if (s1 !== 'Approved') return 'Awaiting Technical Approval';
   if (s2 === 'Rejected') return 'Returned for revisions (Sales / BDM)';
@@ -98,7 +165,11 @@ function waitingOn(revision) {
   if (revision.status === 'Draft') return 'Recalculation (the revision is in Draft)';
   for (const stage of STAGE_ORDER) {
     if (!isV2(revision) && stage === 'MD' && !revision.mdRequired) continue;
-    if (revision[STAGE_FIELD[stage]].status !== 'Approved') return `${labelFor(revision, stage)} - ${stageRoleLabel(revision, stage)}`;
+    if (isV3(revision) && stage === 'MD' && !mdSignoffReasons(revision).length) continue;
+    if (revision[STAGE_FIELD[stage]].status !== 'Approved') {
+      if (isV3(revision) && stage === 'STAGE2') return `${labelFor(revision, stage)} - ${stage2Progress(revision).missing.map(roleLabel).join(' and ')}`;
+      return `${labelFor(revision, stage)} - ${stageRoleLabel(revision, stage)}`;
+    }
   }
   return null;
 }
@@ -118,13 +189,21 @@ function refusal(revision, stage, { userId, roles = [], ownerId = null }) {
   if (revision.status === 'Draft') return no(`This revision is in Draft (${revision.invalidationReason || 'its inputs changed'}). Recalculate it on the Engineering Input tab before signing.`, 400);
   const field = STAGE_FIELD[stage];
   if (revision[field].status !== 'Pending') return no(`${labelFor(revision, stage)} has already been decided (${revision[field].status}). Change the pricing or inputs to reopen it.`, 409);
+  if (isV3(revision) && stage === 'STAGE2') {
+    const sigs = revision.stage2.signatures || [];
+    if (sigs.some(s => s.role === actingRole)) return no(`${roleLabel(actingRole)} has already signed Stage 2 of this revision - it now needs ${stage2Progress(revision).missing.map(roleLabel).join(' and ')}.`, 409);
+    if (sigs.some(s => String(s.approver) === String(userId))) return no('You already signed Stage 2 of this revision - the other signature must come from a different person.', 403);
+  }
+  if (isV3(revision) && stage === 'MD' && !mdSignoffReasons(revision).length) {
+    return no('MD sign-off is not required for this revision (net not above EGP 1.5M, no discount below cost, gross profit not below the floor).', 400);
+  }
   const idx = STAGE_ORDER.indexOf(stage);
   for (const prev of STAGE_ORDER.slice(0, idx)) {
     if (!isV2(revision) && prev === 'MD') continue;
     if (revision[STAGE_FIELD[prev]].status !== 'Approved') return no(`${labelFor(revision, stage)} cannot be decided until ${labelFor(revision, prev)} is Approved.`, 400);
   }
   // Sales Engineer: only on a deal they own (existing policy; BDM is not owner-scoped).
-  const ownerStage = isV2(revision) ? 'STAGE2' : 'STAGE1';
+  const ownerStage = isV3(revision) ? 'STAGE1' : isV2(revision) ? 'STAGE2' : 'STAGE1';
   if (stage === ownerStage && actingRole === 'sales' && !roles.some(r => r !== 'sales' && allowed.includes(r))) {
     if (!ownerId || String(ownerId) !== String(userId)) return no(`You can only sign ${labelFor(revision, stage)} on a deal you own. This deal has a different owner (or none set).`, 403);
   }
@@ -132,11 +211,13 @@ function refusal(revision, stage, { userId, roles = [], ownerId = null }) {
   for (const other of STAGE_ORDER) {
     if (other === stage) continue;
     const o = revision[STAGE_FIELD[other]];
-    if (o?.approver && String(o.approver._id || o.approver) === String(userId) && o.status !== 'Pending') {
+    const signedOther = (o?.approver && String(o.approver._id || o.approver) === String(userId) && o.status !== 'Pending')
+      || (o?.signatures || []).some(s => String(s.approver) === String(userId));
+    if (signedOther) {
       return no(`You already signed ${labelFor(revision, other)} of this revision - ${labelFor(revision, stage)} must be signed by a different person.`, 403);
     }
   }
-  if (isV2(revision) && stage === 'MD') {
+  if (isV2(revision) && !isV3(revision) && stage === 'MD') {
     const mdRequired = computeMdRequired(revision.pricing?.netExclVat ?? 0, revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT);
     if (mdRequired && !roles.includes('md')) return no('This deal is above the MD approval threshold - the final commercial approval must be given by the MD.', 403);
   }
@@ -189,7 +270,7 @@ async function audit(revision, { stage, action, status, userId, userName, role, 
     calculatedAt: revision.lastCalculatedAt || null,
     basis: revision.approvalBasis || null,
     workflowBefore, workflowAfter,
-    workflowVersion: isV2(revision) ? 2 : 1,
+    workflowVersion: revision.approvalWorkflow || 1,
     valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: revision.pricing?.grossProfitPct ?? null },
   });
 }
@@ -230,40 +311,60 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   if (expectedCalculatedAt && revision.lastCalculatedAt && new Date(expectedCalculatedAt).getTime() !== new Date(revision.lastCalculatedAt).getTime()) {
     throw new ApiError('This revision was recalculated after you opened it - refresh and review the new figures before deciding.', 409);
   }
-  if (isV2(revision) && stage === 'MD' && status === 'Approved' && (revision.pricing?.grossProfitPct ?? 0) < GP_FLOOR_DEFAULT) {
+  if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved' && (revision.pricing?.grossProfitPct ?? 0) < GP_FLOOR_DEFAULT) {
     throw new ApiError(`Gross profit is below the ${GP_FLOOR_DEFAULT * 100}% floor - the deal cannot be finally approved. Return it for revisions.`, 400);
   }
 
   const field = STAGE_FIELD[stage];
   const role = actingRoleFor(revision, stage, userRoles);
-  const approver = await User.findById(userId).select('name').lean();
+  const approver = await User.findById(userId).select('name email').lean();
   const approverName = approver?.name || null;
   const decidedAt = new Date();
   const workflowBefore = workflowStatus(revision);
+  const before = { status: revision[field]?.status || 'Pending', signatures: (revision[field]?.signatures || []).map(s => ({ role: s.role, status: s.status, approverName: s.approverName })) };
 
   // The decision as it will be stored, applied to a copy to compute the resulting statuses.
-  const decided = {
+  let decided = {
     status, approver: userId, approverName, approverRole: role, decidedAt, note: String(note || '').slice(0, 1000),
     requiresReapproval: false, revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, basis: revision.approvalBasis || null,
   };
+  if (isV3(revision) && stage === 'STAGE2') {
+    // Two signatures: this one is added; the stage is Approved once every signer role approved,
+    // Rejected as soon as either returns it, otherwise still Pending (waiting for the other).
+    const sig = { role, status, approver: userId, approverName, decidedAt, note: String(note || '').slice(0, 1000) };
+    const signatures = [...(revision.stage2.signatures || []).map(s => (s.toObject ? s.toObject() : s)), sig];
+    const allApproved = STAGE2_SIGNERS_V3.every(r => signatures.some(s => s.role === r && s.status === 'Approved'));
+    const stageStatus = status === 'Rejected' ? 'Rejected' : allApproved ? 'Approved' : 'Pending';
+    decided = { ...decided, status: stageStatus, signatures, ...(stageStatus === 'Pending' ? { requiresReapproval: !!revision.stage2.requiresReapproval } : {}) };
+  }
   revision[field] = decided;
   if (!isV2(revision)) revision.mdRequired = computeMdRequired(revision.pricing.netExclVat, revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT);
   const releaseStatus = computeReleaseStatus(revision);
   const set = { [field]: decided, releaseStatus };
   if (!isV2(revision)) set.mdRequired = revision.mdRequired;
-  if (isV2(revision) && stage === 'MD' && status === 'Approved') {
+  // Fully approved by this decision (workflow 3: Stage 2 or MD can be the last step).
+  if (isV3(revision) && status === 'Approved' && releaseStatus === 'APPROVED FOR ISSUE') {
+    set.finalApproval = { approvedAt: decidedAt, by: userId, byName: approverName, byRole: role, revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, basis: revision.approvalBasis || null };
+  } else if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved') {
     set.finalApproval = { approvedAt: decidedAt, by: userId, byName: approverName, byRole: role, revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, basis: revision.approvalBasis || null };
   }
 
   // Atomic: only if the stage is still Pending, the earlier stages still Approved and the revision
   // was not recalculated meanwhile - a duplicate/concurrent request matches nothing.
   const guard = { _id: revision._id, isCurrent: true, status: { $ne: 'Draft' }, [`${field}.status`]: 'Pending' };
+  // Workflow 3, Stage 2: the same role can't add a second signature (a concurrent duplicate matches nothing).
+  if (isV3(revision) && stage === 'STAGE2') guard['stage2.signatures.role'] = { $ne: role };
   for (const prev of STAGE_ORDER.slice(0, STAGE_ORDER.indexOf(stage))) if (isV2(revision) || prev !== 'MD') guard[`${STAGE_FIELD[prev]}.status`] = 'Approved';
   guard.lastCalculatedAt = revision.lastCalculatedAt ?? null;
   const updated = await CommercialRevision.findOneAndUpdate(guard, { $set: set }, { new: true });
   if (!updated) throw new ApiError(`${labelFor(revision, stage)} was just decided by someone else, or the revision changed - refresh and try again.`, 409);
 
   await audit(updated, { stage, action: status, status, userId, userName: approverName, role, note, workflowBefore, workflowAfter: workflowStatus(updated) });
+  await auditService.record({
+    user: approver ? { _id: userId, name: approver.name, email: approver.email } : { _id: userId }, role, module: 'COMMERCIAL', entity: 'CommercialRevision', entityId: updated._id,
+    entityLabel: `revision ${updated.revisionNumber}`, action: `approval.${stage.toLowerCase()}.${status.toLowerCase()}`,
+    before: { ...before, workflow: workflowBefore }, after: { status: updated[field].status, signatures: (updated[field].signatures || []).map(s => ({ role: s.role, status: s.status, approverName: s.approverName })), workflow: workflowStatus(updated) }, reason: note || null,
+  });
   await syncProjectRollups(updated);
   return updated;
 }
@@ -278,6 +379,8 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
 function invalidateForChanges(revision, beforeBasis, afterBasis, { userId = null, userName = null, role = null } = {}) {
   const changed = changedParts(beforeBasis, afterBasis);
   const toReset = new Set();
+  // Workflow 3 (Part C): any change to a signed revision resets ALL its sign-offs.
+  if (isV3(revision) && (changed.technical || changed.customer || changed.commercial)) STAGE_ORDER.forEach(s => toReset.add(s));
   if (changed.technical) STAGE_ORDER.forEach(s => toReset.add(s));
   if (changed.customer) ['STAGE2', 'MD'].forEach(s => toReset.add(s));
   if (changed.commercial) toReset.add('MD');
@@ -288,7 +391,7 @@ function invalidateForChanges(revision, beforeBasis, afterBasis, { userId = null
     if (!toReset.has(stage)) continue;
     const field = STAGE_FIELD[stage];
     const cur = revision[field];
-    if (!cur || cur.status === 'Pending') continue;
+    if (!cur || (cur.status === 'Pending' && !(cur.signatures || []).length)) continue;
     rows.push({ stage, previous: cur.status });
     revision[field] = {
       status: 'Pending', approver: null, approverName: null, approverRole: null, decidedAt: null,
@@ -329,7 +432,8 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const ownerId = project?.owner?._id || project?.owner || null;
   // Same server check as setStageStatus, so the Approve button and the decision always agree.
   const stage1Sizing = revision.stage1?.status === 'Pending' && revision.isCurrent ? await acCableSizingCheck(revision, project) : null;
-  const stages = STAGE_ORDER.filter(s => isV2(revision) || s !== 'MD' || revision.mdRequired || revision.md.status !== 'Pending').map((stage, i) => {
+  const mdReasons = isV3(revision) ? mdSignoffReasons(revision) : [];
+  const stages = STAGE_ORDER.filter(s => s !== 'MD' || (isV3(revision) ? mdReasons.length || revision.md.status !== 'Pending' : isV2(revision) || revision.mdRequired || revision.md.status !== 'Pending')).map((stage, i) => {
     const st = revision[STAGE_FIELD[stage]] || {};
     const why = cannotDecideReason(revision, stage, { userId, roles, ownerId });
     const selectionProblems = (stage === 'STAGE2' || stage === 'MD') && st.status === 'Pending' && revision.isCurrent ? supplierSelectionProblems(revision) : [];
@@ -353,6 +457,9 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
       note: st.note || '',
       revisionNumber: st.revisionNumber ?? null,
       canAct: !why,
+      // Workflow 3: Stage 2's two signatures and who is still missing; why the MD must sign.
+      ...(isV3(revision) && stage === 'STAGE2' ? { signatures: (st.signatures || []).map(s => ({ role: s.role, roleLabel: roleLabel(s.role), status: s.status, approverName: s.approverName, decidedAt: s.decidedAt, note: s.note })), missingSigners: stage2Progress(revision).missing.map(roleLabel) } : {}),
+      ...(isV3(revision) && stage === 'MD' ? { reasons: mdReasons } : {}),
       // Only explained to someone holding the stage's role (others just see it read-only).
       cannotActReason: why && rolesFor(revision, stage).some(r => roles.includes(r)) ? why : null,
     };
@@ -362,7 +469,7 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const timeline = [
     ...revisions.map(r => ({ at: r.createdAt, kind: 'revision', revisionNumber: r.revisionNumber, text: `Revision ${r.revisionNumber} created${r.isCurrent ? ' (current)' : ''}` })),
     ...records.map(a => ({
-      at: a.decidedAt || a.createdAt, kind: 'approval', stage: a.stage, stageLabel: (a.workflowVersion === 2 ? STAGE_LABEL_V2 : STAGE_LABEL)[a.stage] || a.stage,
+      at: a.decidedAt || a.createdAt, kind: 'approval', stage: a.stage, stageLabel: (a.workflowVersion === 3 ? STAGE_LABEL_V3 : a.workflowVersion === 2 ? STAGE_LABEL_V2 : STAGE_LABEL)[a.stage] || a.stage,
       action: a.action || a.status, revisionNumber: a.revisionNumber ?? revisions.find(r => String(r._id) === String(a.revision))?.revisionNumber ?? null,
       byName: a.approverName || null, byRole: a.approverRole ? roleLabel(a.approverRole) : null, note: a.note || '', workflowBefore: a.workflowBefore, workflowAfter: a.workflowAfter,
     })),
@@ -371,7 +478,8 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
     revisionId: revision._id,
     revisionNumber: revision.revisionNumber,
     isCurrent: revision.isCurrent,
-    workflowVersion: isV2(revision) ? 2 : 1,
+    workflowVersion: revision.approvalWorkflow || 1,
+    mdSignoffReasons: mdReasons,
     workflowStatus: workflowStatus(revision),
     fullyApproved: revision.releaseStatus === 'APPROVED FOR ISSUE',
     finalApproval: revision.finalApproval?.approvedAt ? { approvedAt: revision.finalApproval.approvedAt, byName: revision.finalApproval.byName, byRole: roleLabel(revision.finalApproval.byRole), revisionNumber: revision.finalApproval.revisionNumber, calculatedAt: revision.finalApproval.calculatedAt } : null,
@@ -395,6 +503,11 @@ module.exports = {
   fingerprints,
   STAGE_ROLES,
   STAGE_ROLES_V2,
+  STAGE_ROLES_V3,
+  STAGE2_SIGNERS_V3,
+  CURRENT_WORKFLOW,
+  mdSignoffReasons,
+  stage2Progress,
   GP_FLOOR_DEFAULT,
   MD_THRESHOLD_EGP_DEFAULT,
 };

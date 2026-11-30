@@ -17,13 +17,14 @@ const { ACCOUNT_CODE_SORT, ACCOUNT_CODE_COLLATION } = require('../../utils/accou
 // Sales and Commercial Director and Sales - and managed by the MD / S&C Director. Every other
 // Deal Engine role, and Finance / HR / ERP admins without one of those roles, gets a 403.
 exports.requireReadAccess = (req, res, next) => {
-  if (canSeePricing(commercialRolesOf(req.user)) || pricingConfigService.canManagePricingConfig(req.user)) return next();
+  // 30 Nov 2026 (Part B3): the MD only - reading included.
+  if (pricingConfigService.canManagePricingConfig(req.user)) return next();
   return next(new ApiError('You do not have access to the Deal Engine pricing configuration.', 403));
 };
 
 exports.requireManageAccess = (req, res, next) => {
   if (pricingConfigService.canManagePricingConfig(req.user)) return next();
-  return next(new ApiError('Only the Sales and Commercial Director or the MD can change the pricing configuration.', 403));
+  return next(new ApiError('Only the MD can change the pricing configuration.', 403));
 };
 
 exports.getConfig = asyncHandler(async (req, res) => {

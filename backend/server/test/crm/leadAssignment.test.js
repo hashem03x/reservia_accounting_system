@@ -220,13 +220,12 @@ maybeTest('reassignLead: moves ownership, names the previous owner in activity h
   );
 });
 
-maybeTest('reassignLead: unassigning (ownerId null) records the previous owner\'s name rather than silently going blank', async () => {
+// 30 Nov 2026 (Part A1): "Handled by" is mandatory - it can't be cleared, only moved to another person.
+maybeTest('reassignLead: "Handled by" can not be cleared (ownerId null is refused, the owner is kept)', async () => {
   const mona = await salesUser('Mona Khaled');
   const { lead } = await leadService.intakeLead({ phone: '01022224444', channel: 'phone', owner: mona._id }, {});
 
-  const updated = await leadService.reassignLead(lead._id, null, {});
-  assert.equal(updated.owner, null);
-
-  const activities = await Activity.find({ lead: lead._id }).lean();
-  assert.ok(activities.some(a => /unassigned \(was Mona Khaled\)/i.test(a.body)));
+  await assert.rejects(() => leadService.reassignLead(lead._id, null, {}), /can't be cleared/);
+  const fresh = await Lead.findById(lead._id).lean();
+  assert.equal(String(fresh.owner?._id || fresh.owner), String(mona._id));
 });

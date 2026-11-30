@@ -2,7 +2,7 @@ const asyncHandler = require('express-async-handler');
 const apiResponse = require('../../utils/apiResponse');
 const supplierService = require('../../services/commercial/supplierService');
 const uploads = require('../../services/commercial/priceListUploadService');
-const { canSeePricing, assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
+const { canSeeCosts, assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 
 // Deal Engine C18-C24 - approved supplier list and supplier price list uploads. Role checks are in
 // the services, from req.commercialRole (the DB-loaded Deal Engine membership).
@@ -14,7 +14,7 @@ const ctx = req => ({ user: req.user, role: req.commercialRole, roles: req.comme
  * for roles that may not see prices.
  */
 const forRole = (req, supplier) => {
-  if (!supplier || canSeePricing(req.commercialRoles)) return supplier;
+  if (!supplier || canSeeCosts(req.commercialRoles)) return supplier;
   const out = typeof supplier.toObject === 'function' ? supplier.toObject() : { ...supplier };
   if (Array.isArray(out.notes)) out.notes = out.notes.filter(n => n.kind !== 'upload');
   delete out.columnMapping;

@@ -12,7 +12,7 @@ import ErrorSection from "@/components/ui/sections/error";
 import { outlineIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { categoryLabel } from "../../_shared/categoryLabel";
-import { canView, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
+import { canView, canSeePricing, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
 import EngineeringTab from "./_components/engineering-tab";
 import BoqTab from "./_components/boq-tab";
 import PricingTab from "./_components/pricing-tab";
@@ -38,7 +38,9 @@ export default function CommercialProjectDetail() {
   // enforces this; this is the UI reflecting it, never the other way around).
   const showEngineering = canView(widestLevel(PROJECT_TAB_MATRIX.engineeringInputDesign, roles)) || canView(widestLevel(PROJECT_TAB_MATRIX.engineeringInputCustomer, roles));
   const showBoq = canView(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles));
-  const showPricing = canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles));
+  // The Pricing tab is selling information - not for the Technical Engineer, whose 'limited' access is
+  // the category addition % and discount % only (Part B3; per-line pricing replaces this tab, A3).
+  const showPricing = canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles)) && canSeePricing(roles);
   const showFeasibility = canView(widestLevel(PROJECT_TAB_MATRIX.feasibility, roles));
   const showApprovals = canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage1, roles)) || canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage2, roles));
   const showProposal = canView(widestLevel(PROJECT_TAB_MATRIX.proposal, roles));

@@ -11,15 +11,14 @@ import { systemRoleLabel } from "@/utils/constants/system-roles";
 // section 4), Integrations for MD/Admin only (Change Request 2, section 4 - the route and the API
 // enforce the same rule). CSV import stays an inline button on the Leads page, like every other ERP
 // list. Exit in the footer returns to the portal.
-const NAV_ITEMS = [
-  { key: "crm-dashboard", to: `/${paths.crm}/${paths.dashboard}`, label: { en: "Dashboard", ar: "لوحة التحكم" }, Icon: outlineIcons.Squares },
+// 30 Nov 2026 (Part B2): Dashboard - not the Technical Engineer; Performance - MD, BDM, Marketing (and
+// admin / S&C Director); Integrations - the MD (and admin) only. The API refuses the same roles.
+const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; Icon: (typeof outlineIcons)[keyof typeof outlineIcons]; roles?: string[] }[] = [
+  { key: "crm-dashboard", to: `/${paths.crm}/${paths.dashboard}`, label: { en: "Dashboard", ar: "لوحة التحكم" }, Icon: outlineIcons.Squares, roles: ["md", "admin", "bdm", "marketing", "commercial_director", "sales", "sales_viewer"] },
   { key: "crm-pipeline", to: `/${paths.crm}/${paths.pipeline}`, label: { en: "Pipeline", ar: "المسار" }, Icon: outlineIcons.ChartBar },
   { key: "crm-leads", to: `/${paths.crm}/${paths.leads}`, label: { en: "Leads", ar: "العملاء المحتملون" }, Icon: outlineIcons.Users },
-  { key: "crm-performance", to: `/${paths.crm}/${paths.performance}`, label: { en: "Performance", ar: "الأداء" }, Icon: outlineIcons.ChartBar },
-  // Go-live Developer Pack 5.5 added bdm alongside md/admin (App.tsx's CrmRoleGuard and
-  // routes/crm/integrationRoute.js both already allow it) - this nav filter is a second,
-  // independent gate that must list the same three roles or BDM would still never see the link.
-  { key: "crm-integrations", to: `/${paths.crm}/${paths.integrations}`, label: { en: "Integrations", ar: "التكاملات" }, Icon: outlineIcons.Globe, roles: ["md", "admin", "bdm"] },
+  { key: "crm-performance", to: `/${paths.crm}/${paths.performance}`, label: { en: "Performance", ar: "الأداء" }, Icon: outlineIcons.ChartBar, roles: ["md", "admin", "bdm", "marketing", "commercial_director"] },
+  { key: "crm-integrations", to: `/${paths.crm}/${paths.integrations}`, label: { en: "Integrations", ar: "التكاملات" }, Icon: outlineIcons.Globe, roles: ["md", "admin"] },
 ];
 
 export default function CrmLayout() {

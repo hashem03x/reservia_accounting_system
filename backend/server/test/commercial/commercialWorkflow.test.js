@@ -144,22 +144,22 @@ async function createReferenceProject(user, customer, extra = {}) {
 
 // ===================================================================================== B3
 
-maybeTest('B3: the pricing configuration defaults to the brief 3.3 levers; only the Director/MD may change it (Finance/ERP admin no longer - pricing confidentiality, 26 Nov 2026); every change is audited', async () => {
+maybeTest('B3: the pricing configuration defaults to the brief 3.3 levers; only the MD reads or changes it (30 Nov 2026, Part B3); every change is audited', async () => {
   const t = await team();
-  const read = await api('GET', '/api/v1/commercial/pricing-config', { user: t.sales });
+  // 30 Nov 2026 (Part B3): "Anyone but the MD opens Pricing Configuration (page or API): refused."
+  for (const who of ['sales', 'director', 'finance']) {
+    assert.equal((await api('GET', '/api/v1/commercial/pricing-config', { user: t[who] })).status, 403, `${who} reads`);
+    assert.equal((await api('PUT', '/api/v1/commercial/pricing-config', { user: t[who], body: { levers: { profitPct: 0.12 }, note: 'x' } })).status, 403, `${who} changes`);
+  }
+  const read = await api('GET', '/api/v1/commercial/pricing-config', { user: t.md });
   assert.equal(read.status, 200);
   assert.deepEqual(read.body.data.levers, { overheadPct: 0.1, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.055, engineeringIncentivePct: 0.05, categoryAdditionPct: 0.19, discountPct: 0 });
   assert.equal(read.body.data.vatPctByCountry.Egypt, 0.14);
-  assert.equal(read.body.data.canManage, false);
-
-  const denied = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.sales, body: { levers: { profitPct: 0.2 } } });
-  assert.equal(denied.status, 403);
-  assert.equal((await api('PUT', '/api/v1/commercial/pricing-config', { user: t.finance, body: { levers: { profitPct: 0.12 }, note: 'x' } })).status, 403, 'an ERP admin (Finance) no longer manages it');
-  assert.equal((await api('GET', '/api/v1/commercial/pricing-config', { user: t.finance })).status, 403, 'nor reads it');
-  const tooHigh = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.director, body: { levers: { profitPct: 19 } } });
+  assert.equal(read.body.data.canManage, true);
+  const tooHigh = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.md, body: { levers: { profitPct: 19 } } });
   assert.equal(tooHigh.status, 400, 'a typo like 1900% is refused');
 
-  const ok = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.director, body: { levers: { profitPct: 0.12 }, note: 'Q4 margin' } });
+  const ok = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.md, body: { levers: { profitPct: 0.12 }, note: 'Q4 margin' } });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.data.version, 2);
   assert.equal(ok.body.data.levers.profitPct, 0.12);
@@ -167,7 +167,7 @@ maybeTest('B3: the pricing configuration defaults to the brief 3.3 levers; only 
   assert.equal(audit.length, 1);
   assert.equal(audit[0].before.levers.profitPct, 0.1);
   assert.equal(audit[0].after.levers.profitPct, 0.12);
-  assert.equal(audit[0].changedByName, 'Dina Director');
+  assert.equal(audit[0].changedByName, 'Ahmed MD');
 });
 
 // ===================================================================================== B2 + U1

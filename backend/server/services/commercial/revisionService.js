@@ -12,7 +12,7 @@ const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollup
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
 const dealEngineSettings = require('./dealEngineSettings');
 const { selectionsFromLines, supplierSummary } = require('./boqSupplierSelection');
-const { assertSalesPricingWithinLimits, canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
+const { assertSalesPricingWithinLimits, canEditCosts } = require('../../utils/commercial/dealEnginePermissions');
 const priceBook = require('./priceBookLookup');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
@@ -193,8 +193,9 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     invalidatedAt: null,
     invalidationReason: null,
     lastCalculatedAt: new Date(),
-    // 3-stage approval: every (re)calculation is on workflow 2 and records what an approval signs.
-    approvalWorkflow: 2,
+    // Approval workflow 3 (30 Nov 2026, Part C): every (re)calculation is on it and records what an
+    // approval signs (approvalService.js).
+    approvalWorkflow: 3,
     lastCalculatedBy: userId || null,
     createdBy: revision ? revision.createdBy : userId,
   };
@@ -273,7 +274,7 @@ async function resetSignedStages(revision, reason, { userId = null } = {}) {
     await CommercialApproval.insertMany(
       reset.map(r => ({
         revision: revision._id, project: revision.project?._id || revision.project, stage: r.stage, status: 'Pending', action: 'Reset', approver: userId, note: `Reset from ${r.previous}: ${reason}`,
-        revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, workflowVersion: revision.approvalWorkflow === 2 ? 2 : 1,
+        revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, workflowVersion: revision.approvalWorkflow || 1,
         valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: revision.pricing?.grossProfitPct ?? null },
       }))
     );
@@ -294,9 +295,9 @@ async function recomputeCurrentRevision(revisionId, engineeringInput, opts = {})
 
   const before = revision.toObject();
   let resets = [];
-  if (revision.approvalWorkflow !== 2) {
-    // A revision priced under the earlier 2-stage + MD rules: its sign-offs reset (as before) and it
-    // moves to the 3-stage workflow from here on.
+  if (revision.approvalWorkflow !== 3) {
+    // A revision signed under earlier rules (workflow 1 or 2): its sign-offs reset and it moves to
+    // workflow 3 (30 Nov 2026) from here on.
     await resetSignedStages(revision, 'engineering input or pricing changed after sign-off.', { userId: opts.userId });
     Object.assign(revision, computed);
   } else {
@@ -394,8 +395,9 @@ async function setBoqLineVendor(revisionId, component, supplierId, { role } = {}
  * Price" restores the vendor the line had before, when the choice had set it.
  */
 async function selectBoqLineSupplier(revisionId, component, supplierId, { roles = [], userId = null, userName = null, expectedUnitPrice = null, salesLimits = null } = {}) {
-  if (!canSeePricing(roles)) {
-    throw new ApiError('Choosing the supplier that prices a BOQ line changes its cost - only the MD, the Sales and Commercial Director and Sales can do it.', 403);
+  // The supplier choice sets the line's unit cost - the Technical Engineer and the MD (Part A3, D-8).
+  if (!canEditCosts(roles)) {
+    throw new ApiError('Choosing the supplier that prices a BOQ line changes its unit cost - only the Technical Engineer or the MD can do it.', 403);
   }
   const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);

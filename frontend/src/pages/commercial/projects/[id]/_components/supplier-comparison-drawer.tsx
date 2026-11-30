@@ -231,7 +231,7 @@ export default function SupplierComparisonDrawer({
               </Button>
             </div>
           )}
-          {!canSelect && <p className="text-xs text-gray-500">{translate("Only the MD, the Sales and Commercial Director and Sales can change the supplier.", "تغيير المورد للمدير العام ومدير المبيعات والتجاري والمبيعات فقط.")}</p>}
+          {!canSelect && <p className="text-xs text-gray-500">{translate("Only the Technical Engineer or the MD can change the supplier (it sets the unit cost).", "تغيير المورد للمهندس الفني أو المدير العام فقط (يحدد تكلفة الوحدة).")}</p>}
         </div>
       )}
     </Drawer>

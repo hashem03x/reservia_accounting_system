@@ -102,6 +102,25 @@ const approvalStageSchema = new Schema(
     revisionNumber: { type: Number, default: null },
     calculatedAt: { type: Date, default: null },
     basis: { type: Schema.Types.Mixed, default: null },
+    // Approval workflow 3 (30 Nov 2026, Part C): Stage 2 needs TWO signatures - the BDM and the S&C
+    // Director. Each signature is kept here; the stage becomes Approved when both have approved
+    // (either one returning it makes it Rejected). Empty on every other stage and on older workflows.
+    signatures: {
+      type: [
+        new Schema(
+          {
+            role: { type: String, required: true },
+            status: { type: String, enum: ['Approved', 'Rejected'], required: true },
+            approver: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+            approverName: { type: String, default: null },
+            decidedAt: { type: Date, required: true },
+            note: { type: String, default: '' },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
   },
   { _id: false }
 );

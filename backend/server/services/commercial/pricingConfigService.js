@@ -217,7 +217,8 @@ async function getHistory(limit = 50) {
  */
 function canManagePricingConfig(user) {
   const memberships = Array.isArray(user?.systemMemberships) ? user.systemMemberships : [];
-  return memberships.some(m => m.isActive && m.system === 'COMMERCIAL' && ['md', 'commercial_director'].includes(m.role));
+  // 30 Nov 2026 (Part B3): "Only the MD sees Pricing Configuration" - page and API, read and write.
+  return memberships.some(m => m.isActive && m.system === 'COMMERCIAL' && m.role === 'md');
 }
 
 /**

@@ -117,13 +117,18 @@ maybeTest('recordActivity: the same WhatsApp message id delivered twice (Meta re
 });
 
 maybeTest('changeStage: a lead can only move back one stage at a time', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01233445566', channel: 'phone' });
-  await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { role: 'sales' });
-  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales' });
-  await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: new Date() }, { role: 'sales' });
+  // 30 Nov 2026: the lead has a "Handled by" (the Sales Engineer); Site survey is the BDM's / a
+  // Technical Engineer's move, so the BDM walks it there.
+  const sales = await crmUser('Back Sales');
+  const bdm = await crmUser('Back BDM', 'bdm');
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01233445566', channel: 'phone' }, { userId: sales._id });
+  await Lead.updateOne({ _id: lead._id }, { $set: { owner: sales._id } });
+  await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { role: 'sales', userId: sales._id });
+  await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales', userId: sales._id });
+  await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: new Date() }, { role: 'bdm', userId: bdm._id });
 
   await assert.rejects(
-    () => leadService.changeStage(lead._id, { to: 'new' }, { role: 'sales' }),
+    () => leadService.changeStage(lead._id, { to: 'new' }, { role: 'sales', userId: sales._id }),
     err => /one stage at a time/.test(err.message)
   );
 });
@@ -173,11 +178,13 @@ maybeTest('SECURITY: a sales rep cannot self-approve a >EGP 1M deal by sending m
 });
 
 maybeTest('changeStage: a lost lead can only be reopened by Admin or the MD', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01255566677', channel: 'phone' });
-  await leadService.changeStage(lead._id, { to: 'lost', lostReason: 'Price' }, { role: 'sales' });
+  const sales = await crmUser('Lost Sales');
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01255566677', channel: 'phone' }, { userId: sales._id });
+  await Lead.updateOne({ _id: lead._id }, { $set: { owner: sales._id } });
+  await leadService.changeStage(lead._id, { to: 'lost', lostReason: 'Price' }, { role: 'sales', userId: sales._id });
 
   await assert.rejects(
-    () => leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales' }),
+    () => leadService.changeStage(lead._id, { to: 'contacted' }, { role: 'sales', userId: sales._id }),
     err => /Only Admin or the MD/.test(err.message)
   );
 

@@ -375,17 +375,21 @@ export default function App() {
             <Route element={<SystemGuard systemId="CRM" />}>
               <Route element={<CrmLayout />}>
                 <Route path={paths.crm} element={<Crm />}>
-                  <Route path={paths.dashboard} element={<CRM_Dashboard />} />
+                  <Route element={<CrmRoleGuard allowedRoles={["md", "admin", "bdm", "marketing", "commercial_director", "sales", "sales_viewer"]} />}>
+                    <Route path={paths.dashboard} element={<CRM_Dashboard />} />
+                  </Route>
                   <Route path={paths.pipeline} element={<CRM_Pipeline />} />
                   <Route path={paths.leads} element={<CRM_Leads />} />
                   <Route path={paths.leads + "/:id"} element={<CRM_Lead />} />
-                  <Route path={paths.performance} element={<CRM_Performance />} />
+                  <Route element={<CrmRoleGuard allowedRoles={["md", "admin", "bdm", "marketing", "commercial_director"]} />}>
+                    <Route path={paths.performance} element={<CRM_Performance />} />
+                  </Route>
                   {/* Change Request 2, section 4: lead integrations - MD/Admin (key creation/
                       revocation is MD-only server-side regardless). Go-live section 5.5: BDM also
                       gets "Integrations, settings, CSV export" = Admin - routes/crm/
                       integrationRoute.js already allows it server-side; this guard must match or
                       BDM would be blocked from a page the API actually lets them use. */}
-                  <Route element={<CrmRoleGuard allowedRoles={["md", "admin", "bdm"]} />}>
+                  <Route element={<CrmRoleGuard allowedRoles={["md", "admin"]} />}>
                     <Route path={paths.integrations} element={<CRM_Integrations />} />
                   </Route>
                 </Route>

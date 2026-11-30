@@ -18,7 +18,7 @@ import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/compone
 import EditMaterialModal from "./_components/edit-material-modal";
 import WorkbookImportModal from "./_components/workbook-import-modal";
 import { useSystemAccess } from "@/context/SystemAccessContext";
-import { canEditFully, canSeePricing, enginePageAccess } from "../_shared/dealEnginePermissions";
+import { canEditFully, canSeeCosts, enginePageAccess } from "../_shared/dealEnginePermissions";
 
 const CATEGORIES = [
   "PV Modules", "On-Grid Inverter", "Off-Grid Inverter", "Hybrid Inverter", "Lithium Batteries", "DC Cable", "AC Cable", "Cable Lug", "AC Breaker",
@@ -45,7 +45,8 @@ export default function CommercialMaterials() {
   const role = (systems?.COMMERCIAL?.role || "") as CommercialRole | "";
   // Pricing confidentiality: prices (reference + supplier) and the workbook import (it carries prices)
   // are for MD / S&C Director / Sales only - the API omits the prices for everyone else.
-  const showMoney = canSeePricing(role ? [role as CommercialRole] : []);
+  // Price Book prices are COSTS: every cost role sees them (the Technical Engineer included).
+  const showMoney = canSeeCosts(role ? [role as CommercialRole] : []);
   const canImport = showMoney && canEditFully(enginePageAccess(role ? [role as CommercialRole] : [], "materials"));
 
   const { privateRequest, loading, setLoading, error, setError, data: paginated, setData: setPaginated } = useDataHandler<PaginatedData<MaterialItem>>({

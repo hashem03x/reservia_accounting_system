@@ -23,7 +23,9 @@ const STRUCTURE_TYPES = ["Rooftop", "Ground Mounted", "Hangar Roof"];
 export default function OnGridForm({ project, revision, onSaved }: { project: CommercialProject; revision: CommercialRevision | null; onSaved: () => void }) {
   const { translate, language } = useLanguage();
   // Pricing confidentiality: price inputs are for pricing roles only (hidden here, never sent).
-  const { canSeePricing: showMoney } = usePricingAccess();
+  // Cost inputs (cable prices, site rates) are shown to cost roles (Technical included) and sent only by
+  // the cost editors (Technical, MD); selling inputs only by selling roles (Part B3).
+  const { canSeeCosts: showMoney, canEditCosts, canSeePricing } = usePricingAccess();
   const pvModules = useMaterialOptions("PV Modules");
   const dcCables = useMaterialOptions("DC Cable");
   const inverters = useMaterialOptions("On-Grid Inverter");
@@ -117,7 +119,7 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
       };
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
       // The first revision carries the form's default rates (nothing stored to keep yet).
-      const sent = withoutPriceInputs(engineeringInput, showMoney || !revision);
+      const sent = withoutPriceInputs(engineeringInput, !revision, { costs: canEditCosts, selling: canSeePricing });
       const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId }, language });
       // The revision number saved and what moved (BOQ total, net price) - never a silent result.
       notifyRecalculated({ language, translate, response: res, currency: project.currency });

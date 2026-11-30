@@ -4,7 +4,7 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const ApiFeatures = require('../../utils/apiFeatures');
 const { canonicalMaterialKey } = require('../../utils/commercial/materialKey');
-const { assertCanAccessEnginePage, canSeePricing, assertCanSeePricing, redactMoney } = require('../../utils/commercial/dealEnginePermissions');
+const { assertCanAccessEnginePage, canSeeCosts, assertCanSeeCosts, redactMoney } = require('../../utils/commercial/dealEnginePermissions');
 
 // Pricing confidentiality (26 Nov 2026): Materials stays readable by every Deal Engine role that
 // had it (specifications, ratings, ERP links - Technical completes module data here), but prices
@@ -13,7 +13,7 @@ const { assertCanAccessEnginePage, canSeePricing, assertCanSeePricing, redactMon
 // be filtered or sorted on (that would reveal it by bisection), and a price can not be written.
 const PRICE_ITEM_FIELDS = ['unitPrice', 'currency', 'supplierPrices', 'priceHistory', 'effectiveDate', 'referenceCheckedAt', 'referenceValidUntil'];
 function materialForRole(m, roles) {
-  if (!m || canSeePricing(roles)) return m;
+  if (!m || canSeeCosts(roles)) return m;
   const out = { ...m };
   for (const k of PRICE_ITEM_FIELDS) delete out[k];
   if (out.attrs) out.attrs = redactMoney(out.attrs);
@@ -68,7 +68,7 @@ function withSpecStatus(doc) {
 // filter object but never called ApiFeatures#search(), so every query returned the same unfiltered
 // first page (the category filter "worked" because it is applied separately, directly below).
 exports.listMaterials = asyncHandler(async (req, res) => {
-  if (!canSeePricing(req.commercialRoles)) stripPriceQuery(req.query);
+  if (!canSeeCosts(req.commercialRoles)) stripPriceQuery(req.query);
   const filter = { archived: false, ...req.filterObject };
   if (req.query.category) filter.category = req.query.category;
   const countDocuments = await MaterialItem.countDocuments(filter);
@@ -90,13 +90,13 @@ const options = body => {
 };
 
 exports.previewWorkbookImport = asyncHandler(async (req, res) => {
-  assertCanSeePricing(req.commercialRoles, 'workbook prices');
+  assertCanSeeCosts(req.commercialRoles, 'workbook prices');
   const data = await workbookImport.previewImport(req.file || {}, { user: req.user, roles: req.commercialRoles });
   res.status(200).json(apiResponse('Workbook preview', true, data));
 });
 
 exports.applyWorkbookImport = asyncHandler(async (req, res) => {
-  assertCanSeePricing(req.commercialRoles, 'workbook prices');
+  assertCanSeeCosts(req.commercialRoles, 'workbook prices');
   const data = await workbookImport.applyImport(req.file || {}, options(req.body), { user: req.user, roles: req.commercialRoles });
   res.status(200).json(apiResponse('Workbook imported', true, data));
 });
@@ -132,7 +132,7 @@ exports.getMaterial = asyncHandler(async (req, res, next) => {
 exports.createMaterial = asyncHandler(async (req, res, next) => {
   assertCanAccessEnginePage(req.commercialRoles, 'materials', 'edit');
   // A new Price Book item is created WITH its reference price - a pricing action.
-  assertCanSeePricing(req.commercialRoles, 'Price Book prices');
+  assertCanSeeCosts(req.commercialRoles, 'Price Book prices');
   const { category, brand, model, spec = '', unit } = req.body;
   if (!category) return next(new ApiError('Category is required.', 400));
   if (!brand || !model) return next(new ApiError('Brand and model are required.', 400));
@@ -171,7 +171,7 @@ exports.updateMaterial = asyncHandler(async (req, res, next) => {
   const { unitPrice, currency, attrs: attrsPatch, status, ...rest } = req.body;
   // A non-pricing editor (Procurement, Technical data entry) may complete specifications, status
   // and ERP links - never a price (it cannot see one).
-  if (!canSeePricing(req.commercialRoles)) {
+  if (!canSeeCosts(req.commercialRoles)) {
     const priceAttr = attrsPatch && typeof attrsPatch === 'object' ? Object.keys(attrsPatch).find(k => /price|cost/i.test(k)) : null;
     if (unitPrice !== undefined || currency !== undefined || priceAttr || rest.supplierPrices !== undefined || rest.priceHistory !== undefined) {
       return next(new ApiError('Prices are changed by the MD, the Sales and Commercial Director or Sales only - your role can update the technical data.', 403));

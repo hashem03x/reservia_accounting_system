@@ -2,12 +2,14 @@ const asyncHandler = require('express-async-handler');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const apiResponse = require('../../utils/apiResponse');
-const { canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
+const { canSeePricing, canSeeCosts, assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 
 // Reservia Commercial dashboard - every KPI here is computed from persisted CommercialProject/
 // CommercialRevision documents at request time; nothing is hardcoded or sampled (the project's
 // own explicit rule against fabricated dashboard statistics).
 exports.getDashboard = asyncHandler(async (req, res) => {
+  // 30 Nov 2026 (Part B3): the Deal Engine dashboard is hidden from Sales and the Marketing Coordinator.
+  assertCanAccessEnginePage(req.commercialRoles, 'dashboard', 'view');
   const [totalProjects, draftProjects, byCategory, pendingEngineering, pendingCommercial, approved, recentProjects] = await Promise.all([
     CommercialProject.countDocuments({ archived: false }),
     CommercialProject.countDocuments({ archived: false, currentRevision: null }),
@@ -48,8 +50,9 @@ exports.getDashboard = asyncHandler(async (req, res) => {
   // this endpoint had no redaction at all, leaking net value/GP/margin to every Commercial-access
   // role (technical, procurement, member). Same gate as the Overview tab's price section.
   // Pricing confidentiality: every money KPI (incl. the material cost) for pricing roles only.
+  // 30 Nov 2026 (B3): selling KPIs for selling roles; the material cost for cost roles (Technical too).
+  if (!canSeeCosts(req.commercialRoles)) delete data.totalEstimatedMaterialCost;
   if (!canSeePricing(req.commercialRoles)) {
-    delete data.totalEstimatedMaterialCost;
     delete data.totalEstimatedProjectValue;
     delete data.expectedGrossProfit;
     delete data.averageMarginPct;

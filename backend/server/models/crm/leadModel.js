@@ -100,6 +100,13 @@ const leadSchema = new Schema(
     // optional before that (an early-stage lead may have no value estimate yet).
     valueEgp: { type: Number, min: 0, default: null },
     owner: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    // 30 Nov 2026 (Part A1 / B2): `owner` is the lead's "Handled by" (the assigned Sales Engineer).
+    // The Technical Engineer works Site Visit and Request Proposal only on an ASSIGNED technical task -
+    // that assignment is `technicalAssignee` (null = none). Set by the MD, BDM, Marketing Coordinator
+    // or S&C Director (PATCH /leads/:id/technical-assignee).
+    technicalAssignee: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    technicalAssignedAt: { type: Date, default: null },
+    technicalAssignedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     // Optional contact email (Change Request 2: CSV import and ad lead forms deliver one).
     email: { type: String, trim: true, lowercase: true, maxlength: 200, default: null },
     // Calendar date 'YYYY-MM-DD' (Change Request 2, item 2) - see castFollowUpDate above. The
@@ -242,7 +249,8 @@ leadSchema.index({ name: 'text', refCode: 'text' });
 leadSchema.pre(/^find/, function (next) {
   this.populate({ path: 'owner', select: 'name email' })
     .populate({ path: 'createdBy', select: 'name' })
-    .populate({ path: 'archivedBy', select: 'name' });
+    .populate({ path: 'archivedBy', select: 'name' })
+    .populate({ path: 'technicalAssignee', select: 'name' });
   next();
 });
 

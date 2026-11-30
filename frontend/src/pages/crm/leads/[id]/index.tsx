@@ -278,8 +278,12 @@ function InfoCard({
       {campaign && row(translate("Campaign", "الحملة"), <TruncatedText text={campaign} maxWidthClassName="max-w-[180px]" />)}
       {row(translate("Governorate", "المحافظة"), lead.governorate || "-")}
       {row(
-        translate("Owner", "المسؤول"),
-        canReassignOwner ? <OwnerReassign lead={lead} onChanged={onEdited} /> : lead.owner?.name || translate("Unassigned", "غير مخصص"),
+        translate("Handled by", "المسؤول"),
+        canReassignOwner ? <OwnerReassign lead={lead} onChanged={onEdited} /> : lead.owner?.name || <span className="text-red-600">{translate("Not assigned - assign before moving", "غير مخصص - عيّنه قبل نقل المرحلة")}</span>,
+      )}
+      {row(
+        translate("Technical task", "المهمة الفنية"),
+        canReassignOwner ? <TechnicalAssign lead={lead} onChanged={onEdited} /> : lead.technicalAssignee?.name || "-",
       )}
       {row(translate("Value", "القيمة"), lead.valueEgp ? formatAmount(lead.valueEgp, translations.currency) : "-")}
       {backdated && row(translate("Originally submitted", "تاريخ الإرسال الأصلي"), formatCairoDateTime(lead.submittedAt, language))}
@@ -369,13 +373,55 @@ function OwnerReassign({ lead, onChanged }: { lead: CrmLead; onChanged: () => vo
       value={lead.owner?._id || null}
       onChange={(v) => reassign(v || null)}
       data={team}
-      placeholder={translate("Unassigned", "غير مخصص")}
+      placeholder={translate("Assign Handled by", "عيّن المسؤول")}
+      size="xs"
+      w={160}
+      searchable
+      // 30 Nov 2026 (Part A1): "Handled by" can't be cleared - only moved to another person.
+      clearable={false}
+      allowDeselect={false}
+      error={!lead.owner}
+      disabled={saving}
+      data-testid="lead-owner-reassign"
+    />
+  );
+}
+
+// 30 Nov 2026 (Part A1 / B2): the lead's technical task - the Technical Engineer who works Site Visit and
+// Request Proposal on it (and the only leads a Technical Engineer sees). Server: PATCH
+// /crm/leads/:id/technical-assignee (MD, BDM, Marketing Coordinator, S&C Director, admin).
+function TechnicalAssign({ lead, onChanged }: { lead: CrmLead; onChanged: () => void }) {
+  const { language, translate } = useLanguage();
+  const privateRequest = usePrivateRequest();
+  const [team, setTeam] = useState<{ value: string; label: string }[]>([]);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    privateRequest({ url: "crm/team", language })
+      .then((res) => setTeam((res.data as { _id: string; name: string; role?: string }[]).filter((u) => !u.role || u.role === "technical").map((u) => ({ value: u._id, label: u.name }))))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  async function assign(id: string | null) {
+    setSaving(true);
+    try {
+      await privateRequest({ language, method: "PATCH", url: `crm/leads/${lead._id}/technical-assignee`, data: { technicalAssignee: id } });
+      onChanged();
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Select
+      value={lead.technicalAssignee?._id || null}
+      onChange={(v) => assign(v || null)}
+      data={team}
+      placeholder={translate("No technical task", "لا توجد مهمة فنية")}
       size="xs"
       w={160}
       searchable
       clearable
       disabled={saving}
-      data-testid="lead-owner-reassign"
+      data-testid="lead-technical-assign"
     />
   );
 }
@@ -468,8 +514,8 @@ function StageChangeCard({ lead, onChanged }: { lead: CrmLead; onChanged: () => 
       <h4>{translate("Change Stage", "تغيير المرحلة")}</h4>
       <p className="text-xs text-gray-400">
         {translate(
-          "Stages move one step at a time: New, Contacted, Qualified, Site survey, Proposal sent, Negotiation, Won or Lost.",
-          "تتحرك المراحل خطوة واحدة في كل مرة: جديد، تم التواصل، مؤهل، مسح الموقع، تم إرسال العرض، تفاوض، ثم فوز أو خسارة.",
+          "Stages move one step at a time: New, Contacted, Qualified, Site survey, Request Proposal, Negotiation, Won or Lost.",
+          "تتحرك المراحل خطوة واحدة في كل مرة: جديد، تم التواصل، مؤهل، مسح الموقع، طلب عرض السعر، تفاوض، ثم فوز أو خسارة.",
         )}
       </p>
       <Select
@@ -513,8 +559,8 @@ function StageChangeCard({ lead, onChanged }: { lead: CrmLead; onChanged: () => 
         value={handledBy || null}
         onChange={(v) => setHandledBy(v || "")}
         data={team}
-        label={translate("Handled by (optional)", "تمت المتابعة من (اختياري)")}
-        description={translate("Leave empty if you are the one who worked this stage.", "اتركه فارغًا إذا كنت أنت من قام بهذه المرحلة.")}
+        label={translate("Worked by (optional)", "نفّذها (اختياري)")}
+        description={translate("Who worked this stage, if not you. This does not change the lead's Handled by.", "من نفّذ هذه المرحلة إن لم تكن أنت. لا يغيّر المسؤول عن العميل.")}
         searchable
         clearable
       />

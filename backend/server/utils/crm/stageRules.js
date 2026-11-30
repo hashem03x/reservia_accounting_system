@@ -34,7 +34,8 @@ const STAGE_MOVE_BLOCKED_ROLES = ['sales_viewer'];
 // the Marketing Coordinator - only md/admin/bdm/commercial_director, subject to the MD threshold
 // above. technical is already blocked structurally (TECHNICAL_RESTRICTED - 'won' is not one of
 // its two allowed destinations).
-const WON_BLOCKED_ROLES = ['sales_viewer', 'marketing'];
+// 30 Nov 2026 (Part B2, decision N2): the Marketing Coordinator has the BDM's CRM rights, Won included.
+const WON_BLOCKED_ROLES = ['sales_viewer'];
 // Follow-up becomes mandatory from 'qualified' onwards (index 2) - matches the brief's "Qualified
 // and subsequent applicable stages require a follow-up date."
 const FOLLOW_UP_REQUIRED_FROM_INDEX = 2;
@@ -63,7 +64,13 @@ const RULES = {
   STAGE_SKIP: { message: null, overridable: true }, // message built per transition, see below
   BACK_MORE_THAN_ONE: { message: 'A lead can only move back one stage at a time.', overridable: true },
   FOLLOW_UP_REQUIRED: { message: 'Set a follow-up date.', overridable: false },
-  TECHNICAL_RESTRICTED: { message: 'Technical can move leads to Site survey or Proposal sent only.', overridable: false, superAdminOverridable: true },
+  TECHNICAL_RESTRICTED: { message: 'Technical can move leads to Site survey or Request Proposal only.', overridable: false, superAdminOverridable: true },
+  // 30 Nov 2026 developer requirements, Part A1 / B2 - checked only when the caller passes `ownerId`
+  // (the lead service always does). `status: 403`: a permission refusal, never overridable.
+  HANDLED_BY_REQUIRED: { message: 'Assign Handled by before moving this lead.', overridable: false, status: 403 },
+  SALES_NOT_ASSIGNED: { message: 'You can only move leads you handle - this lead is handled by someone else.', overridable: false, status: 403 },
+  SALES_STAGE_RESTRICTED: { message: 'Site Visit and Request Proposal are worked by the Technical Engineer on an assigned task.', overridable: false, status: 403 },
+  TECHNICAL_NOT_ASSIGNED: { message: 'You can only work Site Visit and Request Proposal on leads with a technical task assigned to you.', overridable: false, status: 403 },
   // CRM Changes Required (12 Nov 2026), item 1: the Deal Engine handoff needs the governorate (it
   // decides the Rates region), so it is asked for at Qualified at the latest - never discovered as a
   // failed sync at Proposal sent. Data integrity: not overridable.
@@ -86,14 +93,16 @@ const STAGE_LABELS = {
   contacted: 'Contacted',
   qualified: 'Qualified',
   site_survey: 'Site survey',
-  proposal_sent: 'Proposal sent',
+  // 30 Nov 2026 (Part A1): renamed "Request Proposal" - the Technical Engineer asks the Deal Engine for
+  // the proposal here; it is NOT when the proposal goes to the client. Key and history unchanged.
+  proposal_sent: 'Request Proposal',
   negotiation: 'Negotiation',
   won: 'Won',
   lost: 'Lost',
 };
 
 function violation(code, message) {
-  return { code, message: message || RULES[code].message, overridable: RULES[code].overridable, superAdminOverridable: !!RULES[code].superAdminOverridable };
+  return { code, message: message || RULES[code].message, overridable: RULES[code].overridable, superAdminOverridable: !!RULES[code].superAdminOverridable, ...(RULES[code].status ? { status: RULES[code].status } : {}) };
 }
 
 /**
@@ -120,6 +129,18 @@ function violation(code, message) {
 function evaluateStageTransition(ctx) {
   if (ctx.from === ctx.to) return [violation('SAME_STAGE')];
   const violations = [];
+
+  // 30 Nov 2026 (Part A1 / B2): who may move this lead. Only when the caller states the lead's owner
+  // ("Handled by") - every older pure caller is unaffected.
+  if ('ownerId' in ctx) {
+    const same = (a, b) => !!a && !!b && String(a) === String(b);
+    if (!ctx.ownerId) violations.push(violation('HANDLED_BY_REQUIRED'));
+    if (ctx.role === 'sales') {
+      if (ctx.ownerId && !same(ctx.actorId, ctx.ownerId)) violations.push(violation('SALES_NOT_ASSIGNED'));
+      if (['site_survey', 'proposal_sent'].includes(ctx.to)) violations.push(violation('SALES_STAGE_RESTRICTED'));
+    }
+    if (ctx.role === 'technical' && !same(ctx.actorId, ctx.technicalAssigneeId)) violations.push(violation('TECHNICAL_NOT_ASSIGNED'));
+  }
 
   if (ctx.from === 'won') violations.push(violation('WON_IS_FINAL'));
   if (ctx.from === 'lost' && ctx.to !== 'contacted') violations.push(violation('LOST_REOPEN_TARGET'));
