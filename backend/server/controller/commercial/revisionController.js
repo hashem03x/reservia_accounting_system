@@ -230,3 +230,32 @@ exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
     : `Revision ${revision.revisionNumber} calculated and created.`;
   res.status(duplicate ? 200 : 201).json(apiResponse(message, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
 });
+
+// ------------------------------------------------------------------ BOQ-tab lines (1 Dec 2026)
+// Each change recalculates the revision through the normal path; the response is shaped for the role
+// (no cost or selling figure to a role that may not see it) with the recalculation summary.
+async function respondRecalculated(res, revision, roles, message) {
+  const summary = revision.$locals.recalcSummary;
+  const data = shapeRevisionForRole(withWaitingOn(revision), roles);
+  data.recalcSummary = summaryForRole(summary, roles);
+  res.status(200).json(apiResponse(message, true, data));
+}
+const actor = req => ({ roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null });
+
+exports.addManualLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.addManualLine(req.params.id, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line added and the revision recalculated.');
+});
+exports.updateManualLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.updateManualLine(req.params.id, req.params.lineId, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line updated and the revision recalculated.');
+});
+exports.removeManualLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.removeManualLine(req.params.id, req.params.lineId, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line removed and the revision recalculated.');
+});
+exports.setItemPick = asyncHandler(async (req, res) => {
+  const clear = req.method === 'DELETE';
+  const revision = await revisionService.setItemPick(req.params.id, req.params.component, clear ? null : req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, clear ? 'Price Book item cleared and the revision recalculated.' : 'Price Book item chosen and the revision recalculated.');
+});

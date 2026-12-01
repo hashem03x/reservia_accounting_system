@@ -16,6 +16,7 @@ export const PRICE_BOOK_CATEGORIES = [
   "Cable Lug",
   "AC Distribution Board",
   "AC Breaker",
+  "DC Breaker",
   "Cable Tray",
   "MC4 Connectors",
   "Mounting Structure",

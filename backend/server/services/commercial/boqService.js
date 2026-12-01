@@ -16,6 +16,7 @@ const { priceAcrossEquivalents } = require('./equivalentPricing');
 const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
 const pricingService = require('./commercialPricingService');
+const { applyManualAndPickedLines } = require('./boqManualLines');
 
 // Reservia Commercial - orchestrates "which engine(s) does this project category need, and how
 // do their outputs become one priced BOQ." Pulls prices/specs from the live Price Book
@@ -524,7 +525,7 @@ async function runHybrid({ engineeringInput = {}, manualOverrides }) {
   };
 }
 
-async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map() }) {
+async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [] }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
   const country = canonicalCountry(rawCountry) || rawCountry;
@@ -534,7 +535,9 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
   // A4 (D-5): AUTO lines of simple rated items take the lowest valid supplier price among every
   // Price Book item meeting the same requirement (equivalentPricing.js), before manual choices apply.
   const withSelections = async built => {
-    const lines = applySupplierSelections(await priceAcrossEquivalents(built.lines, supplierSelections), supplierSelections);
+    // 1 Dec 2026: BOQ-tab lines and picked items are rebuilt into the BOQ on every calculation (boqManualLines.js).
+    const withManual = await applyManualAndPickedLines(built.lines, { manualLines, itemPicks });
+    const lines = applySupplierSelections(await priceAcrossEquivalents(withManual, supplierSelections), supplierSelections);
     return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0) };
   };
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));

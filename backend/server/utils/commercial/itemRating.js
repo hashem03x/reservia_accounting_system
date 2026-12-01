@@ -13,7 +13,7 @@
 const norm = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 const APPROVABLE_CATEGORIES = [
-  'AC Breaker', 'Electrical Protection', 'MC4 Connectors', 'Cable Lug', 'Cable Tray', 'Accessories', 'Mounting Structure', 'Metallic Panel',
+  'AC Breaker', 'DC Breaker', 'Electrical Protection', 'MC4 Connectors', 'Cable Lug', 'Cable Tray', 'Accessories', 'Mounting Structure', 'Metallic Panel',
   'Submersible Pump', 'Pump Motor', 'Pipe', 'Well Accessories',
 ];
 const NOT_APPROVABLE = ['PV Modules', 'On-Grid Inverter', 'Off-Grid Inverter', 'Hybrid Inverter', 'Solar Inverter (off-grid)', 'Lithium Batteries', 'AC Cable'];

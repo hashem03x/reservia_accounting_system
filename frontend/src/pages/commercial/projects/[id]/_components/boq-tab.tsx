@@ -17,6 +17,7 @@ import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import BoqSupplierSummary from "./boq-supplier-summary";
 import SupplierComparisonDrawer from "./supplier-comparison-drawer";
+import BoqLineModal, { BoqLineModalMode } from "./boq-line-modal";
 import { canChooseSupplier, lineSupplierState, stateLabel, STATE_COLOR } from "../../../_shared/boqSupplier";
 
 // Feature 2/3 - who may select/change a BOQ line's procurement vendor (mirrors backend
@@ -207,6 +208,34 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const previewNet = pricingDirty && typeof revision.pricing?.netExclVat === "number"
     ? revision.pricing.netExclVat + revision.boqLines.reduce((d, l) => d + ((sellingOf(l).total ?? 0) - (l.lineSellingTotal ?? 0)), 0)
     : null;
+  // 1 Dec 2026 (requirement 6): lines added on the BOQ tab, and the DC Circuit Breaker's Price Book item.
+  const [lineModal, setLineModal] = useState<BoqLineModalMode | null>(null);
+  const manualOf = (line: BoqLine) => (line.manualLineId ? (revision.manualLines || []).find((m) => m._id === line.manualLineId) || null : null);
+  function removeManualLine(line: BoqLine) {
+    if (!line.manualLineId || !window.confirm(translate(`Remove "${line.component}" from the BOQ?`, `حذف "${line.component}" من جدول الكميات؟`))) return;
+    setBusy(`remove-${line.component}`);
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const res = await privateRequest({ url: `commercial/revisions/${revision._id}/manual-lines/${line.manualLineId}`, method: "DELETE", language });
+        notifyRecalculated({ language, translate, response: res, currency: project.currency });
+        onChanged();
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
+  function clearItemPick(line: BoqLine) {
+    setBusy(`clear-${line.component}`);
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const res = await privateRequest({ url: `commercial/revisions/${revision._id}/boq-lines/${encodeURIComponent(line.component)}/item`, method: "DELETE", language });
+        notifyRecalculated({ language, translate, response: res, currency: project.currency });
+        onChanged();
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
   const holdReason = translate("Save or discard the category addition / discount changes first.", "احفظ تغييرات إضافة الفئة / الخصم أو تجاهلها أولاً.");
 
   // Export of the STORED revision (generated server-side from MongoDB, never from this table's state).
@@ -278,6 +307,11 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                 {translate("Refresh prices", "تحديث الأسعار")}
               </Button>
             </Tooltip>
+          )}
+          {canEditBoq && !isLocked && (
+            <Button size="xs" variant="light" color="teal" leftSection={<solidIcons.Plus />} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onClick={() => setLineModal({ kind: "add" })} data-testid="boq-add-line">
+              {translate("Add BOQ line", "إضافة بند")}
+            </Button>
           )}
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
@@ -438,6 +472,34 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       </div>
                     )}
                     {line.notes && <div className="whitespace-normal text-[11px] text-amber-700">{line.notes}</div>}
+                    {line.manualLineId && canEditBoq && !isLocked && (
+                      <div className="mt-1 flex gap-1" data-testid="boq-manual-line-actions">
+                        <Button size="compact-xs" variant="light" disabled={!!busy || pricingDirty || !manualOf(line)} onClick={() => { const m = manualOf(line); if (m) setLineModal({ kind: "edit", line: m }); }} data-testid="boq-manual-line-edit">
+                          {translate("Edit", "تعديل")}
+                        </Button>
+                        <Button size="compact-xs" variant="subtle" color="red" disabled={!!busy || pricingDirty || (line.orderedQty || 0) > 0} loading={busy === `remove-${line.component}`} onClick={() => removeManualLine(line)} data-testid="boq-manual-line-remove">
+                          {translate("Remove", "حذف")}
+                        </Button>
+                      </div>
+                    )}
+                    {line.component === "DC Circuit Breaker" && canEditBoq && !isLocked && (
+                      <div className="mt-1 flex gap-1" data-testid="boq-dc-breaker-item">
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          disabled={!!busy || pricingDirty}
+                          onClick={() => { const p = (revision.itemPicks || []).find((x) => x.component === line.component); setLineModal({ kind: "pick", component: line.component, materialItemKey: p?.materialItemKey ?? null, qty: p?.qty ?? null }); }}
+                          data-testid="boq-dc-breaker-choose"
+                        >
+                          {line.itemPicked ? translate("Change item / quantity", "تغيير البند / الكمية") : translate("Choose Price Book item", "اختيار بند من قائمة الأسعار")}
+                        </Button>
+                        {line.itemPicked && (
+                          <Button size="compact-xs" variant="subtle" color="gray" disabled={!!busy || pricingDirty} loading={busy === `clear-${line.component}`} onClick={() => clearItemPick(line)}>
+                            {translate("Clear item", "إلغاء البند")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
                     {line.missingItem && (
                       <Badge size="xs" color="red" variant="light" mt={2} data-testid="boq-line-missing-item">
                         {translate("Price Book item no longer exists - price kept, choose a replacement", "بند قائمة الأسعار لم يعد موجوداً - تم الإبقاء على السعر، اختر بديلاً")}
@@ -452,7 +514,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   </Table.Td>
                   <Table.Td className="align-top text-xs text-gray-600">{line.costGroup}</Table.Td>
                   <Table.Td className="text-right align-top">
-                    <NumberInput size="xs" value={overrides[line.component]?.qty ?? line.qty ?? undefined} onChange={(v) => setOverride(line.component, "qty", v as number)} w={90} disabled={!canEditBoq || isLocked} />
+                    <NumberInput size="xs" value={overrides[line.component]?.qty ?? line.qty ?? undefined} onChange={(v) => setOverride(line.component, "qty", v as number)} w={90} disabled={!canEditBoq || isLocked || !!line.manualLineId || !!line.itemPicked} title={line.manualLineId || line.itemPicked ? translate("Change it with Edit / Change item", "غيّرها من تعديل / تغيير البند") : undefined} />
                   </Table.Td>
                   <Table.Td className="align-top">{line.unit}</Table.Td>
 
@@ -522,7 +584,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   )}
                   {costs && (
                     <Table.Td className="text-right align-top">
-                      <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!costEditor || isLocked} />
+                      <NumberInput size="xs" value={overrides[line.component]?.unitPrice ?? line.unitPrice ?? undefined} onChange={(v) => setOverride(line.component, "unitPrice", v as number)} w={110} disabled={!costEditor || isLocked || !!line.manualLineId || !!line.itemPicked} />
                     </Table.Td>
                   )}
                   {costs && (
@@ -661,6 +723,9 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </Button>
       )}
 
+      {lineModal && (
+        <BoqLineModal opened={!!lineModal} onClose={() => setLineModal(null)} mode={lineModal} revisionId={revision._id} currency={project.currency} canTypeCost={costEditor} onSaved={onChanged} />
+      )}
       <CreatePrModal showPrices={costs} opened={!!prLine} onClose={() => setPrLine(null)} revisionId={revision._id} line={prLine} suppliers={suppliers} onCreated={onChanged} />
       {costs && <SupplierComparisonDrawer line={compareLine} revisionId={revision._id} currency={project.currency} canSelect={costEditor} locked={isLocked} onClose={() => setCompareFor(null)} onChanged={onChanged} />}
     </div>

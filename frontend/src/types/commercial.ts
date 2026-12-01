@@ -181,6 +181,9 @@ export type BoqLine = {
   // Part A3: per-line category addition / discount (fractions) and the selling figures (selling roles only).
   categoryAdditionPct?: number | null;
   discountPct?: number | null;
+  // 1 Dec 2026: the BOQ-tab line this line was built from, and whether the placeholder line's item was picked.
+  manualLineId?: string | null;
+  itemPicked?: boolean;
   // 1 Dec 2026: price after the category addition (before the discount).
   unitAfterCategoryAddition?: number | null;
   lineAfterCategoryAddition?: number | null;
@@ -339,7 +342,23 @@ export type CommercialPricing = {
   discountAboveAuthority?: boolean;
 };
 
+/** 1 Dec 2026: a BOQ line added on the BOQ tab, as stored on the revision (unitPrice only for cost roles). */
+export type ManualBoqLine = {
+  _id: string;
+  component: string;
+  description?: string;
+  costGroup?: string | null;
+  unit: string;
+  qty: number;
+  materialItemKey?: string | null;
+  unitPrice?: number | null;
+  addedByName?: string | null;
+  addedAt?: string | null;
+};
+
 export type CommercialRevision = {
+  manualLines?: ManualBoqLine[];
+  itemPicks?: { component: string; materialItemKey: string; qty: number; byName?: string | null; at?: string | null }[];
   _id: string;
   project: string;
   revisionNumber: number;

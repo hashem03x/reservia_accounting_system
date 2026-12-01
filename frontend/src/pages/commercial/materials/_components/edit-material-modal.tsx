@@ -15,7 +15,7 @@ import usePricingAccess from "../../_shared/usePricingAccess";
 // keeps that value, per the project's own "price updates never change an issued quotation" rule.
 type SpecField = { key: string; label: string; unit: string; required: boolean; positive?: boolean; negative?: boolean; type?: "text" };
 // A4: where the MD may set "Approved for pricing" (backend utils/commercial/itemRating.js).
-const APPROVABLE = ["AC Breaker", "Electrical Protection", "MC4 Connectors", "Cable Lug", "Cable Tray", "Accessories", "Mounting Structure", "Metallic Panel", "Submersible Pump", "Pump Motor", "Pipe", "Well Accessories"];
+const APPROVABLE = ["AC Breaker", "DC Breaker", "Electrical Protection", "MC4 Connectors", "Cable Lug", "Cable Tray", "Accessories", "Mounting Structure", "Metallic Panel", "Submersible Pump", "Pump Motor", "Pipe", "Well Accessories"];
 let specFieldsCache: Record<string, SpecField[]> | null = null;
 
 export default function EditMaterialModal({ opened, onClose, material, onSaved }: { opened: boolean; onClose: () => void; material: MaterialItem | null; onSaved: () => void }) {

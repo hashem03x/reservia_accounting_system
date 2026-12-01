@@ -486,6 +486,8 @@ function shapeRevisionForRole(revisionObj, roles) {
       for (const k of PRICE_INPUT_KEYS) delete out.engineeringInput[k];
     }
     if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(technicalBoqLine);
+    // 1 Dec 2026: a BOQ-tab line's typed unit cost is a cost too.
+    if (Array.isArray(out.manualLines)) out.manualLines = out.manualLines.map(m => ({ ...(typeof m.toObject === 'function' ? m.toObject() : m), unitPrice: undefined }));
     delete out.boqTotal;
     delete out.supplierSummary;
     if (out.recalcSummary) out.recalcSummary = redactMoney(out.recalcSummary);

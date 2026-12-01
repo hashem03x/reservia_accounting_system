@@ -31,6 +31,7 @@ const AR = {
   'DC Cable': 'كابلات التيار المستمر',
   'AC Cable': 'كابلات التيار المتردد',
   'AC Breaker': 'قواطع التيار المتردد',
+  'DC Breaker': 'قواطع التيار المستمر',
   'Electrical Protection': 'الحمايات الكهربائية',
   'MC4 Connectors': 'موصلات MC4',
   'AC Distribution Board': 'لوحات توزيع التيار المتردد',

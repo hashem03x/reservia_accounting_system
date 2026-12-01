@@ -508,3 +508,128 @@ maybeTest('2: if the CRM lead cannot be written, the project is not saved either
   // and it works on the retry
   assert.equal((await createProject(t.md, { ...HEADER(c), crmLead: CRM })).status, 201);
 });
+
+// ------------------------------------------------------------------ 6. BOQ lines added on the BOQ tab (+ DC breaker item pick)
+
+/** Two Approved suppliers quoting a seeded AC breaker item (a real Price Book item with offers). */
+async function quotedBreaker() {
+  const mk = code => CommercialSupplier.create({ code, legalName: `${code} Trading`, status: 'Approved' });
+  const [A, B] = await Promise.all([mk('SUP-MA'), mk('SUP-MB')]);
+  const item = await MaterialItem.findOne({ category: 'AC Breaker', archived: { $ne: true } });
+  const until = new Date(Date.now() + 30 * 86400000);
+  item.supplierPrices.push({ supplier: A._id, supplierCode: 'SUP-MA', unitPrice: 900, currency: 'EGP', checkedAt: new Date(), validUntil: until }, { supplier: B._id, supplierCode: 'SUP-MB', unitPrice: 950, currency: 'EGP', checkedAt: new Date(), validUntil: until });
+  await item.save();
+  return { A, B, item };
+}
+const manual = (user, id, body) => api('POST', `/api/v1/commercial/revisions/${id}/manual-lines`, { user, body });
+const lineOf = (rev, component) => rev.boqLines.find(l => l.component === component);
+
+maybeTest('6: BOQ-tab lines - added, validated, priced (Price Book with supplier switching, or a typed cost), kept and never duplicated by Recalculate, in the summary, discount and export; edited and removed', async () => {
+  const t = await team();
+  const { revisionId } = await deal(t);
+  const { B, item } = await quotedBreaker();
+  const engineCount = (await stored(revisionId)).boqLines.length;
+
+  // validation
+  assert.equal((await manual(t.md, revisionId, { component: 'Spare fuses', unit: 'pcs', qty: 0, unitPrice: 10 })).status, 400, 'quantity above 0');
+  assert.equal((await manual(t.md, revisionId, { component: 'Spare fuses', qty: 2, unitPrice: 10 })).status, 400, 'unit required');
+  assert.equal((await manual(t.md, revisionId, { component: 'PV Modules', unit: 'pcs', qty: 2, unitPrice: 10 })).status, 400, 'an engine line name');
+  assert.equal((await manual(t.md, revisionId, { component: 'Spare fuses', unit: 'pcs', qty: 2 })).status, 400, 'item or cost');
+  // who: Sales cannot add; the S&C Director may add only from the Price Book (no typed cost)
+  assert.equal((await manual(t.sales, revisionId, { component: 'X', unit: 'pcs', qty: 1, unitPrice: 5 })).status, 403);
+  assert.equal((await manual(t.cd, revisionId, { component: 'X', unit: 'pcs', qty: 1, unitPrice: 5 })).status, 403);
+
+  // a typed-cost line (Technical) and a Price Book line (S&C Director)
+  await ok(manual(t.tech, revisionId, { component: 'Monitoring dongle', description: 'WiFi data logger', costGroup: 'Accessories', unit: 'pcs', qty: 2, unitPrice: 1500 }));
+  await ok(manual(t.cd, revisionId, { component: 'Spare breaker', unit: 'pcs', qty: 3, materialItemKey: item.key }));
+  let rev = await stored(revisionId);
+  assert.equal(rev.boqLines.length, engineCount + 2);
+  const dongle = lineOf(rev, 'Monitoring dongle');
+  assert.equal(dongle.source, 'manual');
+  assert.equal(dongle.total, 3000);
+  assert.equal(dongle.costGroup, 'Accessories');
+  const spare = lineOf(rev, 'Spare breaker');
+  assert.equal(spare.unitPrice, 900, 'Best Price from the Price Book');
+  assert.equal(spare.total, 2700);
+  assert.equal(spare.supplierComparison.offers.length >= 2, true, 'supplier comparison on the added line');
+  assert.ok(Math.abs(rev.boqTotal - priced(rev).reduce((s, l) => s + l.total, 0)) < 1e-6, 'BOQ total includes them');
+
+  // category addition + discount on the added line, then Recalculate twice: kept, not duplicated
+  await ok(setLines(t.md, revisionId, [{ component: 'Spare breaker', categoryAdditionPct: 0.05, discountPct: 0.1 }, { component: 'Monitoring dongle', discountPct: 0.2 }]));
+  for (let i = 0; i < 2; i += 1) await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}`, { user: t.md, body: { engineeringInput: INPUT } }));
+  rev = await stored(revisionId);
+  assert.equal(rev.boqLines.length, engineCount + 2, 'no duplicates');
+  assert.equal(rev.manualLines.length, 2);
+  assert.equal(lineOf(rev, 'Spare breaker').discountPct, 0.1);
+  assert.equal(lineOf(rev, 'Monitoring dongle').discountPct, 0.2);
+  assertSellingConsistent(rev, 'manual lines after recalculation');
+  const net0 = rev.pricing.netExclVat;
+
+  // supplier switch on the added line: the dearer supplier, discount kept
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}/boq-lines/${encodeURIComponent('Spare breaker')}/supplier`, { user: t.md, body: { supplierId: String(B._id), expectedUnitPrice: 950 } }));
+  rev = await stored(revisionId);
+  assert.equal(lineOf(rev, 'Spare breaker').unitPrice, 950);
+  assert.equal(lineOf(rev, 'Spare breaker').discountPct, 0.1);
+  assert.ok(rev.pricing.netExclVat > net0);
+  assertSellingConsistent(rev, 'manual line supplier switch');
+  // ... and the choice survives Recalculate
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}`, { user: t.md, body: { engineeringInput: INPUT } }));
+  assert.equal(lineOf(await stored(revisionId), 'Spare breaker').unitPrice, 950);
+
+  // edit (quantity) and reopen (GET)
+  const dongleId = rev.manualLines.find(m => m.component === 'Monitoring dongle')._id;
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}/manual-lines/${dongleId}`, { user: t.tech, body: { qty: 5 } }));
+  const reopened = (await api('GET', `/api/v1/commercial/revisions/${revisionId}`, { user: t.md })).body.data;
+  assert.equal(lineOf(reopened, 'Monitoring dongle').total, 7500);
+  assert.equal(lineOf(reopened, 'Monitoring dongle').discountPct, 0.2, 'discount kept on edit');
+  // a role without cost access gets no typed cost back
+  const proc = await makeUser('Mona Procurement', ['procurement']);
+  const asProc = (await api('GET', `/api/v1/commercial/revisions/${revisionId}`, { user: proc })).body.data;
+  assert.equal(asProc.manualLines.find(m => m.component === 'Monitoring dongle').unitPrice, undefined);
+
+  // export includes the added lines
+  const csv = await (await fetch(`${baseUrl}/api/v1/commercial/revisions/${revisionId}/boq-export?format=csv`, { headers: { 'x-test-user': String(t.md._id) } })).text();
+  assert.match(csv, /Monitoring dongle/);
+  assert.match(csv, /Spare breaker/);
+
+  // remove one: gone after recalculation too; engineering lines untouched
+  await ok(api('DELETE', `/api/v1/commercial/revisions/${revisionId}/manual-lines/${dongleId}`, { user: t.md }));
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}`, { user: t.md, body: { engineeringInput: INPUT } }));
+  rev = await stored(revisionId);
+  assert.equal(lineOf(rev, 'Monitoring dongle'), undefined);
+  assert.equal(rev.boqLines.length, engineCount + 1);
+  assert.equal((await api('DELETE', `/api/v1/commercial/revisions/${revisionId}/manual-lines/${dongleId}`, { user: t.md })).status, 404);
+});
+
+maybeTest('1: DC Circuit Breaker - a Price Book item is picked on the BOQ tab: priced with supplier comparison and switching, kept on Recalculate, cleared back to the placeholder', async () => {
+  const t = await team();
+  const { revisionId } = await deal(t);
+  const { B, item } = await quotedBreaker();
+  const pick = body => api('PUT', `/api/v1/commercial/revisions/${revisionId}/boq-lines/${encodeURIComponent('DC Circuit Breaker')}/item`, { user: t.tech, body });
+  assert.equal((await pick({ materialItemKey: item.key, qty: 0 })).status, 400);
+  assert.equal((await api('PUT', `/api/v1/commercial/revisions/${revisionId}/boq-lines/${encodeURIComponent('PV Modules')}/item`, { user: t.tech, body: { materialItemKey: item.key, qty: 1 } })).status, 400, 'only the placeholder line');
+  await ok(pick({ materialItemKey: item.key, qty: 4 }));
+  let rev = await stored(revisionId);
+  let dc = lineOf(rev, 'DC Circuit Breaker');
+  const ix = rev.boqLines.indexOf(dc);
+  assert.equal(rev.boqLines[ix - 1].component, 'AC Circuit Breaker', 'still directly below the AC breaker');
+  assert.equal(dc.itemPicked, true);
+  assert.equal(dc.qty, 4);
+  assert.equal(dc.unitPrice, 900);
+  assert.equal(dc.total, 3600);
+  assert.equal(dc.flag, null);
+  assert.ok(dc.supplierComparison && dc.supplierComparison.offers.length >= 2);
+  await ok(setLines(t.md, revisionId, [{ component: 'DC Circuit Breaker', discountPct: 0.1 }]));
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}/boq-lines/${encodeURIComponent('DC Circuit Breaker')}/supplier`, { user: t.md, body: { supplierId: String(B._id), expectedUnitPrice: 950 } }));
+  await ok(api('PATCH', `/api/v1/commercial/revisions/${revisionId}`, { user: t.md, body: { engineeringInput: INPUT } }));
+  rev = await stored(revisionId);
+  dc = lineOf(rev, 'DC Circuit Breaker');
+  assert.equal(dc.unitPrice, 950, 'supplier choice kept');
+  assert.equal(dc.qty, 4);
+  assert.equal(dc.discountPct, 0.1, 'discount kept');
+  assertSellingConsistent(rev, 'DC breaker picked');
+  await ok(api('DELETE', `/api/v1/commercial/revisions/${revisionId}/boq-lines/${encodeURIComponent('DC Circuit Breaker')}/item`, { user: t.tech }));
+  dc = lineOf(await stored(revisionId), 'DC Circuit Breaker');
+  assert.equal(dc.total, null);
+  assert.match(dc.flag, /Manual entry required/);
+});

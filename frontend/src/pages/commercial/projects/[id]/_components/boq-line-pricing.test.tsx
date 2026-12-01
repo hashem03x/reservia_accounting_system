@@ -93,6 +93,26 @@ describe("BOQ per-line pricing (Part A3)", () => {
     expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("1 Dec 2026: Add BOQ line (BOQ editors only); added lines get Edit / Remove and are edited there, not inline; the DC breaker gets the Price Book picker", async () => {
+    const added = line({ component: "Monitoring dongle", lineNo: "M1" as never, source: "manual", manualLineId: "m1", qty: 2, unitPrice: 1500, total: 3000 });
+    const dc = line({ component: "DC Circuit Breaker", lineNo: "7.1" as never, qty: null as never, unitPrice: null as never, total: null as never, lineSellingTotal: null as never, flag: "Manual entry required" });
+    const rev = revision([line({}), dc, added], { manualLines: [{ _id: "m1", component: "Monitoring dongle", unit: "pcs", qty: 2, unitPrice: 1500 }] });
+    renderTab(rev, "md");
+    expect(screen.getByTestId("boq-add-line")).toBeTruthy();
+    expect(screen.getByTestId("boq-manual-line-edit")).toBeTruthy();
+    expect(screen.getByTestId("boq-manual-line-remove")).toBeTruthy();
+    expect(screen.getByTestId("boq-dc-breaker-choose").textContent).toContain("Choose Price Book item");
+    const row = screen.getByTestId("boq-line-Monitoring dongle");
+    expect((row.querySelector("input") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("boq-add-line"));
+    await waitFor(() => expect(screen.getByTestId("boq-line-modal")).toBeTruthy());
+    cleanup();
+    renderTab(rev, "sales");
+    expect(screen.queryByTestId("boq-add-line")).toBeNull();
+    expect(screen.queryByTestId("boq-manual-line-edit")).toBeNull();
+    expect(screen.queryByTestId("boq-dc-breaker-choose")).toBeNull();
+  });
+
   it("Marketing views the percentages read-only (no save)", () => {
     renderTab(revision([line({})]), "marketing");
     expect((screen.getByTestId("boq-line-discount") as HTMLInputElement).disabled).toBe(true);

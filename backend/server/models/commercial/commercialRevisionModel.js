@@ -48,6 +48,10 @@ const boqLineSchema = new Schema(
     unitPrice: { type: Number, default: null },
     total: { type: Number, default: null },
     costGroup: { type: String, default: 'Equipment' },
+    // 1 Dec 2026 (boqManualLines.js): the manual line this BOQ line was built from (source 'manual'), and
+    // whether an engine placeholder line (the DC Circuit Breaker) is priced from a Price Book item picked on the BOQ tab.
+    manualLineId: { type: String, default: null },
+    itemPicked: { type: Boolean, default: false },
     source: { type: String, enum: BOQ_LINE_SOURCES, default: 'auto' },
     // When a manual override replaces an auto-calculated value, the ORIGINAL calculated value is
     // kept here rather than discarded - required by the project brief's "clearly identify
@@ -165,6 +169,50 @@ const commercialRevisionSchema = new Schema(
     engineeringResult: { type: Schema.Types.Mixed, default: {} },
 
     boqLines: { type: [boqLineSchema], default: [] },
+    // 1 Dec 2026 - BOQ lines added on the BOQ tab (services/commercial/boqManualLines.js). Stored apart from
+    // the engineering input and rebuilt into boqLines on EVERY calculation (after the engine's own lines),
+    // so a recalculation never drops, duplicates or overwrites them; priced from a Price Book item (supplier
+    // comparison / switching like any other line) or a typed unit cost (Technical Engineer / MD).
+    manualLines: {
+      type: [
+        new Schema(
+          {
+            component: { type: String, required: true, trim: true, maxlength: 120 },
+            description: { type: String, trim: true, maxlength: 300, default: '' },
+            costGroup: { type: String, trim: true, maxlength: 60, default: null },
+            unit: { type: String, required: true, trim: true, maxlength: 20 },
+            qty: { type: Number, required: true, min: 0 },
+            materialItemKey: { type: String, default: null },
+            unitPrice: { type: Number, min: 0, default: null },
+            addedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+            addedByName: { type: String, default: null },
+            addedAt: { type: Date, default: null },
+            updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+            updatedAt: { type: Date, default: null },
+          },
+          { _id: true }
+        ),
+      ],
+      default: [],
+    },
+    // 1 Dec 2026 - a Price Book item picked for an engine placeholder line (the DC Circuit Breaker): the line
+    // is then priced from that item (supplier comparison / switching) with the quantity entered here.
+    itemPicks: {
+      type: [
+        new Schema(
+          {
+            component: { type: String, required: true },
+            materialItemKey: { type: String, required: true },
+            qty: { type: Number, required: true, min: 0 },
+            by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+            byName: { type: String, default: null },
+            at: { type: Date, default: null },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
     boqTotal: { type: Number, default: null },
     // BOQ costing summary over the supplier-compared lines (boqSupplierSelection.js#supplierSummary):
     // Best-Price total vs selected-supplier total, savings, manual-override cost, review counts.

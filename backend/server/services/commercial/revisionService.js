@@ -16,6 +16,7 @@ const { priceAcrossEquivalents } = require('./equivalentPricing');
 const { linePriceFields, normalizeUnit } = require('./supplierPricing');
 const { assertSalesPricingWithinLimits, assertLinePricingWithinLimits, canEditCosts, canEdit, widestLevel, PROJECT_TAB_MATRIX } = require('../../utils/commercial/dealEnginePermissions');
 const priceBook = require('./priceBookLookup');
+const boqManualLines = require('./boqManualLines');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
 // versioning: creating a new revision never edits a previous one, it flips the previous
@@ -195,7 +196,11 @@ async function namedMissingItems(err, engineeringInput = {}, revision = null) {
   return new ApiError(`Recalculate stopped - these BOQ lines use Price Book items that no longer exist (removed, archived or rolled back): ${list}. Choose a replacement on Engineering Input; nothing was changed and the other lines keep their prices.`, 400, { missingItems: missing });
 }
 
-async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false, supplierSelections = null } = {}) {
+async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false, supplierSelections = null, manualLines = null, itemPicks = null } = {}) {
+  // BOQ-tab lines and picked items (boqManualLines.js): the request's new set, else the revision's own.
+  const plain = list => (list || []).map(x => (typeof x.toObject === 'function' ? x.toObject() : x));
+  const useManualLines = plain(manualLines || revision?.manualLines);
+  const useItemPicks = plain(itemPicks || revision?.itemPicks);
   // "AC Parallel Runs" is checked (1-6 or blank) and stored normalised, so a recalculation or a
   // reopened revision keeps exactly the configuration it was sized with.
   const engineeringInput = boqService.normalizeEngineeringInput(project.category, rawEngineeringInput);
@@ -239,6 +244,8 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
       // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
       // the previous revision's), applied per material identity (boqSupplierSelection.js).
       supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
+      manualLines: useManualLines,
+      itemPicks: useItemPicks,
     });
   } catch (err) {
     throw (await namedMissingItems(err, engineeringInput, revision)) || err;
@@ -292,6 +299,8 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     approvalWorkflow: 3,
     lastCalculatedBy: userId || null,
     createdBy: revision ? revision.createdBy : userId,
+    manualLines: useManualLines,
+    itemPicks: useItemPicks,
   };
 }
 
@@ -315,8 +324,9 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
 
   // Feature 2/B3 + supplier selection - a brand NEW revision carries forward the BOQ-line vendor and
   // the manual supplier choices of the revision it supersedes (read first: the choices price the lines).
-  const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines').lean();
-  const computed = await computeAndSave(project, engineeringInput, { ...opts, revision: null, supplierSelections: selectionsFromLines(previousCurrent?.boqLines) });
+  const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines manualLines itemPicks').lean();
+  // A new revision keeps the BOQ-tab lines and picked items of the one it supersedes (like supplier choices).
+  const computed = await computeAndSave(project, engineeringInput, { ...opts, revision: null, supplierSelections: selectionsFromLines(previousCurrent?.boqLines), manualLines: opts.manualLines || previousCurrent?.manualLines || null, itemPicks: opts.itemPicks || previousCurrent?.itemPicks || null });
   computed.approvalBasis = fingerprints(computed);
   // R9: checked on the REAL computed result, before anything is persisted - never a separate,
   // possibly-diverging dry-run calculation (opts.roles/salesLimits come from the controller;
@@ -753,4 +763,73 @@ async function refreshPrices(revisionId, { roles = [], userId = null, userName =
   return revision;
 }
 
-module.exports = { refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
+// ------------------------------------------------------------------ BOQ-tab lines (1 Dec 2026)
+
+/** The current, unlocked revision a BOQ-tab line change applies to, and who may make it. */
+async function editableRevisionFor(revisionId, roles) {
+  if (!canEdit(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles))) {
+    throw new ApiError('Adding or changing BOQ lines is for roles that edit the BOQ (MD, S&C Director, Technical Engineer).', 403);
+  }
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  return revision;
+}
+
+const plainManual = revision => (revision.manualLines || []).map(m => (typeof m.toObject === 'function' ? m.toObject() : { ...m }));
+
+/** Adds a BOQ line on the BOQ tab and recalculates the revision with it (requirement 6). */
+async function addManualLine(revisionId, input, { roles = [], userId = null, userName = null } = {}) {
+  const revision = await editableRevisionFor(revisionId, roles);
+  const lines = plainManual(revision);
+  if (lines.length >= boqManualLines.MAX_MANUAL_LINES) throw new ApiError(`At most ${boqManualLines.MAX_MANUAL_LINES} lines can be added on the BOQ tab.`, 400);
+  const clean = await boqManualLines.validateManualLine(input, { revisionLines: revision.boqLines, manualLines: lines, canTypeCost: canEditCosts(roles) });
+  const now = new Date();
+  lines.push({ _id: new mongoose.Types.ObjectId(), ...clean, addedBy: userId, addedByName: userName, addedAt: now, updatedBy: userId, updatedAt: now });
+  return recomputeCurrentRevision(revisionId, null, { userId, roles, manualLines: lines });
+}
+
+/** Edits a BOQ-tab line (any field) and recalculates. */
+async function updateManualLine(revisionId, lineId, input, { roles = [], userId = null } = {}) {
+  const revision = await editableRevisionFor(revisionId, roles);
+  const lines = plainManual(revision);
+  const i = lines.findIndex(m => String(m._id) === String(lineId));
+  if (i < 0) throw new ApiError('That BOQ line was not added on the BOQ tab (or was already removed).', 404);
+  const clean = await boqManualLines.validateManualLine(input, { existing: lines[i], revisionLines: revision.boqLines, manualLines: lines, canTypeCost: canEditCosts(roles) });
+  const stored = revision.boqLines.find(l => l.manualLineId === String(lineId));
+  if (stored && stored.orderedQty > 0 && clean.qty < stored.orderedQty) throw new ApiError(`${stored.orderedQty} ${stored.unit} of "${stored.component}" are already in a purchase request - the quantity cannot go below that.`, 400);
+  lines[i] = { ...lines[i], ...clean, updatedBy: userId, updatedAt: new Date() };
+  return recomputeCurrentRevision(revisionId, null, { userId, roles, manualLines: lines });
+}
+
+/** Removes a BOQ-tab line and recalculates (never an engineering line). */
+async function removeManualLine(revisionId, lineId, { roles = [], userId = null } = {}) {
+  const revision = await editableRevisionFor(revisionId, roles);
+  const lines = plainManual(revision);
+  const i = lines.findIndex(m => String(m._id) === String(lineId));
+  if (i < 0) throw new ApiError('That BOQ line was not added on the BOQ tab (or was already removed) - engineering lines cannot be removed here.', 404);
+  const stored = revision.boqLines.find(l => l.manualLineId === String(lineId));
+  if (stored && stored.orderedQty > 0) throw new ApiError(`"${stored.component}" is already in a purchase request - it cannot be removed.`, 400);
+  lines.splice(i, 1);
+  return recomputeCurrentRevision(revisionId, null, { userId, roles, manualLines: lines });
+}
+
+/**
+ * Picks (or clears, with `pick = null`) the Price Book item and quantity of an engine placeholder line
+ * (the DC Circuit Breaker) and recalculates; a typed override on that line is cleared (the item prices it).
+ */
+async function setItemPick(revisionId, component, pick, { roles = [], userId = null, userName = null } = {}) {
+  const revision = await editableRevisionFor(revisionId, roles);
+  if (!boqManualLines.PICKABLE_COMPONENTS.includes(component)) throw new ApiError(`A Price Book item can be picked here only for: ${boqManualLines.PICKABLE_COMPONENTS.join(', ')}.`, 400);
+  if (!revision.boqLines.some(l => l.component === component)) throw new ApiError(`This revision has no "${component}" line - recalculate it first.`, 400);
+  const picks = (revision.itemPicks || []).map(p => (typeof p.toObject === 'function' ? p.toObject() : { ...p })).filter(p => p.component !== component);
+  if (pick) {
+    const item = await priceBook.findLiveItemByKey(String(pick.materialItemKey || ''));
+    if (!item) throw new ApiError('Choose an existing Price Book item.', 400);
+    picks.push({ component, materialItemKey: item.key, qty: boqManualLines.quantity(pick.qty), by: userId, byName: userName, at: new Date() });
+  }
+  return recomputeCurrentRevision(revisionId, null, { userId, roles, itemPicks: picks, manualOverrides: { [component]: null } });
+}
+
+module.exports = { addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
