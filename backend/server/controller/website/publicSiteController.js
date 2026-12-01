@@ -9,7 +9,8 @@ const WebsiteNavigation = require('../../models/website/websiteNavigationModel')
 const WebsiteIntegration = require('../../models/website/websiteIntegrationModel');
 const WebsiteCustomCode = require('../../models/website/websiteCustomCodeModel');
 const { loadSettings, loadPublishedPages, loadPublishedBlogPosts } = require('../../services/website/publishedSite');
-const { resolveSite, resolveDraft, normalizePath } = require('../../utils/website/seoResolver');
+const { resolveSite, resolveDraft, normalizePath, localePath } = require('../../utils/website/seoResolver');
+const { lastSegment } = require('../../utils/website/pageSlugs');
 const { resolveBlogPost } = require('../../utils/website/blogSeoResolver');
 const { publicNavigation } = require('../../utils/website/navigation');
 const { publicIntegrations } = require('./integrationController');
@@ -93,6 +94,12 @@ async function loadCustomCode(publishedPages) {
 const pageOutput = (p, resolved) => ({
   slug: p.slug,
   path: p.path,
+  // Optional (schemaVersion 1 stays compatible): the address of each language version. `path` is the
+  // English one; `pathAr` differs only when the page has its own Arabic slug.
+  pathEn: localePath(p, 'en'),
+  pathAr: localePath(p, 'ar'),
+  slugEn: lastSegment(p.path),
+  slugAr: localePath(p, 'ar') === localePath(p, 'en') ? '' : lastSegment(localePath(p, 'ar')),
   pageType: p.pageType,
   isHomePage: p.isHomePage,
   parentSlug: p.parentSlug,

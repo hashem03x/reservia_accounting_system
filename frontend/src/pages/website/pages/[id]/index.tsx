@@ -28,6 +28,7 @@ import { formatCairoDateTime } from "@/pages/crm/_shared/business-date";
 import SectionBuilder from "../../_shared/section-builder";
 import { useBeforeUnload, useConfirm, errorMessage } from "../../_shared/cms";
 import { LOCALE_LABELS, localeSuffix, SEO_SOURCE_LABELS, SEO_WARNING_LABELS } from "../../_shared/seo-labels";
+import { arabicPath, folderOf, folderProblem, joinPath, lastSegment, normalizeSlugAr, slugArProblem, slugEnProblem, Translate } from "../../_shared/page-slugs";
 
 // Website Management - one page's editor. Tabs: SEO (per language: title, description, search
 // preview, canonical, social sharing, breadcrumb label; plus indexing), Page (path, parent,
@@ -40,7 +41,15 @@ import { LOCALE_LABELS, localeSuffix, SEO_SOURCE_LABELS, SEO_WARNING_LABELS } fr
 // rules lives in the dashboard. An empty field is never filled in automatically: the generated
 // default is only shown next to it.
 
-type Draft = Pick<WebsitePage, "slug" | "path" | "parentSlug" | "pageType" | "isHomePage" | "locales" | "titleEn" | "titleAr" | "layout"> & { seo: WebsiteSeo };
+// `path` is the English address; `slugAr` the Arabic version's own slug ('' = same address as English).
+// Both live in the draft, so switching the editor between Arabic and English never resets either.
+type Draft = Pick<WebsitePage, "slug" | "path" | "parentSlug" | "pageType" | "isHomePage" | "locales" | "titleEn" | "titleAr" | "layout"> & { slugAr: string; seo: WebsiteSeo };
+
+/** What stops the page's address from being saved, or null (instant hint; the backend checks again). */
+function addressProblem(d: Draft, t: Translate): string | null {
+  if (d.isHomePage || d.pageType === "legacy") return null;
+  return folderProblem(folderOf(d.path), t) || slugEnProblem(lastSegment(d.path), t) || slugArProblem(normalizeSlugAr(d.slugAr), t);
+}
 
 const toDraft = (p: WebsitePage): Draft => ({
   slug: p.slug,
@@ -48,6 +57,7 @@ const toDraft = (p: WebsitePage): Draft => ({
   titleAr: p.titleAr || "",
   layout: p.layout || "default",
   path: p.path,
+  slugAr: p.slugAr || "",
   parentSlug: p.parentSlug,
   pageType: p.pageType,
   isHomePage: p.isHomePage,
@@ -192,6 +202,11 @@ export default function WebsitePageEditor() {
 
   async function save() {
     if (!page || !draft) return;
+    const addressError = addressProblem(draft, translate);
+    if (addressError) {
+      notifyError({ language, message: addressError });
+      return;
+    }
     setSaving(true);
     try {
       const res = await privateRequest({ url: `website/pages/${page._id}`, method: "PATCH", data: draft, language });
@@ -248,7 +263,7 @@ export default function WebsitePageEditor() {
     <AdminLayoutBox
       header={{
         title: page ? page.titleEn || page.titleAr || page.slug : translate("Page", "صفحة"),
-        subTitle: page ? `${page.slug} · ${page.path}` : undefined,
+        subTitle: page ? `${page.slug} · ${page.path}${page.pathAr && page.pathAr !== page.path ? ` · ${page.pathAr}` : ""}` : undefined,
         backLink: `/${paths.website}/${paths.websitePages}`,
         sideElements: page && draft && (
           <div className="flex flex-wrap items-center gap-2">
@@ -673,6 +688,9 @@ function HeadPanel({ resolved }: { resolved: ResolvedSeo }) {
 function PageTab({ draft, setDraft, slugs, readOnly }: { draft: Draft; setDraft: (fn: (d: Draft | null) => Draft | null) => void; slugs: string[]; readOnly: boolean }) {
   const { translate } = useLanguage();
   const set = (patch: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...patch } : d));
+  // Separate EN / AR slugs apply to CMS pages; the home page and built-in website pages keep one path.
+  const separateSlugs = !draft.isHomePage && draft.pageType !== "legacy";
+  const arPath = separateSlugs ? arabicPath(draft.path, draft.slugAr) : draft.path;
   return (
     <div className="grid max-w-3xl gap-4">
       <Panel title={translate("Page name", "اسم الصفحة")}>
@@ -704,14 +722,32 @@ function PageTab({ draft, setDraft, slugs, readOnly }: { draft: Draft; setDraft:
               { value: "full-width", label: translate("Full width sections", "أقسام بعرض كامل") },
             ]}
           />
-          <TextInput
-            label={translate("Path", "المسار")}
-            description={translate("Without the language; changing it changes the page's URL", "بدون اللغة؛ تغييره يغيّر رابط الصفحة")}
-            value={draft.path}
-            onChange={(e) => set({ path: e.currentTarget.value.toLowerCase() })}
-            dir="ltr"
-            disabled={readOnly || draft.isHomePage}
-          />
+          {separateSlugs ? (
+            <TextInput
+              label={translate("Folder (optional, both languages)", "المجلد (اختياري، للغتين)")}
+              description={translate("e.g. /lp - leave empty for a top-level page", "مثل ‎/lp - اتركه فارغًا لصفحة في المستوى الأعلى")}
+              placeholder="/lp"
+              value={folderOf(draft.path)}
+              onChange={(e) => set({ path: joinPath(e.currentTarget.value.toLowerCase().replace(/[^a-z0-9/-]/g, "-"), lastSegment(draft.path)) })}
+              error={folderProblem(folderOf(draft.path), translate)}
+              dir="ltr"
+              disabled={readOnly}
+              data-testid="page-folder"
+            />
+          ) : (
+            <TextInput
+              label={translate("Path", "المسار")}
+              description={
+                draft.isHomePage
+                  ? translate("The home page is the site root in both languages", "الصفحة الرئيسية هي جذر الموقع في اللغتين")
+                  : translate("Without the language; built-in website pages keep one address in both languages", "بدون اللغة؛ صفحات الموقع المدمجة لها عنوان واحد في اللغتين")
+              }
+              value={draft.path}
+              onChange={(e) => set({ path: e.currentTarget.value.toLowerCase() })}
+              dir="ltr"
+              disabled={readOnly || draft.isHomePage}
+            />
+          )}
           <Select
             label={translate("Parent page (breadcrumbs)", "الصفحة الأم (مسار التنقل)")}
             value={draft.parentSlug}
@@ -733,6 +769,52 @@ function PageTab({ draft, setDraft, slugs, readOnly }: { draft: Draft; setDraft:
             ]}
           />
         </div>
+      </Panel>
+      <Panel title={translate("URL slugs", "روابط الصفحة")}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <TextInput
+            label={translate("English slug (EN)", "المعرّف الإنجليزي (EN)")}
+            description={translate("Lowercase English letters, digits and hyphens", "حروف إنجليزية صغيرة وأرقام وشرطات")}
+            value={separateSlugs ? lastSegment(draft.path) : lastSegment(draft.path) || "/"}
+            onChange={(e) => set({ path: joinPath(folderOf(draft.path), e.currentTarget.value.toLowerCase().replace(/[^a-z0-9-]/g, "-")) })}
+            error={separateSlugs ? slugEnProblem(lastSegment(draft.path), translate) : null}
+            dir="ltr"
+            disabled={readOnly || !separateSlugs}
+            data-testid="page-slug-en"
+          />
+          <TextInput
+            label={translate("Arabic slug (AR)", "المعرّف العربي (AR)")}
+            description={
+              separateSlugs
+                ? translate("Arabic letters allowed; spaces become hyphens. Empty = the Arabic page uses the English slug", "يمكن استخدام الحروف العربية؛ المسافات تصبح شرطات. فارغ = الصفحة العربية تستخدم المعرّف الإنجليزي")
+                : draft.isHomePage
+                  ? translate("The home page has no slug", "الصفحة الرئيسية ليس لها معرّف")
+                  : translate("Built-in website pages keep the English address in Arabic too", "صفحات الموقع المدمجة تستخدم العنوان الإنجليزي في العربية أيضًا")
+            }
+            placeholder={separateSlugs ? lastSegment(draft.path) : undefined}
+            value={draft.slugAr}
+            onChange={(e) => set({ slugAr: e.currentTarget.value })}
+            onBlur={() => set({ slugAr: normalizeSlugAr(draft.slugAr) })}
+            error={separateSlugs ? slugArProblem(normalizeSlugAr(draft.slugAr), translate) : null}
+            dir="rtl"
+            disabled={readOnly || !separateSlugs}
+            data-testid="page-slug-ar"
+          />
+        </div>
+        <div className="mt-3 grid gap-1 text-xs text-gray-600" data-testid="page-urls">
+          <div dir="ltr">
+            <span className="font-semibold">EN</span> <span data-testid="page-url-en">/en{draft.path === "/" ? "" : draft.path}</span>
+          </div>
+          <div dir="ltr">
+            <span className="font-semibold">AR</span> <span data-testid="page-url-ar">/ar{arPath === "/" ? "" : arPath}</span>
+          </div>
+        </div>
+        <p className="mt-2 text-xs text-gray-500">
+          {translate(
+            "Each language has its own address; changing one slug never changes the other. The language switch on the website links the two versions, and old Arabic links that used the English slug redirect to the Arabic one.",
+            "لكل لغة عنوانها؛ تغيير أحد المعرّفين لا يغيّر الآخر. زر تبديل اللغة في الموقع يربط النسختين، والروابط العربية القديمة التي تستخدم المعرّف الإنجليزي تُحوَّل إلى العربي.",
+          )}
+        </p>
       </Panel>
       <Panel title={translate("Languages", "اللغات")}>
         <Checkbox.Group value={draft.locales} onChange={(v) => v.length && set({ locales: v as WebsiteLocale[] })}>

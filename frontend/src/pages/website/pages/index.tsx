@@ -8,6 +8,7 @@ import useWebsitePages from "@/hooks/useWebsitePages";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { notifyError, notifySuccess } from "@/utils/helpers/notifiers";
 import paths from "@/utils/constants/paths";
+import { normalizeSlugAr, slugArProblem } from "../_shared/page-slugs";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
@@ -248,6 +249,7 @@ export default function WebsitePages() {
                         </div>
                         <div className="font-mono text-xs text-gray-500" dir="ltr">
                           {p.slug} · {p.path}
+                          {p.pathAr && p.pathAr !== p.path ? <span dir="ltr"> · {p.pathAr}</span> : null}
                         </div>
                       </Table.Td>
                       <Table.Td>
@@ -430,7 +432,7 @@ function CreatePageModal({
   opened: boolean;
   onClose: () => void;
   parents: string[];
-  onCreate: (input: { slug: string; path: string; pageType: string; parentSlug: string | null; locales: WebsiteLocale[]; titleEn: string; titleAr: string; layout: string }) => Promise<void>;
+  onCreate: (input: { slug: string; path: string; slugAr: string; pageType: string; parentSlug: string | null; locales: WebsiteLocale[]; titleEn: string; titleAr: string; layout: string }) => Promise<void>;
 }) {
   const { language, translate } = useLanguage();
   const [titleEn, setTitleEn] = useState("");
@@ -438,6 +440,7 @@ function CreatePageModal({
   const [layout, setLayout] = useState("default");
   const [slug, setSlug] = useState("");
   const [path, setPath] = useState("/");
+  const [slugAr, setSlugAr] = useState("");
   const [pageType, setPageType] = useState("managed");
   const [parentSlug, setParentSlug] = useState<string | null>(null);
   const [locales, setLocales] = useState<WebsiteLocale[]>(["ar", "en"]);
@@ -446,11 +449,12 @@ function CreatePageModal({
   async function submit() {
     setSaving(true);
     try {
-      await onCreate({ slug: slug.trim(), path: path.trim(), pageType, parentSlug, locales, titleEn: titleEn.trim(), titleAr: titleAr.trim(), layout });
+      await onCreate({ slug: slug.trim(), path: path.trim(), slugAr: pageType === "managed" ? normalizeSlugAr(slugAr) : "", pageType, parentSlug, locales, titleEn: titleEn.trim(), titleAr: titleAr.trim(), layout });
       setTitleEn("");
       setTitleAr("");
       setSlug("");
       setPath("/");
+      setSlugAr("");
       onClose();
     } catch (err) {
       notifyError({ language, message: (err as Error)?.message || translate("Could not create the page", "تعذر إنشاء الصفحة") });
@@ -497,13 +501,24 @@ function CreatePageModal({
         />
         <TextInput
           data-testid="new-page-path"
-          label={translate("Path", "المسار")}
-          description={translate("Without the language - /about becomes /ar/about and /en/about", "بدون اللغة - ‎/about تصبح ‎/ar/about و‎/en/about")}
+          label={translate("Path (English address)", "المسار (العنوان الإنجليزي)")}
+          description={translate("Without the language - /about becomes /en/about, and /ar/about unless an Arabic slug is set", "بدون اللغة - ‎/about تصبح ‎/en/about، و‎/ar/about ما لم يُحدَّد معرّف عربي")}
           value={path}
           onChange={(e) => setPath(e.currentTarget.value.toLowerCase())}
           dir="ltr"
           required
         />
+        {pageType === "managed" ? (
+          <TextInput
+            data-testid="new-page-slug-ar"
+            label={translate("Arabic slug (optional)", "المعرّف العربي (اختياري)")}
+            description={translate("e.g. حلول-الطاقة-الشمسية - empty = the Arabic page uses the English address", "مثل حلول-الطاقة-الشمسية - فارغ = الصفحة العربية تستخدم العنوان الإنجليزي")}
+            value={slugAr}
+            onChange={(e) => setSlugAr(e.currentTarget.value)}
+            error={slugArProblem(normalizeSlugAr(slugAr), translate)}
+            dir="rtl"
+          />
+        ) : null}
         <Select
           label={translate("Type", "النوع")}
           value={pageType}
@@ -542,7 +557,7 @@ function CreatePageModal({
           <Button variant="default" onClick={onClose}>
             {translate("Cancel", "إلغاء")}
           </Button>
-          <Button color="teal" loading={saving} disabled={!slug.trim() || !path.trim() || locales.length === 0} onClick={submit} data-testid="create-page-submit">
+          <Button color="teal" loading={saving} disabled={!slug.trim() || !path.trim() || locales.length === 0 || (pageType === "managed" && !!slugArProblem(normalizeSlugAr(slugAr), translate))} onClick={submit} data-testid="create-page-submit">
             {translate("Create", "إنشاء")}
           </Button>
         </div>

@@ -81,6 +81,11 @@ const pathRule = (field, { required }) => {
     });
 };
 
+// Separate Arabic and English slugs (1 Dec 2026). Detailed rules (characters, uniqueness per language,
+// home / legacy pages) are applied in pageController.js#resolveSlugFields via utils/website/pageSlugs.js.
+const slugEnRule = check('slugEn').optional({ nullable: true }).isString().withMessage('The English slug must be text').bail().isLength({ max: 200 }).withMessage('The English slug is too long');
+const slugArRule = check('slugAr').optional({ nullable: true }).isString().withMessage('The Arabic slug must be text').bail().isLength({ max: 200 }).withMessage('The Arabic slug is too long');
+
 const localesRule = check('locales')
   .optional()
   .isArray({ min: 1 })
@@ -97,7 +102,11 @@ const createPageValidators = [
   check('titleEn').optional().isString().trim().isLength({ max: 120 }).withMessage('Page title (English) must be at most 120 characters'),
   check('titleAr').optional().isString().trim().isLength({ max: 120 }).withMessage('Page title (Arabic) must be at most 120 characters'),
   check('layout').optional().isIn(['default', 'landing', 'full-width']).withMessage('Layout must be default, landing or full-width'),
-  pathRule('path', { required: true }),
+  // The path may be left out when an English slug is given (the page then sits at "/<slugEn>").
+  check('path').if((value, { req }) => req.body.slugEn === undefined || req.body.slugEn === null || req.body.path !== undefined).notEmpty().withMessage('Path is required'),
+  pathRule('path', { required: false }),
+  slugEnRule,
+  slugArRule,
   check('isHomePage').optional().isBoolean(),
   check('pageType').optional().isIn(['managed', 'legacy']),
   check('parentSlug').optional({ nullable: true }).isString().trim(),
@@ -110,6 +119,8 @@ const createPageValidators = [
 const updatePageValidators = [
   slugRule('slug', { required: false }),
   pathRule('path', { required: false }),
+  slugEnRule,
+  slugArRule,
   check('titleEn').optional().isString().trim().isLength({ max: 120 }).withMessage('Page title (English) must be at most 120 characters'),
   check('titleAr').optional().isString().trim().isLength({ max: 120 }).withMessage('Page title (Arabic) must be at most 120 characters'),
   check('layout').optional().isIn(['default', 'landing', 'full-width']).withMessage('Layout must be default, landing or full-width'),
@@ -122,7 +133,7 @@ const updatePageValidators = [
   validatorMiddleware,
 ];
 
-const duplicatePageValidators = [slugRule('slug', { required: true }), pathRule('path', { required: true }), validatorMiddleware];
+const duplicatePageValidators = [slugRule('slug', { required: true }), pathRule('path', { required: true }), slugArRule, validatorMiddleware];
 
 const publishPageValidators = [check('label').optional().isString().trim().isLength({ max: 200 }), validatorMiddleware];
 

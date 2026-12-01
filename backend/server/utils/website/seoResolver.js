@@ -41,10 +41,28 @@ function trimOrigin(origin) {
   return String(origin || '').trim().replace(/\/+$/, '');
 }
 
-/** Absolute URL of a page in a language: https://site/ar, https://site/en/services */
+/**
+ * Absolute URL of a page in a language: https://site/ar, https://site/en/services. Non-ASCII
+ * characters (an Arabic slug) are percent-encoded, so canonical / hreflang / sitemap URLs are valid
+ * URIs; an ASCII path is returned exactly as before.
+ */
 function localeUrl(origin, locale, path) {
-  const p = normalizePath(path);
+  const p = normalizePath(path).replace(/[^\x00-\x7F]+/g, s => encodeURIComponent(s));
   return `${trimOrigin(origin)}/${locale}${p === '/' ? '' : p}`;
+}
+
+/**
+ * A page's path in one language (1 Dec 2026 - separate Arabic and English slugs). `page.path` is
+ * the English address; a managed, non-home page with an Arabic slug (`slugAr`) has its Arabic
+ * version at the same folder + that slug. No Arabic slug = the Arabic version keeps the English
+ * address, which is how every page worked before - existing pages are unchanged.
+ */
+function localePath(page, locale) {
+  const en = normalizePath(page && page.path);
+  const slugAr = locale === 'ar' && page && !page.isHomePage && page.pageType !== 'legacy' ? String(page.slugAr || '').trim() : '';
+  if (!slugAr) return en;
+  const i = en.lastIndexOf('/');
+  return normalizePath(`${i <= 0 ? '' : en.slice(0, i)}/${slugAr}`);
 }
 
 /**
@@ -163,7 +181,9 @@ function breadcrumbsFor(page, locale, ctx) {
     // A legacy page's label is only ever the explicit breadcrumb label (empty = the website keeps
     // its own short navigation label - an SEO title is usually far too long for a breadcrumb).
     const label = field(p.seo, 'breadcrumbLabel', locale) || (isLegacy(p) ? '' : baseTitle(p, p.sections, locale).value);
-    crumbs.push({ name: label, url: localeUrl(ctx.origin, locale, p.path), path: normalizePath(p.path) });
+    // `url` is the crumb page's address in this language; `path` stays its language-neutral (English) path,
+    // the key the website matches breadcrumb labels by.
+    crumbs.push({ name: label, url: localeUrl(ctx.origin, locale, localePath(p, locale)), path: normalizePath(p.path) });
   }
   return crumbs;
 }
@@ -185,9 +205,9 @@ function resolvePageLocale(page, locale, ctx) {
   if (page.isHomePage && title.source !== 'custom' && !isLegacy(page)) fullTitle = siteName || title.value;
   else fullTitle = applyTemplate(title.value, field(settings, 'titleTemplate', locale), siteName);
 
-  const selfUrl = localeUrl(origin, locale, page.path);
+  const selfUrl = localeUrl(origin, locale, localePath(page, locale));
   const canonical = resolveCanonicalOverride(field(page.seo, 'canonical', locale), origin, locale) || selfUrl;
-  const noindex = !!page.seo?.noindex || NON_PUBLIC_PATH.test(normalizePath(page.path));
+  const noindex = !!page.seo?.noindex || NON_PUBLIC_PATH.test(localePath(page, locale));
   const nofollow = !!page.seo?.nofollow;
 
   // hreflang alternates are filled in by resolveOne once every language version is known.
@@ -341,6 +361,7 @@ module.exports = {
   NON_PUBLIC_PATH,
   normalizePath,
   localeUrl,
+  localePath,
   resolveCanonicalOverride,
   summarize,
   pageLocales,

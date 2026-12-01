@@ -8,7 +8,8 @@ const ApiFeatures = require('../../utils/apiFeatures');
 const { logWebsiteActivity } = require('../../utils/website/activityLog');
 const { triggerPublishDeploy, triggerPreviewDeploy, getPreviewUrl } = require('../../services/website/deployService');
 const { loadSettings, loadPublishedPages, loadDraftPages } = require('../../services/website/publishedSite');
-const { publishProblems, resolveDraft, resolveSite, normalizePath } = require('../../utils/website/seoResolver');
+const { publishProblems, resolveDraft, resolveSite, normalizePath, localePath } = require('../../utils/website/seoResolver');
+const { folderOf, joinPath, normalizeSlugAr, slugArProblem, slugEnProblem, withSlugs } = require('../../utils/website/pageSlugs');
 const WebsiteNavigation = require('../../models/website/websiteNavigationModel');
 const publishing = require('../../services/website/publishingService');
 const blogPublishing = require('../../services/website/blogPublishingService');
@@ -64,19 +65,73 @@ async function pathConflict(path, exceptId) {
   return other ? `The path ${normalizePath(path)} is already used by the page "${other.slug}".` : null;
 }
 
+const HOME_NO_SLUG = 'The home page has no slug - its address is the site root in both languages.';
+
+/**
+ * Separate Arabic and English slugs (1 Dec 2026). Applies a request's `slugEn` (the last segment of
+ * the English path) and `slugAr` (the Arabic version's own slug) onto the page's final state.
+ * `current` is the saved page on update, null on create. Returns { error } or the fields that change:
+ * { path?, slugAr? }. The two slugs are independent - setting one never touches the other.
+ */
+function resolveSlugFields(body, current) {
+  const out = {};
+  const isHome = body.isHomePage !== undefined ? !!body.isHomePage : !!current?.isHomePage;
+  const pageType = body.pageType !== undefined ? body.pageType : current?.pageType || 'managed';
+  let path = body.path !== undefined ? normalizePath(body.path) : current ? normalizePath(current.path) : undefined;
+  if (body.slugEn !== undefined && body.slugEn !== null) {
+    const slugEn = String(body.slugEn).trim().toLowerCase();
+    if (isHome || path === '/') {
+      if (slugEn) return { error: HOME_NO_SLUG };
+    } else {
+      const problem = slugEnProblem(slugEn);
+      if (problem) return { error: problem };
+      path = joinPath(path === undefined ? '' : folderOf(path), slugEn);
+    }
+  }
+  if (path !== undefined && (body.path !== undefined || body.slugEn !== undefined)) out.path = path;
+  if (body.slugAr !== undefined) {
+    const slugAr = normalizeSlugAr(body.slugAr);
+    const problem = slugArProblem(slugAr);
+    if (problem) return { error: problem };
+    if (slugAr && isHome) return { error: HOME_NO_SLUG };
+    if (slugAr && pageType === 'legacy') return { error: "A built-in (legacy) page keeps the website's own address, so it cannot have a separate Arabic slug." };
+    out.slugAr = slugAr;
+  }
+  return out;
+}
+
+/**
+ * Two active pages may not share an ARABIC address either (the English one is checked by
+ * pathConflict). A page without an Arabic slug has its Arabic version at its English path, so
+ * before any page has an Arabic slug this is exactly the English check. The same slug in both
+ * languages of one page is fine. Returns an error message, or null.
+ */
+async function arabicPathConflict(state, exceptId) {
+  const arPath = localePath(state, 'ar');
+  const filter = { isActive: true };
+  if (exceptId) filter._id = { $ne: exceptId };
+  const others = await WebsitePage.find(filter).select('slug path slugAr isHomePage pageType').lean();
+  const other = others.find(o => localePath(o, 'ar') === arPath);
+  return other ? `The Arabic address ${arPath} is already used by the page "${other.slug}".` : null;
+}
+
 const createPage = asyncHandler(async (req, res, next) => {
   try {
-    const { slug, path, isHomePage, pageType, parentSlug, sortOrder, locales, seo, titleEn, titleAr, layout } = req.body;
-    const conflict = await pathConflict(path);
+    const { slug, isHomePage, pageType, parentSlug, sortOrder, locales, seo, titleEn, titleAr, layout } = req.body;
+    const slugs = resolveSlugFields(req.body, null);
+    if (slugs.error) return next(new ApiError(slugs.error, 400));
+    const path = slugs.path;
+    if (path === undefined) return next(new ApiError('Path is required', 400));
+    const conflict = (await pathConflict(path)) || (await arabicPathConflict({ path, slugAr: slugs.slugAr, isHomePage, pageType: pageType || 'managed' }));
     if (conflict) return next(new ApiError(conflict, 400));
     let order = sortOrder;
     if (order === undefined) {
       const last = await WebsitePage.findOne({ isActive: true }).sort({ sortOrder: -1 }).select('sortOrder').lean();
       order = (last?.sortOrder ?? -1) + 1;
     }
-    const page = await WebsitePage.create({ slug, path: normalizePath(path), isHomePage, pageType, parentSlug, sortOrder: order, locales, seo, titleEn, titleAr, layout, createdBy: req.user._id });
+    const page = await WebsitePage.create({ slug, path, slugAr: slugs.slugAr || '', isHomePage, pageType, parentSlug, sortOrder: order, locales, seo, titleEn, titleAr, layout, createdBy: req.user._id });
     await logWebsiteActivity({ actor: req.user, action: 'page.create', targetType: 'WebsitePage', targetId: page._id, targetLabel: page.slug, after: page.toObject() });
-    res.status(201).json(apiResponse('Page created successfully', true, page));
+    res.status(201).json(apiResponse('Page created successfully', true, withSlugs(page)));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A page with this slug already exists.', 400));
     throw err;
@@ -96,13 +151,13 @@ const getPages = asyncHandler(async (req, res) => {
   else if (status !== 'all') filter.status = { $ne: 'archived' };
   if (q) {
     const rx = new RegExp(escapeRegex(String(q).slice(0, 80)), 'i');
-    filter.$or = [{ slug: rx }, { path: rx }, { titleEn: rx }, { titleAr: rx }, { 'seo.titleEn': rx }, { 'seo.titleAr': rx }];
+    filter.$or = [{ slug: rx }, { path: rx }, { slugAr: rx }, { titleEn: rx }, { titleAr: rx }, { 'seo.titleEn': rx }, { 'seo.titleAr': rx }];
   }
   ['status', 'q'].forEach(k => delete req.query[k]);
   const countDocuments = await WebsitePage.countDocuments(filter);
   const features = new ApiFeatures(WebsitePage.find(filter), req.query).paginate(countDocuments).limitFields();
   const pages = await features.mongooseQuery.sort({ sortOrder: 1, createdAt: 1 }).lean();
-  const data = pages.map(page => ({ ...page, displayStatus: displayStatus(page) }));
+  const data = pages.map(page => ({ ...(page.path !== undefined ? withSlugs(page) : page), displayStatus: displayStatus(page) }));
   res.status(200).json({ results: data.length, paginationResult: features.paginationResult, data });
 });
 
@@ -132,7 +187,7 @@ const getPage = asyncHandler(async (req, res, next) => {
   const page = await WebsitePage.findById(req.params.id);
   if (!page || !page.isActive) return next(new ApiError('No page found with that id', 404));
   const pending = await hasPendingChanges(page);
-  res.status(200).json(apiResponse('Page retrieved successfully', true, { ...page.toObject(), hasPendingChanges: pending, displayStatus: displayStatus(page) }));
+  res.status(200).json(apiResponse('Page retrieved successfully', true, { ...withSlugs(page), hasPendingChanges: pending, displayStatus: displayStatus(page) }));
 });
 
 const updatePage = asyncHandler(async (req, res, next) => {
@@ -141,9 +196,22 @@ const updatePage = asyncHandler(async (req, res, next) => {
 
   try {
     const before = page.toObject();
-    const { path, isHomePage, pageType, parentSlug, sortOrder, locales, seo, titleEn, titleAr, layout, slug } = req.body;
+    const { isHomePage, pageType, parentSlug, sortOrder, locales, seo, titleEn, titleAr, layout, slug } = req.body;
+    const slugs = resolveSlugFields(req.body, page);
+    if (slugs.error) return next(new ApiError(slugs.error, 400));
+    const { path } = slugs;
     const conflict = await pathConflict(path, page._id);
     if (conflict) return next(new ApiError(conflict, 400));
+    if (path !== undefined || slugs.slugAr !== undefined || pageType !== undefined || isHomePage !== undefined) {
+      const state = {
+        path: path !== undefined ? path : page.path,
+        slugAr: slugs.slugAr !== undefined ? slugs.slugAr : page.slugAr,
+        isHomePage: isHomePage !== undefined ? isHomePage : page.isHomePage,
+        pageType: pageType !== undefined ? pageType : page.pageType,
+      };
+      const arConflict = localePath(state, 'ar') !== localePath(page, 'ar') ? await arabicPathConflict(state, page._id) : null;
+      if (arConflict) return next(new ApiError(arConflict, 400));
+    }
     if (parentSlug && parentSlug === page.slug) return next(new ApiError('A page cannot be its own parent.', 400));
     let renamedFrom = null;
     if (slug !== undefined && slug !== page.slug) {
@@ -155,7 +223,8 @@ const updatePage = asyncHandler(async (req, res, next) => {
     if (titleEn !== undefined) page.titleEn = titleEn;
     if (titleAr !== undefined) page.titleAr = titleAr;
     if (layout !== undefined) page.layout = layout;
-    if (path !== undefined) page.path = normalizePath(path);
+    if (path !== undefined) page.path = path;
+    if (slugs.slugAr !== undefined) page.slugAr = slugs.slugAr;
     if (isHomePage !== undefined) page.isHomePage = isHomePage;
     if (pageType !== undefined) page.pageType = pageType;
     if (parentSlug !== undefined) page.parentSlug = parentSlug || null;
@@ -173,7 +242,7 @@ const updatePage = asyncHandler(async (req, res, next) => {
       await WebsitePage.updateMany({ parentSlug: renamedFrom }, { $set: { parentSlug: page.slug } });
     }
     await logWebsiteActivity({ actor: req.user, action: 'page.update', targetType: 'WebsitePage', targetId: page._id, targetLabel: page.slug, before, after: page.toObject() });
-    res.status(200).json(apiResponse('Page updated successfully', true, { ...page.toObject(), displayStatus: displayStatus(page) }));
+    res.status(200).json(apiResponse('Page updated successfully', true, { ...withSlugs(page), displayStatus: displayStatus(page) }));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A page with this slug already exists.', 400));
     throw err;
@@ -187,13 +256,18 @@ const duplicatePage = asyncHandler(async (req, res, next) => {
   if (!original || !original.isActive) return next(new ApiError('No page found with that id', 404));
   const { slug, path } = req.body;
   if (!slug || !path) return next(new ApiError('A new slug and path are required to duplicate a page.', 400));
-  const conflict = await pathConflict(path);
+  // The copy never inherits the original's Arabic slug (two pages cannot share an Arabic address);
+  // a new one may be given, otherwise the copy's Arabic version uses its English address.
+  const slugs = resolveSlugFields({ path, slugAr: req.body.slugAr, pageType: original.pageType, isHomePage: false }, null);
+  if (slugs.error) return next(new ApiError(slugs.error, 400));
+  const conflict = (await pathConflict(path)) || (await arabicPathConflict({ path: normalizePath(path), slugAr: slugs.slugAr, pageType: original.pageType }));
   if (conflict) return next(new ApiError(conflict, 400));
 
   try {
     const copy = await WebsitePage.create({
       slug,
       path: normalizePath(path),
+      slugAr: slugs.slugAr || '',
       isHomePage: false,
       pageType: original.pageType,
       parentSlug: original.parentSlug,
@@ -213,7 +287,7 @@ const duplicatePage = asyncHandler(async (req, res, next) => {
     }
 
     await logWebsiteActivity({ actor: req.user, action: 'page.create', targetType: 'WebsitePage', targetId: copy._id, targetLabel: copy.slug, after: { duplicatedFrom: original.slug } });
-    res.status(201).json(apiResponse('Page duplicated successfully', true, copy));
+    res.status(201).json(apiResponse('Page duplicated successfully', true, withSlugs(copy)));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A page with this slug already exists.', 400));
     throw err;
@@ -364,11 +438,14 @@ const previewPageSeo = asyncHandler(async (req, res, next) => {
   const page = await WebsitePage.findById(req.params.id).lean();
   if (!page || !page.isActive) return next(new ApiError('No page found with that id', 404));
 
-  const { seo, locales, path, parentSlug, pageType, isHomePage } = req.body || {};
+  const { seo, locales, parentSlug, pageType, isHomePage } = req.body || {};
+  const slugs = resolveSlugFields(req.body || {}, page);
+  if (slugs.error) return next(new ApiError(slugs.error, 400));
   const sections = await WebsiteSection.find({ page: page._id }).sort({ sortOrder: 1 }).lean();
   const draft = {
     ...page,
-    path: path !== undefined ? normalizePath(path) : page.path,
+    path: slugs.path !== undefined ? slugs.path : page.path,
+    slugAr: slugs.slugAr !== undefined ? slugs.slugAr : page.slugAr,
     parentSlug: parentSlug !== undefined ? parentSlug || null : page.parentSlug,
     pageType: pageType !== undefined ? pageType : page.pageType,
     isHomePage: isHomePage !== undefined ? isHomePage : page.isHomePage,
@@ -397,6 +474,7 @@ const getSeoAudit = asyncHandler(async (req, res) => {
 
 module.exports = {
   displayStatus,
+  resolveSlugFields,
   reorderPages,
   schedulePage,
   cancelSchedule,

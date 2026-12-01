@@ -17,7 +17,14 @@ const websitePageSchema = new Schema(
       unique: true,
       match: [/^[a-z0-9-]+$/, 'Slug may only contain lowercase letters, numbers and hyphens'],
     },
+    // The page's address: the ENGLISH URL path, without the language ("/solar-solutions"). Its last
+    // segment is the English slug.
     path: { type: String, required: [true, 'Page path is required'], trim: true },
+    // The Arabic slug (1 Dec 2026): the Arabic version's address is the same folder + this slug
+    // ("/حلول-الطاقة-الشمسية"), independent of the English slug. '' (the default, and every page
+    // created before) = the Arabic version keeps the English address. Uniqueness among the
+    // Arabic addresses is checked in controller/website/pageController.js (utils/website/pageSlugs.js).
+    slugAr: { type: String, trim: true, maxlength: 120, default: '' },
     isHomePage: { type: Boolean, default: false },
     pageType: { type: String, enum: ['managed', 'legacy'], default: 'managed' },
     // The page's own name (dashboard lists, navigation defaults) - separate from the SEO title.

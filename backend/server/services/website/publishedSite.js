@@ -42,6 +42,7 @@ async function loadPublishedPages() {
       _id: p._id,
       slug: p.slug,
       path: p.path,
+      slugAr: p.slugAr || '',
       pageType: p.pageType,
       isHomePage: p.isHomePage,
       parentSlug: p.parentSlug,

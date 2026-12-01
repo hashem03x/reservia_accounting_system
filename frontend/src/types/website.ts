@@ -215,7 +215,13 @@ export type WebsitePageType = "managed" | "legacy";
 export interface WebsitePage {
   _id: string;
   slug: string;
+  /** The English address, without the language ("/solar-solutions"). Its last segment is the English slug. */
   path: string;
+  /** The Arabic version's own slug; '' = the Arabic page keeps the English address. */
+  slugAr?: string;
+  /** Returned by the API (derived): the English slug and the Arabic address. */
+  slugEn?: string;
+  pathAr?: string;
   isHomePage: boolean;
   pageType: WebsitePageType;
   titleEn: string;

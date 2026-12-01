@@ -9,6 +9,8 @@ type Pagination = { currentPage: number; numberOfPages: number; limit: number };
 export type CreatePageInput = {
   slug: string;
   path: string;
+  /** Optional Arabic slug ('' = the Arabic page uses the English address). */
+  slugAr?: string;
   isHomePage?: boolean;
   pageType?: string;
   titleEn?: string;
