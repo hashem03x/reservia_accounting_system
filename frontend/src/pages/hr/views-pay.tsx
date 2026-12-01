@@ -334,7 +334,7 @@ export function PayDrawer({ id }: { id: string }) {
             <button className="btn" data-testid="pay-tgt-save" onClick={() => call("PUT", `targets/${id}/${month}`, { pct: pct === "" ? null : +pct }).then(() => toast("Target saved"))}>
               Save target
             </button>
-            <span className="sub">{c.commPro ? "Paid pro rata to the percentage." : "Paid in full at 100% or more, nothing below."}</span>
+            <span className="sub">{c.commPro ? `Paid pro rata to the percentage (e.g. 50% pays ${fmt((e?.commission || 0) / 2)} of ${fmt(e?.commission || 0)}), capped at 150%.` : "Paid in full at 100% or more, nothing below - change the rule in Settings to pay pro rata."}</span>
           </div>
         </div>
       )}

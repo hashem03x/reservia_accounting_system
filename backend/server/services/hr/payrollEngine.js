@@ -82,7 +82,10 @@ const DEFAULTS = Object.freeze({
   martyrsFundPct: 0.05,
   exemption: 20000,
   brackets: [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [1200000, 25], [null, 27.5]],
-  siteTaxable: false, sickPaid: true, insBaseMode: 'all', commPro: false, reimbTaxable: false,
+  // Commission (1 Dec 2026, business decision): paid PRO RATA to the target achieved - 50% achieved
+  // pays 50% of the contract commission, capped at 150%. The old rule (in full at 100%, nothing
+  // below) stays selectable in Settings (commPro: false).
+  siteTaxable: false, sickPaid: true, insBaseMode: 'all', commPro: true, reimbTaxable: false,
   // Signatory names print on payslips and the register; the real names are entered in Settings.
   hrName: 'HR Officer', mdName: 'Managing Director', erpName: '', erpUrl: '', erpCo: 'RIES', erpAuto: false,
   gl: {

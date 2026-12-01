@@ -1151,8 +1151,8 @@ export function Settings() {
               f={f}
               disabled={!edit}
               opts={[
+                ["pro", translate("Paid pro rata to the percentage achieved (e.g. 50% pays half), capped at 150% - default", "تُدفع بالتناسب مع نسبة الإنجاز (مثلاً 50% تدفع النصف)، بحد أقصى 150% - الافتراضي")],
                 ["full", translate("Paid in full at 100% of target, nothing below (offer wording)", "تُدفع بالكامل عند 100% من الهدف، ولا شيء دون ذلك (صياغة العرض)")],
-                ["pro", translate("Paid pro rata to the percentage achieved, capped at 150%", "تُدفع بالتناسب مع نسبة الإنجاز، بحد أقصى 150%")],
               ]}
             />
             <Chk label={translate("Treat site allowances as taxable pay", "معاملة بدلات الموقع كأجر خاضع للضريبة")} k="siteTaxable" f={f} full />

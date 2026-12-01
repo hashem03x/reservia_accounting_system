@@ -68,8 +68,9 @@ function engineData(P, today) {
     if (P.D.tgt[k] && P.D.tgt[k].pct != null) targets[k] = P.D.tgt[k].pct;
   });
   return {
-    // The prototype has no Martyrs Fund levy: parity is checked with it off (0%).
-    cfg: Object.assign({ martyrsFundPct: 0 }, P.D.cfg.main || {}),
+    // The prototype has no Martyrs Fund levy and pays commission only at 100%: parity is checked with
+    // those (martyrsFundPct 0, commPro false) unless a variant sets them.
+    cfg: Object.assign({ martyrsFundPct: 0, commPro: false }, P.D.cfg.main || {}),
     today,
     employees: arr('emp'),
     attendance: JSON.parse(JSON.stringify(P.D.att)),

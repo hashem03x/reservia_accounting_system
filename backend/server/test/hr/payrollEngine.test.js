@@ -32,7 +32,7 @@ function ourData(today, cfg, extra = {}) {
   });
   return {
     // The prototype has no Martyrs Fund levy: parity is checked with it off (0%).
-    cfg: Object.assign({ martyrsFundPct: 0 }, cfg),
+    cfg: Object.assign({ martyrsFundPct: 0, commPro: false }, cfg),
     today,
     employees: t.emp.map(e => Object.assign({}, e, { id: e.key })).concat(extra.employees || []),
     attendance: Object.assign(attendance, extra.attendance || {}),
@@ -436,8 +436,16 @@ test('income tax: the exemption is read from config, never hardcoded', () => {
   assert.ok(Math.abs(rZero.tax - 2250 / 12) < 1e-6, `tax ${rZero.tax}`);
 });
 
-test('commission rules: full at 100%, nothing below; pro rata capped at 150%', () => {
-  const base = { cfg: {}, today: '2026-11-30', employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 10000, commission: 4000 }], targets: { 'a_2026-11': 80 } };
+test('commission rules: PRO RATA by default (50% achieved pays 50%), capped at 150%; the old rule (full at 100%, nothing below) when set', () => {
+  const emp = { id: 'a', code: 'A', hire: '2025-01-01', basic: 10000, commission: 4000 };
+  const pro = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [emp], targets: { 'a_2026-11': 50 } });
+  assert.equal(P.DEFAULTS.commPro, true);
+  assert.equal(pro.commPaid(emp, '2026-11'), 2000, '50% of the target pays 50% of the commission');
+  assert.equal(P.createEngine({ cfg: {}, today: '2026-11-30', employees: [emp], targets: { 'a_2026-11': 0 } }).commPaid(emp, '2026-11'), 0);
+  assert.equal(P.createEngine({ cfg: {}, today: '2026-11-30', employees: [emp], targets: {} }).commPaid(emp, '2026-11'), 0, 'no target entered: nothing yet');
+  const r = pro.calcPay(pro.empsIn('2026-11')[0], '2026-11');
+  assert.equal(r.comm, 2000, 'the payslip carries it');
+  const base = { cfg: { commPro: false }, today: '2026-11-30', employees: [emp], targets: { 'a_2026-11': 80 } };
   let eng = P.createEngine(base);
   assert.equal(eng.commPaid(base.employees[0], '2026-11'), 0);
   eng = P.createEngine(Object.assign({}, base, { targets: { 'a_2026-11': 100 } }));
