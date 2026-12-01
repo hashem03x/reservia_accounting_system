@@ -223,7 +223,7 @@ const COST_INPUT_KEYS = PRICE_INPUT_KEYS.filter(k => !SELLING_INPUT_KEYS.include
 /** BOQ line fields that carry a COST or its supplier source. */
 const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote'];
 /** BOQ line fields that carry SELLING information (per-line pricing, Part A3). */
-const BOQ_LINE_SELLING_FIELDS = ['unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
+const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategoryAddition', 'unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
 
 /** A BOQ line with costs but no selling information (the Technical Engineer's BOQ). */
 function costBoqLine(line) {

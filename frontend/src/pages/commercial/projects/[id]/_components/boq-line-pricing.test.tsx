@@ -57,13 +57,40 @@ describe("BOQ per-line pricing (Part A3)", () => {
     const { onChanged } = renderTab(revision([line({ unitSellingPrice: undefined, lineSellingTotal: undefined, belowCost: undefined })], { pricing: { categoryAdditionPct: 0.19, discountPct: 0 } }), "technical");
     expect(screen.queryByTestId("boq-line-selling-total")).toBeNull();
     expect(screen.queryByTestId("boq-price-summary")).toBeNull();
-    expect(screen.queryByText("Unit selling price")).toBeNull();
+    expect(screen.queryByText("Price after discount")).toBeNull();
+    expect(screen.queryByText("Price after category addition")).toBeNull();
+    expect(screen.queryByTestId("boq-line-after-category-addition")).toBeNull();
     fireEvent.change(screen.getByTestId("boq-line-category-addition"), { target: { value: "10" } });
     fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "5" } });
     fireEvent.click(screen.getByTestId("boq-save-line-pricing"));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     const call = privateRequestMock.mock.calls.find((c) => String(c[0].url).endsWith("/line-pricing"));
     expect(call?.[0]).toMatchObject({ url: "commercial/revisions/r1/line-pricing", method: "PATCH", data: { lines: [{ component: "PV Modules", categoryAdditionPct: 0.1, discountPct: 0.05 }] } });
+  });
+
+  it("1 Dec 2026: the two selling columns - price after category addition, then after discount (final); an old line derives the first from its discount", () => {
+    renderTab(revision([line({ discountPct: 0.1, lineSellingTotal: 13313.61, unitSellingPrice: 1331.361, lineAfterCategoryAddition: 14792.9, unitAfterCategoryAddition: 1479.29 }), line({ component: "Inverter", lineNo: 2, discountPct: 0.2, lineSellingTotal: 800, unitSellingPrice: 80 })]), "md");
+    expect(screen.getByText("Price after category addition")).toBeTruthy();
+    expect(screen.getByText("Price after discount")).toBeTruthy();
+    const ca = screen.getAllByTestId("boq-line-after-category-addition");
+    const fin = screen.getAllByTestId("boq-line-selling-total");
+    expect(ca[0].textContent).toContain("14,792.9");
+    expect(fin[0].textContent).toContain("13,313.61");
+    expect(ca[1].textContent).toContain("1,000"); // 800 / (1 - 20%)
+    expect(fin[1].textContent).toContain("800");
+    expect(screen.getByTestId("boq-after-category-addition-total").textContent).toContain("15,792.9");
+  });
+
+  it("1 Dec 2026: an unsaved discount shows a marked preview in both columns and Recalculate waits until it is saved or discarded", () => {
+    renderTab(revision([line({ lineAfterCategoryAddition: 14792.9 })]), "md");
+    fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "10" } });
+    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("13,313.61");
+    expect(screen.getByTestId("boq-line-after-category-addition").textContent).toContain("14,792.9");
+    expect(screen.getByTestId("boq-line-selling-unsaved")).toBeTruthy();
+    expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("boq-discard-line-pricing"));
+    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("14,792.9");
+    expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("Marketing views the percentages read-only (no save)", () => {

@@ -185,15 +185,25 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     const e = linePct[line.component]?.[field];
     return e !== undefined && Number.isFinite(e) ? e / 100 : storedPct(line, field);
   };
-  function sellingOf(line: BoqLine): { unit: number | null; total: number | null; preview: boolean } {
-    const stored = { unit: line.unitSellingPrice ?? null, total: line.lineSellingTotal ?? null, preview: false };
-    if (!linePct[line.component] || typeof line.lineSellingTotal !== "number") return stored;
-    const before = (1 + storedPct(line, "categoryAdditionPct")) * (1 - storedPct(line, "discountPct"));
-    const after = (1 + editedPct(line, "categoryAdditionPct")) * (1 - editedPct(line, "discountPct"));
-    if (!(before > 0)) return stored;
-    const total = (line.lineSellingTotal * after) / before;
-    return { unit: line.qty ? total / line.qty : null, total, preview: Math.abs(after - before) > 1e-12 };
+  // The two selling columns, in the order the price is built: after the category addition, then after the
+  // discount (= the final selling price). Lines priced before these columns existed derive the first one
+  // from the stored final price and the line's discount (final = after category addition x (1 - discount)).
+  type Selling = { unit: number | null; total: number | null; caUnit: number | null; caTotal: number | null; preview: boolean };
+  function sellingOf(line: BoqLine): Selling {
+    const d0 = storedPct(line, "discountPct");
+    const storedCa = typeof line.lineAfterCategoryAddition === "number" ? line.lineAfterCategoryAddition : typeof line.lineSellingTotal === "number" && d0 < 1 ? line.lineSellingTotal / (1 - d0) : null;
+    const perUnit = (v: number | null) => (v != null && line.qty ? v / line.qty : null);
+    const stored: Selling = { unit: line.unitSellingPrice ?? null, total: line.lineSellingTotal ?? null, caUnit: perUnit(storedCa), caTotal: storedCa, preview: false };
+    if (!linePct[line.component] || typeof line.lineSellingTotal !== "number" || storedCa == null) return stored;
+    const ca0 = storedPct(line, "categoryAdditionPct");
+    const ca1 = editedPct(line, "categoryAdditionPct");
+    const d1 = editedPct(line, "discountPct");
+    if (!(1 + ca0 > 0)) return stored;
+    const caTotal = (storedCa * (1 + ca1)) / (1 + ca0);
+    const total = caTotal * (1 - d1);
+    return { unit: perUnit(total), total, caUnit: perUnit(caTotal), caTotal, preview: Math.abs(ca1 - ca0) > 1e-12 || Math.abs(d1 - d0) > 1e-12 };
   }
+  const caSum = revision.boqLines.reduce((t, l) => t + (sellingOf(l).caTotal ?? 0), 0);
   const previewNet = pricingDirty && typeof revision.pricing?.netExclVat === "number"
     ? revision.pricing.netExclVat + revision.boqLines.reduce((d, l) => d + ((sellingOf(l).total ?? 0) - (l.lineSellingTotal ?? 0)), 0)
     : null;
@@ -365,14 +375,14 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               {showMarkup && <Table.Th className="text-right">{translate("Discount %", "الخصم %")}</Table.Th>}
               {selling && costs && (
                 <Table.Th className="text-right">
-                  {translate("Unit Selling Price", "سعر بيع الوحدة")}
-                  <div className="text-[10px] font-normal text-gray-500">{translate("final, after category addition and discount", "نهائي بعد إضافة الفئة والخصم")}</div>
+                  {translate("Price after category addition", "السعر بعد إضافة الفئة")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("line total / per unit, before discount", "إجمالي البند / للوحدة، قبل الخصم")}</div>
                 </Table.Th>
               )}
               {selling && costs && (
                 <Table.Th className="text-right">
-                  {translate("Line Selling Total Price", "إجمالي سعر بيع البند")}
-                  <div className="text-[10px] font-normal text-gray-500">{translate("final, excl. VAT", "نهائي بدون الضريبة")}</div>
+                  {translate("Price after discount", "السعر بعد الخصم")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("final selling price, line / per unit, excl. VAT", "سعر البيع النهائي، البند / للوحدة، بدون الضريبة")}</div>
                 </Table.Th>
               )}
               <Table.Th>{translate("Procurement", "التوريد")}</Table.Th>
@@ -531,13 +541,19 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                     </Table.Td>
                   )}
                   {selling && costs && (
-                    <Table.Td className={`text-right align-top tabular-nums ${sellingOf(line).preview ? "text-amber-700" : ""}`} data-testid="boq-line-unit-selling">
-                      {money(sellingOf(line).unit, project.currency)}
+                    <Table.Td className={`text-right align-top tabular-nums ${sellingOf(line).preview ? "text-amber-700" : ""}`} data-testid="boq-line-after-category-addition">
+                      <div>{money(sellingOf(line).caTotal, project.currency)}</div>
+                      {sellingOf(line).caUnit != null && <div className="text-[11px] text-gray-500">{money(sellingOf(line).caUnit, project.currency)} / {line.unit}</div>}
                     </Table.Td>
                   )}
                   {selling && costs && (
                     <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-selling-total">
                       <span className={sellingOf(line).preview ? "text-amber-700" : ""}>{money(sellingOf(line).total, project.currency)}</span>
+                      {sellingOf(line).unit != null && (
+                        <div className="text-[11px] font-normal text-gray-500" data-testid="boq-line-unit-selling">
+                          {money(sellingOf(line).unit, project.currency)} / {line.unit}
+                        </div>
+                      )}
                       {sellingOf(line).preview && (
                         <Badge size="xs" color="yellow" variant="light" ml={4} data-testid="boq-line-selling-unsaved">
                           {translate("unsaved", "غير محفوظ")}
@@ -601,7 +617,11 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   {money(revision.boqTotal, project.currency)}
                 </Table.Td>
                 {showMarkup && <Table.Td colSpan={2} />}
-                {selling && <Table.Td />}
+                {selling && (
+                  <Table.Td className={`text-right tabular-nums ${pricingDirty ? "text-amber-700" : ""}`} data-testid="boq-after-category-addition-total">
+                    {money(caSum, project.currency)}
+                  </Table.Td>
+                )}
                 {selling && (
                   <Table.Td className="text-right tabular-nums" data-testid="boq-selling-total">
                     {previewNet != null ? (

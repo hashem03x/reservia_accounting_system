@@ -133,6 +133,9 @@ function assertSellingConsistent(rev, label) {
   for (const l of priced(rev)) {
     const expected = l.total * markup * (1 + l.categoryAdditionPct) * (1 - l.discountPct);
     assert.ok(Math.abs(l.lineSellingTotal - expected) < 0.011, `${label}: ${l.component} line selling ${l.lineSellingTotal} vs ${expected}`);
+    // the price after the category addition (before the discount) is stored too; the discount is applied once
+    assert.ok(Math.abs(l.lineAfterCategoryAddition - l.total * markup * (1 + l.categoryAdditionPct)) < 0.011, `${label}: ${l.component} after category addition`);
+    assert.ok(Math.abs(l.lineAfterCategoryAddition * (1 - l.discountPct) - l.lineSellingTotal) < 0.011, `${label}: ${l.component} discount applied once`);
     if (l.qty) assert.ok(Math.abs(l.unitSellingPrice * l.qty - l.lineSellingTotal) < 0.011, `${label}: ${l.component} unit x qty`);
     sum += l.lineSellingTotal;
   }
@@ -260,8 +263,9 @@ maybeTest('1: DC Circuit Breaker through the real pipeline - below the AC breake
   // export (MD: costs and the FINAL selling columns; the total row carries the net price)
   const csv = await (await fetch(`${baseUrl}/api/v1/commercial/revisions/${revisionId}/boq-export?format=csv`, { headers: { 'x-test-user': String(t.md._id) } })).text();
   const rows = csv.replace(/^﻿/, '').trim().split('\r\n');
-  assert.match(rows[0], /Unit Selling Price \(final, excl\. VAT\)/);
-  assert.match(rows[0], /Line Selling Total Price \(final, excl\. VAT\)/);
+  assert.match(rows[0], /Price after Category Addition \(excl\. VAT\)/);
+  assert.match(rows[0], /Price after Discount \(final, excl\. VAT\)/);
+  assert.ok(rows[0].indexOf('Price after Category Addition') < rows[0].indexOf('Price after Discount'), 'category addition column first');
   const dcRow = rows.findIndex(r => r.includes('DC circuit breaker'));
   const acRow = rows.findIndex(r => r.startsWith('7,'));
   assert.ok(dcRow > 0 && acRow > 0);

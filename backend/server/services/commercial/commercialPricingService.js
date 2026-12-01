@@ -75,6 +75,10 @@ function priceLines(lines, levers = {}) {
       base,
       categoryAdditionAmt,
       discountAmt,
+      // 1 Dec 2026: the two BOQ selling columns - the price after the category addition (before the
+      // discount) and the price after the discount (the final selling price, = lineSellingTotal).
+      lineAfterCategoryAddition: preDiscount,
+      unitAfterCategoryAddition: qty ? preDiscount / qty : null,
       lineSellingTotal,
       unitSellingPrice: qty ? lineSellingTotal / qty : null,
       lineMargin,
@@ -150,4 +154,17 @@ function pickLevers(obj = {}) {
   return out;
 }
 
-module.exports = { BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };
+/**
+ * The price after the category addition (before the discount) of a stored BOQ line. Lines priced before
+ * 1 Dec 2026 do not store it: it is derived from the stored final price and the line's own discount
+ * (final = after category addition x (1 - discount)), so it is exact for them too.
+ */
+function lineAfterCategoryAddition(line) {
+  if (!line) return null;
+  if (typeof line.lineAfterCategoryAddition === 'number') return line.lineAfterCategoryAddition;
+  if (typeof line.lineSellingTotal !== 'number') return null;
+  const d = typeof line.discountPct === 'number' ? line.discountPct : 0;
+  return d < 1 ? line.lineSellingTotal / (1 - d) : null;
+}
+
+module.exports = { lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };

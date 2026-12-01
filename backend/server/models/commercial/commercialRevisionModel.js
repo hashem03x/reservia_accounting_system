@@ -62,6 +62,9 @@ const boqLineSchema = new Schema(
     // an OVERRIDE line ({ unitPrice, supplierCode, supplierName, materialItemKey, validUntil }).
     missingItem: { type: Boolean, default: false },
     cheaperQuote: { type: Schema.Types.Mixed, default: null },
+    // 1 Dec 2026: price after the category addition (before the discount) - the BOQ's first selling column.
+    unitAfterCategoryAddition: { type: Number, default: null },
+    lineAfterCategoryAddition: { type: Number, default: null },
     unitSellingPrice: { type: Number, default: null },
     lineSellingTotal: { type: Number, default: null },
     lineMargin: { type: Number, default: null },

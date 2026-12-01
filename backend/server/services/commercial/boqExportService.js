@@ -3,6 +3,7 @@
 const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
+const { lineAfterCategoryAddition } = require('./commercialPricingService');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
@@ -35,10 +36,13 @@ const COLUMNS = [
   // the selling figures they produce (selling roles only - never in the Technical Engineer's export).
   { key: 'categoryAdditionPct', header: 'Category Addition %', width: 12, num: '0.0%', cost: true },
   { key: 'discountPct', header: 'Discount %', width: 11, num: '0.0%', cost: true },
-  // FINAL selling prices: after the line's category addition and discount (the stored values the BOQ
-  // tab, the price summary and the proposal use - the Line Selling Total column adds up to the net price).
-  { key: 'unitSellingPrice', header: 'Unit Selling Price (final, excl. VAT)', width: 18, num: '#,##0.00', selling: true },
-  { key: 'lineSellingTotal', header: 'Line Selling Total Price (final, excl. VAT)', width: 20, num: '#,##0.00', selling: true },
+  // Selling prices in the order they are built: after the line's category addition, then after its
+  // discount (= the FINAL selling price - the stored values the BOQ tab, the price summary and the
+  // proposal use; the "Price after Discount" column adds up to the net price).
+  { key: 'unitAfterCategoryAddition', header: 'Unit Price after Category Addition (excl. VAT)', width: 18, num: '#,##0.00', selling: true },
+  { key: 'lineAfterCategoryAddition', header: 'Price after Category Addition (excl. VAT)', width: 18, num: '#,##0.00', selling: true },
+  { key: 'unitSellingPrice', header: 'Unit Price after Discount (final, excl. VAT)', width: 18, num: '#,##0.00', selling: true },
+  { key: 'lineSellingTotal', header: 'Price after Discount (final, excl. VAT)', width: 20, num: '#,##0.00', selling: true },
   { key: 'belowCost', header: 'Below Cost', width: 10, selling: true },
   { key: 'supplierName', header: 'Supplier Name', width: 28, cost: true },
   { key: 'supplierCode', header: 'Supplier Code', width: 12, cost: true },
@@ -116,7 +120,8 @@ function toRow(line, item, currency, costs, selling = false) {
     });
   }
   if (costs && selling) {
-    Object.assign(row, { unitSellingPrice: line.unitSellingPrice ?? null, lineSellingTotal: line.lineSellingTotal ?? null, belowCost: line.belowCost ? 'YES - MD sign-off' : '' });
+    const afterCa = lineAfterCategoryAddition(line);
+    Object.assign(row, { lineAfterCategoryAddition: afterCa, unitAfterCategoryAddition: afterCa != null && line.qty ? afterCa / line.qty : null, unitSellingPrice: line.unitSellingPrice ?? null, lineSellingTotal: line.lineSellingTotal ?? null, belowCost: line.belowCost ? 'YES - MD sign-off' : '' });
   }
   return row;
 }
@@ -223,6 +228,11 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
     if (sellingCol > 0 && revision.pricing && revision.pricing.netExclVat != null) {
       tr.getCell(sellingCol).value = revision.pricing.netExclVat;
       tr.getCell(sellingCol).numFmt = '#,##0.00';
+      const caCol = columns.findIndex(c => c.key === 'lineAfterCategoryAddition') + 1;
+      if (caCol > 0) {
+        tr.getCell(caCol).value = rows.reduce((s, r) => s + (r.lineAfterCategoryAddition || 0), 0);
+        tr.getCell(caCol).numFmt = '#,##0.00';
+      }
     }
     tr.eachCell(c => { c.font = { bold: true }; c.fill = SOFT_FILL; });
   }
@@ -257,7 +267,7 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
       ['Base price (cost + overhead, contingency, profit, incentives)', p.basePrice],
       [`Category addition (${p.categoryAdditionPct != null ? Math.round(p.categoryAdditionPct * 1000) / 10 : '-'}%)`, p.categoryAdditionAmt],
       [`Discount (${p.discountPct != null ? Math.round(p.discountPct * 1000) / 10 : '-'}%)`, p.discountAmt != null ? -p.discountAmt : null],
-      ['Net price (excl. VAT) = sum of the Line Selling Total Price column', p.netExclVat],
+      ['Net price (excl. VAT) = sum of the "Price after Discount" column', p.netExclVat],
       [`VAT (${p.vatPct != null ? Math.round(p.vatPct * 1000) / 10 : '-'}%)`, p.vatAmt],
       ['Final price (incl. VAT)', p.grossInclVat],
       [`Price per kWp (excl. VAT)${p.designKwp ? ` - ${p.designKwp} kWp` : ''}`, p.perKwpExclVat],
@@ -289,7 +299,11 @@ async function buildCsv(revisionId, { roles } = {}) {
     t[0] = 'BOQ TOTAL';
     t[totalIdx] = csvField(revision.boqTotal ?? rows.reduce((s, r) => s + (r.total || 0), 0));
     const sellingIdx = columns.findIndex(c => c.key === 'lineSellingTotal');
-    if (sellingIdx >= 0 && revision.pricing && revision.pricing.netExclVat != null) t[sellingIdx] = csvField(revision.pricing.netExclVat);
+    if (sellingIdx >= 0 && revision.pricing && revision.pricing.netExclVat != null) {
+      t[sellingIdx] = csvField(revision.pricing.netExclVat);
+      const caIdx = columns.findIndex(c => c.key === 'lineAfterCategoryAddition');
+      if (caIdx >= 0) t[caIdx] = csvField(rows.reduce((s, r) => s + (r.lineAfterCategoryAddition || 0), 0));
+    }
     lines.push(t.join(','));
   }
   // UTF-8 with a BOM (Excel opens Arabic text and EGP amounts correctly) and CRLF row endings.

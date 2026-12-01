@@ -110,6 +110,8 @@ function withLineSelling(lines, levers) {
       ...l,
       categoryAdditionPct: p.categoryAdditionPct,
       discountPct: p.discountPct,
+      unitAfterCategoryAddition: priceable ? p.unitAfterCategoryAddition : null,
+      lineAfterCategoryAddition: priceable ? p.lineAfterCategoryAddition : null,
       unitSellingPrice: priceable ? p.unitSellingPrice : null,
       lineSellingTotal: priceable ? p.lineSellingTotal : null,
       lineMargin: priceable ? p.lineMargin : null,

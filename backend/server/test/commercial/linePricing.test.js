@@ -215,9 +215,10 @@ maybeTest('A3 (Part E): Technical sets category/discount - saved, no selling pri
   const csv = await exp.text();
   assert.equal(exp.status, 200);
   assert.match(csv, /Category Addition %/);
-  assert.doesNotMatch(csv, /Unit Selling Price|Line Selling Total/);
+  assert.doesNotMatch(csv, /Price after Category Addition|Price after Discount/);
   const expMd = await (await fetch(`${baseUrl}/api/v1/commercial/revisions/${revisionId}/boq-export?format=csv`, { headers: { 'x-test-user': String(t.md._id) } })).text();
-  assert.match(expMd, /Unit Selling Price/);
+  assert.match(expMd, /Price after Category Addition/);
+  assert.match(expMd, /Price after Discount/);
 
   // unit cost: Technical / MD only
   for (const who of ['sales', 'bdm']) {

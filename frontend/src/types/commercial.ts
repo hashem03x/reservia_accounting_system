@@ -181,6 +181,9 @@ export type BoqLine = {
   // Part A3: per-line category addition / discount (fractions) and the selling figures (selling roles only).
   categoryAdditionPct?: number | null;
   discountPct?: number | null;
+  // 1 Dec 2026: price after the category addition (before the discount).
+  unitAfterCategoryAddition?: number | null;
+  lineAfterCategoryAddition?: number | null;
   unitSellingPrice?: number | null;
   lineSellingTotal?: number | null;
   lineMargin?: number | null;
