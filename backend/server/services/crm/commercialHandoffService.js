@@ -258,6 +258,9 @@ async function ensureProjectForLead(lead, { userId = null } = {}) {
 async function syncProjectNameFromLead(lead) {
   const project = await findLinkedProject(lead);
   if (!project) return null;
+  // A project created in the Deal Engine (with or linked to this lead) has its own name, typed by the
+  // MD/BDM - it was never built from the lead's name, so a lead rename must not overwrite it.
+  if (project.crmLeadLink && project.crmLeadLink.origin === 'deal_engine') return project;
   const name = `${String(lead.name).trim()} - ${lead.refCode}`.slice(0, 200);
   if (project.name === name) return project;
   await CommercialProject.updateOne({ _id: project._id }, { $set: { name } });

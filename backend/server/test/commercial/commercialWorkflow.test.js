@@ -137,7 +137,7 @@ async function team() {
 }
 
 async function createReferenceProject(user, customer, extra = {}) {
-  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
+  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body.data.project;
 }
@@ -178,11 +178,11 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
   const base = { name: 'P', customer: customer._id, country: 'Egypt', category: 'On-Grid C&I' };
 
   for (const region of [undefined, '', 'Cairo', 'Damanhour - Kafr El Sheikh - Mansoura - Wadi El Natrun - Alexandria']) {
-    const res = await api('POST', '/api/v1/commercial/projects', { user: t.sales, body: { ...base, region } });
+    const res = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, region } });
     assert.equal(res.status, 400, `region ${JSON.stringify(region)} must be refused`);
     assert.match(res.body.message, /Region/);
   }
-  const notCustomer = await api('POST', '/api/v1/commercial/projects', { user: t.sales, body: { ...base, region: REGION, customer: t.director._id } });
+  const notCustomer = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, region: REGION, customer: t.director._id } });
   assert.equal(notCustomer.status, 400);
   assert.match(notCustomer.body.message, /customer/i);
 
@@ -192,7 +192,7 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
     'Fayoum - Beni Suef', 'Minya - Sohag - Assiut', 'Qena - Luxor - Aswan', 'Kharga - Dakhla - Farafra Oases',
   ]);
   // Other countries keep free-text location behaviour.
-  const ksa = await api('POST', '/api/v1/commercial/projects', { user: t.sales, body: { ...base, country: 'Saudi Arabia', region: 'Riyadh' } });
+  const ksa = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, country: 'Saudi Arabia', region: 'Riyadh' } });
   assert.equal(ksa.status, 201);
 
   const search = await api('GET', '/api/v1/commercial/projects/customers?keyword=acme', { user: t.sales });
@@ -209,7 +209,7 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
 
 maybeTest('Reference deal through the real pipeline: 169 modules, standard levers from configuration (snapshotted), per kWp on 80, feasibility capex = final incl VAT, payback ~4.3 y at 10%', async () => {
   const t = await team();
-  const project = await createReferenceProject(t.sales, await makeCustomer('Ref Customer', '01009998888'));
+  const project = await createReferenceProject(t.md, await makeCustomer('Ref Customer', '01009998888'));
   assert.match(project.dealNumber, /^DEAL-\d{4}-\d{3}$/);
   assert.equal(project.proposalNumber, `${project.dealNumber}-P01`);
   assert.equal(project.proposedErpProjectNumber, `${project.dealNumber}-PRJ`);
@@ -236,7 +236,7 @@ maybeTest('Reference deal through the real pipeline: 169 modules, standard lever
 maybeTest('B3: a Finance change applies to NEW revisions only; an open revision keeps the rates it was priced with unless re-applied explicitly', async () => {
   const t = await team();
   const customer = await makeCustomer('Keep Rates', '01005556666');
-  const p1 = await createReferenceProject(t.sales, customer);
+  const p1 = await createReferenceProject(t.md, customer);
   const r1 = (await api('POST', `/api/v1/commercial/revisions/project/${p1._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   await api('PUT', '/api/v1/commercial/pricing-config', { user: t.director, body: { levers: { profitPct: 0.12 } } });
 
@@ -244,7 +244,7 @@ maybeTest('B3: a Finance change applies to NEW revisions only; an open revision 
   assert.equal(recalculated.pricing.profitPct, 0.1, 'existing revision keeps its 10%');
   assert.equal(recalculated.pricingConfigApplied.configVersion, 1);
 
-  const p2 = await createReferenceProject(t.sales, customer);
+  const p2 = await createReferenceProject(t.md, await makeCustomer('Second Project Co', `0100${String(Date.now()).slice(-7)}`)); // one CRM lead per customer phone owns one project (1 Dec 2026)
   const r2 = (await api('POST', `/api/v1/commercial/revisions/project/${p2._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   assert.equal(r2.pricing.profitPct, 0.12, 'new revision uses the new configuration');
   assert.equal(r2.pricingConfigApplied.configVersion, 2);
@@ -258,7 +258,7 @@ maybeTest('B3: a Finance change applies to NEW revisions only; an open revision 
 
 maybeTest('U4/U5/U6: production approval roles, segregation of duties, approver names recorded, project rollups follow the stages', async () => {
   const t = await team();
-  const project = await createReferenceProject(t.sales, await makeCustomer('Approvals Co', '01007770000'));
+  const project = await createReferenceProject(t.md, await makeCustomer('Approvals Co', '01007770000'));
   const rev = (await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   const decide = (user, stage, status = 'Approved') => api('PATCH', `/api/v1/commercial/approvals/${rev._id}/${stage}`, { user, body: { status, note: 'ok' } });
 
@@ -292,7 +292,7 @@ maybeTest('U4/U5/U6: production approval roles, segregation of duties, approver 
   assert.equal(proposal.body.data.proposalNumber, `${project.dealNumber}-P01`);
 
   // Segregation even across a role change: the Stage 1 signer later promoted to Director cannot sign Stage 2 of the same revision.
-  const p2 = await createReferenceProject(t.sales, await makeCustomer('Seg Co', '01007771111'));
+  const p2 = await createReferenceProject(t.md, await makeCustomer('Seg Co', '01007771111'));
   const r2 = (await api('POST', `/api/v1/commercial/revisions/project/${p2._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   assert.equal((await api('PATCH', `/api/v1/commercial/approvals/${r2._id}/stage1`, { user: t.sales, body: { status: 'Approved' } })).status, 200);
   await User.updateOne({ _id: t.sales._id }, { $set: { systemMemberships: [m('COMMERCIAL', 'commercial_director'), m('CRM', 'sales')] } });
@@ -305,7 +305,7 @@ maybeTest('U4/U5/U6: production approval roles, segregation of duties, approver 
 
 maybeTest('B1: projects are edited in place; a region change resets the revision to Draft (sign-offs reset, issue blocked) until recalculated with the new rates; a name change does not', async () => {
   const t = await team();
-  const project = await createReferenceProject(t.sales, await makeCustomer('Edit Co', '01003334444'));
+  const project = await createReferenceProject(t.md, await makeCustomer('Edit Co', '01003334444'));
   const rev = (await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   await api('PATCH', `/api/v1/commercial/approvals/${rev._id}/stage1`, { user: t.sales, body: { status: 'Approved' } });
 
@@ -574,7 +574,7 @@ maybeTest('C8: with no active CRM Sales user, an automated lead is never silentl
 maybeTest('Deal Engine C1-C11: reference deal re-baseline - inverter by loading, Cairo yield, tariff from bills, four scenarios, inverter replacement, discounted payback, LCOE, rule version; MC4/accessories from configuration', async () => {
   const t = await team();
   const customer = await makeCustomer('Mostafa Ragab', '01077770000');
-  const project = await createReferenceProject(t.sales, customer);
+  const project = await createReferenceProject(t.md, customer);
   const input = { ...REF_INPUT, annualBillEgp: 434000 }; // 155,000 kWh x 2.80
   const rev = (await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.sales, body: { engineeringInput: input } })).body.data;
   const d = rev.engineeringResult;
@@ -631,7 +631,7 @@ maybeTest('Deal Engine C1-C11: reference deal re-baseline - inverter by loading,
   const cfg = await api('PUT', '/api/v1/commercial/pricing-config', { user: t.md, body: { engine: { mc4: { rule: 'modulePairs', unitPriceEgp: 90 }, accessoriesRateEgpPerKwp: 150 }, note: 'MD decision C1/C2' } });
   assert.equal(cfg.status, 200, JSON.stringify(cfg.body));
   assert.equal(cfg.body.data.engine.mc4.rule, 'modulePairs');
-  const p2 = await createReferenceProject(t.sales, customer);
+  const p2 = await createReferenceProject(t.md, await makeCustomer('Second Project Co', `0100${String(Date.now()).slice(-7)}`)); // one CRM lead per customer phone owns one project (1 Dec 2026)
   const rev2 = (await api('POST', `/api/v1/commercial/revisions/project/${p2._id}`, { user: t.sales, body: { engineeringInput: input } })).body.data;
   const mc4b = rev2.boqLines.find(l => l.component === 'MC4 Connectors');
   assert.deepEqual([mc4b.qty, mc4b.unit, mc4b.unitPrice], [85, 'pair', 90]);
@@ -658,7 +658,7 @@ maybeTest('Deal Engine C12-C17: DRAFT preview before approvals, internal copy fo
   const { lead } = await leadService.intakeLead({ name: 'Mostafa Ragab', phone: '01088889999', segment: 'factory', governorate: 'Cairo', channel: 'phone', source: 'Referral', valueEgp: 1700000 }, { userId: t.md._id });
   for (const to of ['contacted', 'qualified', 'site_survey']) await leadService.changeStage(lead._id, { to, followUpAt: '2026-12-01' }, { userId: t.md._id, role: 'md' });
   const customer = await makeCustomer('Mostafa Ragab', '01088889990');
-  const project = await createReferenceProject(t.sales, customer);
+  const project = await createReferenceProject(t.md, customer);
   await CommercialProject.updateOne({ _id: project._id }, { $set: { crmLead: lead._id, crmLeadRef: lead.refCode } });
   const rev = (await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.sales, body: { engineeringInput: { ...REF_INPUT, annualBillEgp: 434000 } } })).body.data;
 
@@ -749,7 +749,7 @@ maybeTest('Deal Engine C18-C24: suppliers (MD approves), price list preview/conf
   assert.ok(doc.body.data.reviewFlags.some(f => /Tax card expired/.test(f)));
 
   // An open revision priced from the Reference price, to be flagged after the upload (C24).
-  const project = await createReferenceProject(t.sales, await makeCustomer('Upload Co', '01060606060'));
+  const project = await createReferenceProject(t.md, await makeCustomer('Upload Co', '01060606060'));
   const rev0 = (await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   assert.equal(rev0.boqLines.find(l => l.component === 'PV Modules').priceSource, 'reference');
 

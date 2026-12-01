@@ -62,6 +62,25 @@ const commercialProjectSchema = new Schema(
     // ---- CRM linkage (QA finding B5). Idempotency key for the handoff: one lead -> one project.
     crmLead: { type: Schema.Types.ObjectId, ref: 'CrmLead', default: undefined },
     crmLeadRef: { type: String, trim: true, default: null },
+    // Deal Engine -> CRM (1 Dec 2026, dealEngineLeadService.js): set when the project was created from the
+    // Deal Engine together with its CRM lead - whether the lead was created or an existing one linked,
+    // who did it and when. Absent on projects that came from the CRM (Proposal sent) and older ones.
+    crmLeadLink: {
+      type: new Schema(
+        {
+          origin: { type: String, enum: ['deal_engine'], required: true },
+          mode: { type: String, enum: ['created', 'linked'], required: true },
+          at: { type: Date, required: true },
+          by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          byName: { type: String, default: null },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
+    // The New Project form's request id (one per form session): a retried / double-submitted create
+    // returns this project instead of creating a second one (unique when set).
+    createRequestId: { type: String, trim: true, default: undefined },
     crmSync: {
       status: { type: String, enum: ['synced', 'failed', null], default: null },
       lastEvent: { type: String, enum: ['proposal', 'won', 'lost', null], default: null },
@@ -116,6 +135,7 @@ commercialProjectSchema.index({ dealNumber: 1 }, { unique: true, partialFilterEx
 // One CRM lead can never create two Commercial projects (QA B5: "Idempotent on the CRM lead ID").
 commercialProjectSchema.index({ crmLead: 1 }, { unique: true, partialFilterExpression: { crmLead: { $type: 'objectId' } } });
 commercialProjectSchema.index({ outcome: 1, archived: 1 });
+commercialProjectSchema.index({ createRequestId: 1 }, { unique: true, partialFilterExpression: { createRequestId: { $type: 'string' } } });
 
 commercialProjectSchema.index({ category: 1, archived: 1 });
 commercialProjectSchema.index({ customer: 1 });

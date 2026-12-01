@@ -94,6 +94,61 @@ function describeOrigin(input) {
 }
 
 /**
+ * The fields of a brand-new lead (one place for every creation path: intakeLead below and a lead
+ * created together with a Deal Engine project - services/commercial/dealEngineLeadService.js).
+ */
+function newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTouch, lastTouch, userId }) {
+  return {
+    refCode,
+    name: input.name || null,
+    phoneE164,
+    email: input.email || null,
+    segment: input.segment || 'unknown',
+    systemType: input.systemType || null,
+    governorate: input.governorate || null,
+    // Change Request 1: a WhatsApp lead with no explicit source (the normal case - the
+    // validator never requires one for this channel, see leadValidators.js) falls back to
+    // "WhatsApp Direct", never "Other" - every other channel's own validator already
+    // requires an explicit source, so this 'Other' only protects an unexpected caller.
+    source: input.source || (input.channel === 'whatsapp' ? 'WhatsApp Direct' : 'Other'),
+    channel: input.channel,
+    partnerName: input.partnerName || null,
+    monthlyBillEgp: input.monthlyBillEgp ?? null,
+    systemSizeKwp: input.systemSizeKwp ?? null,
+    valueEgp: input.valueEgp ?? null,
+    owner,
+    utmSource: input.utmSource || null,
+    utmMedium: input.utmMedium || null,
+    utmCampaign: input.utmCampaign || null,
+    utmContent: input.utmContent || null,
+    utmTerm: input.utmTerm || null,
+    campaign: input.campaign || input.utmCampaign || null,
+    adSetName: input.adSetName || null,
+    adName: input.adName || null,
+    adFormId: input.adFormId || null,
+    adPlatform: input.adPlatform || null,
+    externalLeadId: input.externalLeadId || null,
+    landingPage: input.landingPage || firstTouch.landingPage || null,
+    referrer: input.referrer || firstTouch.referrer || null,
+    gclid: firstTouch.gclid || null,
+    gbraid: firstTouch.gbraid || null,
+    wbraid: firstTouch.wbraid || null,
+    fbclid: firstTouch.fbclid || null,
+    ttclid: firstTouch.ttclid || null,
+    firstTouch,
+    lastTouch,
+    attributionHistory: appendHistory([], [firstTouch, lastTouch]),
+    submittedAt,
+    // Change Request 2, item 12: the 8-working-hour clock starts at the ORIGINAL
+    // submission time - a lead submitted Monday 10:00 and imported Tuesday 09:00 is due
+    // Monday 18:00, not Tuesday afternoon.
+    replyDueAt: addWorkingHours(submittedAt, SLA_WORKING_HOURS),
+    ampDeviceId: resolveAmpDeviceId(input.ampDeviceId),
+    createdBy: userId,
+  };
+}
+
+/**
  * Finds the lead for a phone number, or creates one - the single dedup/merge gate the brief
  * requires ("one lead per phone number... repeated enquiries merge, they never duplicate").
  *
@@ -148,59 +203,7 @@ async function intakeLead(input, { userId = null, autoAssign = false, skipRepeat
         autoAssignee = await pickAutoAssignee(input.channel, session);
         if (autoAssignee) owner = autoAssignee._id;
       }
-      const docs = await Lead.create(
-        [
-          {
-            refCode,
-            name: input.name || null,
-            phoneE164,
-            email: input.email || null,
-            segment: input.segment || 'unknown',
-            systemType: input.systemType || null,
-            governorate: input.governorate || null,
-            // Change Request 1: a WhatsApp lead with no explicit source (the normal case - the
-            // validator never requires one for this channel, see leadValidators.js) falls back to
-            // "WhatsApp Direct", never "Other" - every other channel's own validator already
-            // requires an explicit source, so this 'Other' only protects an unexpected caller.
-            source: input.source || (input.channel === 'whatsapp' ? 'WhatsApp Direct' : 'Other'),
-            channel: input.channel,
-            partnerName: input.partnerName || null,
-            monthlyBillEgp: input.monthlyBillEgp ?? null,
-            systemSizeKwp: input.systemSizeKwp ?? null,
-            valueEgp: input.valueEgp ?? null,
-            owner,
-            utmSource: input.utmSource || null,
-            utmMedium: input.utmMedium || null,
-            utmCampaign: input.utmCampaign || null,
-            utmContent: input.utmContent || null,
-            utmTerm: input.utmTerm || null,
-            campaign: input.campaign || input.utmCampaign || null,
-            adSetName: input.adSetName || null,
-            adName: input.adName || null,
-            adFormId: input.adFormId || null,
-            adPlatform: input.adPlatform || null,
-            externalLeadId: input.externalLeadId || null,
-            landingPage: input.landingPage || firstTouch.landingPage || null,
-            referrer: input.referrer || firstTouch.referrer || null,
-            gclid: firstTouch.gclid || null,
-            gbraid: firstTouch.gbraid || null,
-            wbraid: firstTouch.wbraid || null,
-            fbclid: firstTouch.fbclid || null,
-            ttclid: firstTouch.ttclid || null,
-            firstTouch,
-            lastTouch,
-            attributionHistory: appendHistory([], [firstTouch, lastTouch]),
-            submittedAt,
-            // Change Request 2, item 12: the 8-working-hour clock starts at the ORIGINAL
-            // submission time - a lead submitted Monday 10:00 and imported Tuesday 09:00 is due
-            // Monday 18:00, not Tuesday afternoon.
-            replyDueAt: addWorkingHours(submittedAt, SLA_WORKING_HOURS),
-            ampDeviceId: resolveAmpDeviceId(input.ampDeviceId),
-            createdBy: userId,
-          },
-        ],
-        { session }
-      );
+      const docs = await Lead.create([newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTouch, lastTouch, userId })], { session });
       created = docs[0];
       const backdated = now.getTime() - submittedAt.getTime() > 60 * 1000;
       const createdNote = `Lead created ${describeOrigin(input)}.${backdated ? ` Originally submitted ${cairoTimeLabel(submittedAt)} (Cairo time).` : ''}`;
@@ -707,4 +710,25 @@ async function setLeadArchived(leadId, archived, { userId = null, reason = null 
   return shapeLead(lead);
 }
 
-module.exports = { intakeLead, recordActivity, changeStage, reassignLead, assignTechnical, setLeadArchived, updateLeadDetails, STAGES, reopenSla };
+/**
+ * Creates a NEW lead inside the caller's transaction (no merge, no auto-assignment, no notification):
+ * the Deal Engine creates a lead together with its project and both commit or neither does
+ * (services/commercial/dealEngineLeadService.js). Same fields, reference code, reply deadline, timeline
+ * entry and stage history as every other new lead; the stage is the pipeline's initial stage ('new').
+ * The caller has already checked that no lead exists for the phone (the unique index still guards it).
+ * @returns {Promise<object>} the created lead document
+ */
+async function createLeadInSession(input, { session, userId = null, note = null } = {}) {
+  const phoneE164 = normalizeEgyptianPhone(input.phone);
+  if (!phoneE164) throw new ApiError('Enter a valid Egyptian phone number.', 400);
+  if (!input.channel) throw new ApiError('Choose how this lead reached us (the channel).', 400);
+  const now = new Date();
+  const { first: firstTouch, last: lastTouch } = intakeTouches(input, now);
+  const refCode = await generateRefCode(now, session);
+  const [lead] = await Lead.create([{ ...newLeadFields(input, { refCode, phoneE164, owner: input.owner || null, submittedAt: now, firstTouch, lastTouch, userId }), regionOverride: input.regionOverride || null }], { session });
+  await Activity.create([{ lead: lead._id, type: 'system', body: note || `Lead created ${describeOrigin(input)}.`, author: userId }], { session });
+  await StageHistory.create([{ lead: lead._id, from: null, to: 'new', changedBy: userId }], { session });
+  return lead;
+}
+
+module.exports = { createLeadInSession, describeOrigin, intakeLead, recordActivity, changeStage, reassignLead, assignTechnical, setLeadArchived, updateLeadDetails, STAGES, reopenSla };

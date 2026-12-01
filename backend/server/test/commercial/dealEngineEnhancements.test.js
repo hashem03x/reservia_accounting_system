@@ -351,3 +351,156 @@ maybeTest('3: MD sign-off tasks only when the MD must sign (never for a platform
   await mongoose.model('CommercialProject').updateOne({ _id: b.project._id }, { $set: { outcome: 'Open', archived: true } });
   assert.equal((await tasksOf(t.tech)).body.data.tasks.length, 0, 'archived deal');
 });
+
+// ------------------------------------------------------------------ 2. CRM lead on project creation
+
+const Lead = () => mongoose.model('CrmLead');
+const counts = async () => ({ projects: await mongoose.model('CommercialProject').countDocuments(), leads: await Lead().countDocuments() });
+const HEADER = c => ({ name: 'Factory rooftop 250 kWp', customer: c._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', subCategory: 'Factory', scope: 'Supply & Installation' });
+const CRM = { channel: 'referral', source: 'Referral', governorate: 'Cairo', estimatedKwp: 250, estimatedValueEgp: 3200000 };
+const createProject = (user, body) => api('POST', '/api/v1/commercial/projects', { user, body });
+
+maybeTest('2: MD and BDM create a project and its CRM lead (new lead, initial stage, mapped data, linked both ways, who and when recorded)', async () => {
+  require('../../models/crm/leadModel');
+  const t = await team();
+  const c = await customer();
+  await User.updateOne({ _id: c._id }, { $set: { email: 'buyer@factory.test' } });
+  const r = await createProject(t.md, { ...HEADER(c), crmLead: CRM, requestId: 'form-1' });
+  assert.equal(r.status, 201, r.text);
+  const { project, crmLead } = r.body.data;
+  assert.equal(crmLead.mode, 'created');
+  const lead = await Lead().findById(crmLead._id).lean();
+  assert.equal(lead.stage, 'new', 'the pipeline initial stage');
+  assert.equal(lead.name, c.name);
+  assert.equal(lead.phoneE164, `+20${c.phone.slice(1)}`);
+  assert.equal(lead.email, 'buyer@factory.test');
+  assert.equal(lead.channel, 'referral');
+  assert.equal(lead.source, 'Referral');
+  assert.equal(lead.segment, 'factory');
+  assert.equal(lead.systemType, 'on_grid');
+  assert.equal(lead.governorate, 'Cairo');
+  assert.equal(lead.regionOverride, REGION);
+  assert.equal(lead.systemSizeKwp, 250);
+  assert.equal(lead.valueEgp, 3200000);
+  assert.equal(String(lead.createdBy?._id || lead.createdBy), String(t.md._id));
+  assert.equal(String(lead.commercial.project), String(project._id));
+  assert.equal(lead.commercial.dealNumber, project.dealNumber);
+  const stored = await mongoose.model('CommercialProject').findById(project._id).lean();
+  assert.equal(String(stored.crmLead), String(lead._id));
+  assert.equal(stored.crmLeadRef, lead.refCode);
+  assert.equal(stored.crmLeadLink.mode, 'created');
+  assert.equal(String(stored.crmLeadLink.by), String(t.md._id));
+  assert.ok(stored.crmLeadLink.at);
+  assert.equal(stored.estimatedKwp, 250);
+  assert.equal(stored.estimatedValueEgp, 3200000);
+  const history = await mongoose.model('CrmStageHistory').find({ lead: lead._id }).lean().catch(() => null);
+  if (history) assert.deepEqual(history.map(h => [h.from, h.to]), [[null, 'new']]);
+  const note = await mongoose.model('CrmActivity').findOne({ lead: lead._id }).lean().catch(() => null);
+  if (note) assert.match(note.body, /Factory rooftop 250 kWp.*Ahmed MD/);
+
+  // the BDM too
+  const c2 = await customer();
+  const b = await createProject(t.bdm, { ...HEADER(c2), crmLead: { channel: 'phone', source: 'Google Ads' } });
+  assert.equal(b.status, 201, b.text);
+  assert.equal(b.body.data.crmLead.mode, 'created');
+
+  // when the lead later reaches Proposal sent in the CRM, the handoff finds THIS project - no second one
+  const handoff = require('../../services/crm/commercialHandoffService');
+  const before = await counts();
+  const sync = await handoff.syncLeadEvent(lead._id, 'proposal', { userId: t.md._id });
+  assert.equal(sync.ok, true);
+  assert.equal(sync.created, false);
+  assert.equal(String(sync.project._id), String(project._id));
+  assert.deepEqual(await counts(), before);
+  // and a lead rename does not overwrite the Deal Engine project's own name
+  await handoff.syncProjectNameFromLead({ ...lead, name: 'Renamed lead' });
+  assert.equal((await mongoose.model('CommercialProject').findById(project._id).lean()).name, 'Factory rooftop 250 kWp');
+});
+
+maybeTest('2: other roles cannot create a project (direct API refused, nothing written); missing CRM channel/source refused', async () => {
+  require('../../models/crm/leadModel');
+  const t = await team();
+  const c = await customer();
+  const before = await counts();
+  for (const who of ['cd', 'sales', 'tech']) {
+    const r = await createProject(t[who], { ...HEADER(c), crmLead: CRM });
+    assert.equal(r.status, 403, `${who}: ${r.text}`);
+    assert.match(r.body.message, /MD or the BDM/);
+  }
+  const noCrm = await createProject(t.md, HEADER(c));
+  assert.equal(noCrm.status, 400);
+  assert.match(noCrm.body.message, /CRM channel/);
+  assert.equal((await createProject(t.md, { ...HEADER(c), crmLead: { channel: 'web_form', source: 'Other' } })).status, 400, 'automated channels are not typed by a person');
+  assert.deepEqual(await counts(), before);
+});
+
+maybeTest('2: duplicate submissions create one project and one lead; a second project for the same customer and a non-Egyptian phone are refused', async () => {
+  require('../../models/crm/leadModel');
+  const t = await team();
+  const c = await customer();
+  const [r1, r2] = await Promise.all([createProject(t.md, { ...HEADER(c), crmLead: CRM, requestId: 'same-form' }), createProject(t.md, { ...HEADER(c), crmLead: CRM, requestId: 'same-form' })]);
+  const statuses = [r1.status, r2.status].sort();
+  assert.ok(statuses[0] === 200 || statuses[0] === 201, `${r1.text} | ${r2.text}`);
+  assert.ok([200, 201, 409].includes(statuses[1]), `${r1.text} | ${r2.text}`);
+  const r3 = await createProject(t.md, { ...HEADER(c), crmLead: CRM, requestId: 'same-form' });
+  assert.equal(r3.status, 200, r3.text);
+  assert.equal(r3.body.data.duplicate, true);
+  assert.deepEqual(await counts(), { projects: 1, leads: 1 });
+  // a new form session for the same customer: the lead already has its project -> refused, nothing written
+  const again = await createProject(t.md, { ...HEADER(c), crmLead: CRM, requestId: 'other-form' });
+  assert.equal(again.status, 409, again.text);
+  assert.match(again.body.message, /already linked to Deal Engine project/);
+  assert.deepEqual(await counts(), { projects: 1, leads: 1 });
+  // a customer the CRM cannot hold (not an Egyptian mobile)
+  seq += 1;
+  const ksa = await User.create({ name: `KSA Customer ${seq}`, phone: '+966501234567', role: 'user', type: 'offline', isOffline: true });
+  const k = await createProject(t.md, { ...HEADER(ksa), crmLead: CRM });
+  assert.equal(k.status, 400, k.text);
+  assert.match(k.body.message, /Egyptian mobile number/);
+  assert.deepEqual(await counts(), { projects: 1, leads: 1 });
+});
+
+maybeTest('2: an existing unlinked CRM lead for the phone is linked, not duplicated or edited', async () => {
+  require('../../models/crm/leadModel');
+  const t = await team();
+  const c = await customer();
+  const leadService = require('../../services/crm/leadService');
+  const { lead: existing } = await leadService.intakeLead({ name: 'Original Name', phone: c.phone, channel: 'phone', source: 'Meta Ads', segment: 'villa' }, { userId: t.bdm._id });
+  await Lead().updateOne({ _id: existing._id }, { $set: { stage: 'qualified' } });
+  const before = await Lead().findById(existing._id).lean();
+  const r = await createProject(t.bdm, { ...HEADER(c), crmLead: CRM });
+  assert.equal(r.status, 201, r.text);
+  assert.equal(r.body.data.crmLead.mode, 'linked');
+  assert.equal(String(r.body.data.crmLead._id), String(existing._id));
+  assert.equal(await Lead().countDocuments(), 1, 'no duplicate lead');
+  const after = await Lead().findById(existing._id).lean();
+  for (const k of ['name', 'stage', 'source', 'channel', 'segment', 'owner', 'refCode', 'valueEgp', 'systemSizeKwp']) assert.deepEqual(after[k], before[k], `${k} unchanged`);
+  assert.equal(String(after.commercial.project), String(r.body.data.project._id));
+  const p = await mongoose.model('CommercialProject').findById(r.body.data.project._id).lean();
+  assert.equal(p.crmLeadLink.mode, 'linked');
+  assert.equal(String(p.crmLead), String(existing._id));
+});
+
+maybeTest('2: if the CRM lead cannot be written, the project is not saved either (one transaction)', async () => {
+  require('../../models/crm/leadModel');
+  const t = await team();
+  const c = await customer();
+  const leadService = require('../../services/crm/leadService');
+  const original = leadService.createLeadInSession;
+  const before = await counts();
+  leadService.createLeadInSession = async () => {
+    throw new Error('simulated CRM failure');
+  };
+  const log = console.error;
+  console.error = () => {};
+  try {
+    const r = await createProject(t.md, { ...HEADER(c), crmLead: CRM });
+    assert.equal(r.status, 500);
+  } finally {
+    leadService.createLeadInSession = original;
+    console.error = log;
+  }
+  assert.deepEqual(await counts(), before, 'no project and no lead');
+  // and it works on the retry
+  assert.equal((await createProject(t.md, { ...HEADER(c), crmLead: CRM })).status, 201);
+});

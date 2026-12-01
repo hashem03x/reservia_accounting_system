@@ -110,7 +110,7 @@ async function setup() {
     unitPrice: 7300, currency: 'EGP', status: 'PLACEHOLDER', sourceWorkbook: 'Supplier upload SUP-001', sourceSheet: 'jinko.xlsx', key: `Jinko Solar | ${MODEL} | 730W`,
   });
   const customer = await User.create({ name: `Customer ${++seq}`, phone: `0100000${String(seq).padStart(4, '0')}`, role: 'user', type: 'offline', isOffline: true });
-  const p = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { name: '730 W modules', customer: customer._id, country: 'Egypt', region: 'Cairo - 10th of Ramadan', category: 'On-Grid C&I', scope: 'Supply & Installation' } });
+  const p = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: '730 W modules', customer: customer._id, country: 'Egypt', region: 'Cairo - 10th of Ramadan', category: 'On-Grid C&I', scope: 'Supply & Installation' } });
   assert.equal(p.status, 201, JSON.stringify(p.body));
   t.project = p.body.data.project;
   return t;

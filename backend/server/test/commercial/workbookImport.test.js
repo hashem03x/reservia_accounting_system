@@ -220,7 +220,7 @@ maybeTest('On_Grid.xlsx into an EMPTY database: Price Book + Rates Matrix, then 
 
   // The calculation now runs on the imported data.
   const customer = await User.create({ name: 'Customer', phone: '01000000001', role: 'user', type: 'offline', isOffline: true });
-  const proj = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { name: '80 kWp', customer: customer._id, country: 'Egypt', region: 'Cairo - 10th of Ramadan', category: 'On-Grid C&I', scope: 'Supply & Installation' } });
+  const proj = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: '80 kWp', customer: customer._id, country: 'Egypt', region: 'Cairo - 10th of Ramadan', category: 'On-Grid C&I', scope: 'Supply & Installation' } });
   const calc = await api('POST', `/api/v1/commercial/revisions/project/${proj.body.data.project._id}`, { user: t.tech, body: { engineeringInput: { kWp: 80, pvModuleModel: 'JKM475M-7RL3', structureType: 'Hangar Roof', acLengthM: 20, acPricePerMOverride: 1195 } } });
   assert.equal(calc.status, 201, JSON.stringify(calc.body).slice(0, 300));
 

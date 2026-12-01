@@ -116,7 +116,7 @@ async function team() {
 }
 async function project(user, extra = {}) {
   const customer = await User.create({ name: `Customer ${++seq}`, phone: `0100000${String(seq).padStart(4, '0')}`, role: 'user', type: 'offline', isOffline: true });
-  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { name: 'Recalc 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
+  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: 'Recalc 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body.data.project;
 }

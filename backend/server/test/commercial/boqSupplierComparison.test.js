@@ -289,7 +289,7 @@ async function team() {
 }
 async function deal(t) {
   const customer = await User.create({ name: `Customer ${++seq}`, phone: `0100000${String(seq).padStart(4, '0')}`, role: 'user', type: 'offline', isOffline: true });
-  const p = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { name: 'Supplier BOQ deal', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation' } });
+  const p = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: 'Supplier BOQ deal', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation' } });
   assert.equal(p.status, 201, p.text);
   const r = await api('POST', `/api/v1/commercial/revisions/project/${p.body.data.project._id}`, { user: t.md, body: { engineeringInput: INPUT } });
   assert.equal(r.status, 201, r.text);

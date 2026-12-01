@@ -109,7 +109,7 @@ async function team() {
 }
 async function project(user, extra = {}) {
   const customer = await User.create({ name: `Customer ${++seq}`, phone: `0100000${String(seq).padStart(4, '0')}`, role: 'user', type: 'offline', isOffline: true });
-  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
+  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
   return res;
 }
 // Pricing confidentiality (26 Nov 2026): Technical calculates but its response carries no prices -
@@ -122,7 +122,7 @@ const calc = async (user, id, input = REF_INPUT) => withStored(await api('POST',
 
 maybeTest('missing matrix: a clear, actionable error and nothing is created', async () => {
   const t = await team();
-  const p = (await project(t.sales)).body.data.project;
+  const p = (await project(t.md)).body.data.project;
   const r = await calc(t.tech, p._id);
   assert.equal(r.status, 400);
   assert.match(r.body.message, /No Rates Matrix configured for country "Egypt"/);
@@ -148,7 +148,7 @@ maybeTest('reference matrix: managers only, once; then Egypt calculates and crea
   const stored = await RatesConfig.findOne({ country: 'Egypt' }).lean();
   assert.deepEqual(stored.installRatesEgpPerKwpByRegion, referenceMatrix().installRatesEgpPerKwpByRegion);
 
-  const p = (await project(t.sales)).body.data.project;
+  const p = (await project(t.md)).body.data.project;
   const r1 = await calc(t.tech, p._id);
   assert.equal(r1.status, 201, JSON.stringify(r1.body));
   assert.equal(r1.body.data.revisionNumber, 1);
@@ -168,7 +168,7 @@ maybeTest('reference matrix: managers only, once; then Egypt calculates and crea
 maybeTest('a new version applies to new calculations only; earlier revisions and versions stay intact; future versions wait', async () => {
   const t = await team();
   await api('POST', '/api/v1/commercial/pricing-config/rates-matrix/reference', { user: t.md, body: { country: 'Egypt' } });
-  const p = (await project(t.sales)).body.data.project;
+  const p = (await project(t.md)).body.data.project;
   const r1 = (await calc(t.tech, p._id)).body.data;
   const install1 = r1.boqLines.find(l => /install/i.test(`${l.component} ${l.description || ''}`));
   const view = (await api('GET', '/api/v1/commercial/pricing-config/rates-matrix?country=Egypt', { user: t.md })).body.data;
@@ -203,24 +203,24 @@ maybeTest('a new version applies to new calculations only; earlier revisions and
 
 maybeTest('countries: another country calculates without a matrix; invalid refused; any casing of Egypt is Egypt', async () => {
   const t = await team();
-  const ksa = await project(t.sales, { country: 'saudi arabia', region: 'Riyadh' });
+  const ksa = await project(t.md, { country: 'saudi arabia', region: 'Riyadh' });
   assert.equal(ksa.status, 201, JSON.stringify(ksa.body));
   assert.equal(ksa.body.data.project.country, 'Saudi Arabia', 'stored canonical');
   const rKsa = await calc(t.tech, ksa.body.data.project._id);
   assert.equal(rKsa.status, 201, JSON.stringify(rKsa.body));
-  const bad = await project(t.sales, { country: 'Narnia' });
+  const bad = await project(t.md, { country: 'Narnia' });
   assert.equal(bad.status, 400);
   assert.match(JSON.stringify(bad.body), /not a Deal Engine country/);
-  const lower = await project(t.sales, { country: ' EGYPT ' });
+  const lower = await project(t.md, { country: ' EGYPT ' });
   assert.equal(lower.status, 201);
   assert.equal(lower.body.data.project.country, 'Egypt');
-  const noRegion = await project(t.sales, { country: 'egypt', region: '' });
+  const noRegion = await project(t.md, { country: 'egypt', region: '' });
   assert.equal(noRegion.status, 400, 'the Egypt region rule applies to any casing');
   // A legacy project stored as "egypt" (before this fix) is priced with the Egypt matrix.
   await api('POST', '/api/v1/commercial/pricing-config/rates-matrix/reference', { user: t.md, body: { country: 'Egypt' } });
   await CommercialProject.updateOne({ _id: lower.body.data.project._id }, { $set: { country: 'egypt' } });
   const rLegacy = await calc(t.tech, lower.body.data.project._id);
   assert.equal(rLegacy.status, 201, JSON.stringify(rLegacy.body));
-  const rRef = (await calc(t.tech, (await project(t.sales)).body.data.project._id)).body.data;
+  const rRef = (await calc(t.tech, (await project(t.md)).body.data.project._id)).body.data;
   assert.equal(rLegacy.body.data.boqTotal, rRef.boqTotal, 'same matrix as a canonical Egypt project');
 });

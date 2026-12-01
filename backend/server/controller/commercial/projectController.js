@@ -17,6 +17,8 @@ const { shapeProjectForRole, shapeRevisionForRole } = require('../../utils/comme
 const { assertSelectableProjectManager } = require('../../services/project/projectManagerService');
 const { syncProjectManagerToErp } = require('../../services/commercial/projectService');
 const ProjectManager = require('../../models/project/projectManagerModel');
+const { SOURCES: CRM_SOURCES, GOVERNORATE_NAMES_EN: CRM_GOVERNORATES } = require('../../utils/crm/constants');
+const dealEngineLeadService = require('../../services/commercial/dealEngineLeadService');
 
 const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map(path => ({ path, select: 'name' }));
 
@@ -142,21 +144,28 @@ exports.getProject = asyncHandler(async (req, res, next) => {
 });
 
 /** Creates the project header (validated) with its deal identifiers and, if engineeringInput is supplied, its first revision. */
+// 1 Dec 2026: a project created from the Deal Engine also creates its CRM lead (or links the customer's
+// existing unlinked lead), in one transaction - MD and BDM only, refused for every other role here on
+// the server (the button is hidden too). See services/commercial/dealEngineLeadService.js.
 exports.createProject = asyncHandler(async (req, res, next) => {
-  const { engineeringInput, ...body } = req.body;
+  dealEngineLeadService.assertCanCreate(req.commercialRoles);
+  const { engineeringInput, crmLead, requestId, ...body } = req.body;
   const { values, errors } = await validateHeader(body);
-  if (errors.length) return next(new ApiError(errors.join(' '), 400));
+  const crm = dealEngineLeadService.validateCrmInput(crmLead);
+  if (errors.length || crm.errors.length) return next(new ApiError([...errors, ...crm.errors].join(' '), 400));
 
-  const projectCode = await getNextProjectCode(values.category);
-  const project = new CommercialProject({ currency: 'EGP', ...values, projectCode, createdBy: req.user._id });
-  await ensureDealIdentifiers(project);
-  await project.save();
+  const { project, lead, mode, duplicate } = await dealEngineLeadService.createProjectWithLead({ header: values, crm: crm.values, user: req.user, roles: req.commercialRoles, requestId });
+  const crmInfo = lead ? { _id: lead._id, refCode: lead.refCode, stage: lead.stage, mode } : null;
+  const what = mode === 'linked' ? `linked to the customer's existing CRM lead ${lead.refCode}` : `CRM lead ${lead.refCode} created`;
+  if (duplicate) {
+    return res.status(200).json(apiResponse(`This project was already created (${what}) - nothing new was created.`, true, { project: shapeProjectForRole(project, req.commercialRoles), crmLead: crmInfo, duplicate: true }));
+  }
 
   if (engineeringInput) {
     const revision = await revisionService.createRevision(project._id, engineeringInput, { userId: req.user._id });
-    return res.status(201).json(apiResponse('Project and first revision created successfully', true, { project: shapeProjectForRole(project, req.commercialRoles), revision: shapeRevisionForRole(revision, req.commercialRoles) }));
+    return res.status(201).json(apiResponse(`Project and first revision created successfully; ${what}.`, true, { project: shapeProjectForRole(project, req.commercialRoles), revision: shapeRevisionForRole(revision, req.commercialRoles), crmLead: crmInfo }));
   }
-  res.status(201).json(apiResponse('Project created successfully', true, { project: shapeProjectForRole(project, req.commercialRoles) }));
+  res.status(201).json(apiResponse(`Project created successfully; ${what}.`, true, { project: shapeProjectForRole(project, req.commercialRoles), crmLead: crmInfo }));
 });
 
 /**
@@ -243,7 +252,12 @@ exports.listRevisions = asyncHandler(async (req, res) => {
 
 /** The controlled vocabularies the New/Edit Project form offers (QA B2: region is a dropdown). */
 exports.getFormOptions = asyncHandler(async (req, res) => {
-  res.status(200).json(apiResponse('Form options', true, { categories: CATEGORIES, scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES }));
+  res.status(200).json(apiResponse('Form options', true, {
+    categories: CATEGORIES, scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES,
+    // The CRM lead created with a new project (MD / BDM only): its channel, source and governorate lists.
+    canCreateProject: dealEngineLeadService.canCreateWithLead(req.commercialRoles),
+    crmLead: { channels: dealEngineLeadService.MANUAL_CHANNELS, sources: CRM_SOURCES, governorates: CRM_GOVERNORATES },
+  }));
 });
 
 // B5 - the SAME admin-managed Project Manager list the ERP Project form uses (the real list
