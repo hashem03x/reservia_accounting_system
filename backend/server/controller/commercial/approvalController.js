@@ -36,3 +36,14 @@ exports.getApprovalLog = asyncHandler(async (req, res) => {
   const shaped = canSeePricing(req.commercialRoles) ? log : log.map(entry => ({ ...entry.toObject(), valueSnapshot: undefined }));
   res.status(200).json(apiResponse('Approval log retrieved successfully', true, shaped));
 });
+
+/**
+ * GET /commercial/approvals/tasks - the approval stages waiting for the signed-in user right now
+ * (approvalService.js#listApprovalTasks: the same server rule as the decision itself). Roles come from
+ * the user's own Commercial memberships; no price, cost, gross profit or commission is returned.
+ */
+exports.listMyTasks = asyncHandler(async (req, res) => {
+  assertCanAccessApprovals(req.commercialRoles);
+  const tasks = await approvalService.listApprovalTasks({ userId: req.user._id, roles: req.commercialRoles });
+  res.status(200).json(apiResponse('Approval tasks', true, { results: tasks.length, tasks }));
+});

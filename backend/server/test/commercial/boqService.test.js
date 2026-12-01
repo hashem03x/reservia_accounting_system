@@ -36,7 +36,7 @@ function fakeRevisionDoc(boqLines) {
 
 test('reproduces the exact reported bug: raw engine lines (no `lineNo`) fail CommercialRevision validation', () => {
   const { boq } = onGridEngine.runOnGridDesign(ON_GRID_SCENARIO, onGridCatalog);
-  assert.equal(boq.lines.length, 13); // matches the bug report's "boqLines.0" through "boqLines.12"
+  assert.equal(boq.lines.length, 14); // the bug report's "boqLines.0"-"boqLines.12" + the DC Circuit Breaker line (1 Dec 2026)
   const err = fakeRevisionDoc(boq.lines).validateSync();
   assert.ok(err, 'expected validation to fail on raw, unmapped engine lines');
   assert.match(err.message, /boqLines\.0\.lineNo: Path `lineNo` is required/);
@@ -45,13 +45,13 @@ test('reproduces the exact reported bug: raw engine lines (no `lineNo`) fail Com
 test('fix: On-Grid lines passed through applyManualOverrides validate cleanly and keep the Excel BOQ item numbers (1-9, 11-14; "10" intentionally skipped)', () => {
   const { boq } = onGridEngine.runOnGridDesign(ON_GRID_SCENARIO, onGridCatalog);
   const lines = boqService.applyManualOverrides(boq.lines);
-  assert.equal(lines.length, 13);
+  assert.equal(lines.length, 14);
 
   const err = fakeRevisionDoc(lines).validateSync();
   assert.equal(err, undefined);
 
   const lineNos = lines.map(l => l.lineNo);
-  assert.deepEqual(lineNos, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]);
+  assert.deepEqual(lineNos, [1, 2, 3, 4, 5, 6, 7, '7.1', 8, 9, 11, 12, 13, 14]);
   assert.equal(new Set(lineNos).size, lineNos.length, 'no duplicate line numbers');
   assert.ok(lines.every(l => l.no === undefined), 'the plain-object `no` convenience field must not leak into the persisted shape');
 });
@@ -101,7 +101,7 @@ test('fix applies equally to Off-Grid (13 lines, numbered 1-13, no gaps)', () =>
 test('fix handles Mixed-type (string) line numbers: Utility-Scale manual adder lines like "15.1" validate too', () => {
   const result = utilityEngine.runUtilityScaleDesign(ON_GRID_SCENARIO, onGridCatalog, { 16: { qty: 1, unitPrice: 50000 } });
   const lines = boqService.applyManualOverrides(result.boq.lines);
-  assert.equal(lines.length, 13 + 11);
+  assert.equal(lines.length, 14 + 11);
   const scadaLine = lines.find(l => l.component === 'SCADA System');
   const walkwaysLine = lines.find(l => l.component === 'Maintenance Walkways');
   assert.equal(scadaLine.lineNo, 16);
@@ -165,10 +165,10 @@ test('creating a second revision from fresh engine output does not duplicate or 
   const { boq: boq2 } = onGridEngine.runOnGridDesign({ ...ON_GRID_SCENARIO, kWp: 120 }, onGridCatalog);
   const revision2Lines = boqService.applyManualOverrides(boq2.lines);
 
-  assert.deepEqual(revision1Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]);
-  assert.deepEqual(revision2Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]);
+  assert.deepEqual(revision1Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, '7.1', 8, 9, 11, 12, 13, 14]);
+  assert.deepEqual(revision2Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, '7.1', 8, 9, 11, 12, 13, 14]);
   // Revision 1's own lines are untouched by building revision 2 (no shared mutable state).
-  assert.deepEqual(revision1Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14]);
+  assert.deepEqual(revision1Lines.map(l => l.lineNo), [1, 2, 3, 4, 5, 6, 7, '7.1', 8, 9, 11, 12, 13, 14]);
   assert.notEqual(revision1Lines[0].total, revision2Lines[0].total); // genuinely different revisions, not a stale/duplicated copy
   assert.equal(fakeRevisionDoc(revision1Lines).validateSync(), undefined);
   assert.equal(fakeRevisionDoc(revision2Lines).validateSync(), undefined);
@@ -197,6 +197,6 @@ test('proposal generation: boqLinesSnapshot is a direct passthrough of the (now-
     issuedBy: new mongoose.Types.ObjectId(),
   });
   assert.equal(proposal.validateSync(), undefined);
-  assert.equal(proposal.boqLinesSnapshot.length, 13);
+  assert.equal(proposal.boqLinesSnapshot.length, 14);
   assert.equal(proposal.boqLinesSnapshot[0].lineNo, 1);
 });

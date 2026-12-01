@@ -24,6 +24,8 @@ const PAGE = { w: 595.28, h: 841.89, left: 56, right: 56, top: 140, bottom: 92 }
 const CONTENT_W = PAGE.w - PAGE.left - PAGE.right;
 
 const egp = v => (v == null || !Number.isFinite(v) ? '-' : Math.round(v).toLocaleString('en-US'));
+// Two decimals - the internal BOQ table, so its line figures add up to the totals to the piastre.
+const egp2 = v => (v == null || !Number.isFinite(v) ? '-' : v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const egpText = v => (v == null || !Number.isFinite(v) ? '-' : `EGP ${egp(v)}`);
 const pct = (v, dp = 1) => (v == null || !Number.isFinite(v) ? '-' : `${(v * 100).toFixed(dp)}%`);
 const kwh = v => (v == null ? '-' : Math.round(v).toLocaleString('en-US'));
@@ -37,7 +39,7 @@ const SCOPE_ITEMS = [
   [/^Mounting Structure/i, 'Mounting structure'],
   [/^DC Solar Cable|^DC Cable|^MC4/i, 'DC cabling'],
   [/^AC Cable/i, 'AC cabling'],
-  [/^AC Distribution Board|^AC Circuit Breaker|Protection|Combiner/i, 'Protection'],
+  [/^AC Distribution Board|^AC Circuit Breaker|^DC Circuit Breaker|Protection|Combiner/i, 'Protection'],
   [/^Cable Tray/i, 'Cable management'],
   [/^Earthing|^Accessories/i, 'Earthing and accessories'],
   [/^Installation/i, 'Installation'],
@@ -88,8 +90,12 @@ function scopeRows(boqLines, eng = {}) {
         return `${first.description ? `${first.description} mm2 ` : ''}copper feeder to the main distribution board`;
       case 'Protection': {
         const adb = byComponent(e, /Distribution Board/i);
-        const brk = byComponent(e, /Breaker/i);
-        return [adb && `AC distribution board ${adb.description}`, brk && brk.description].filter(Boolean).join(' and ');
+        const brk = byComponent(e, /^AC Circuit Breaker/i) || byComponent(e, /Breaker/i);
+        // The DC Circuit Breaker line (completed by the engineer) - named only when it is actually supplied.
+        const dc = e.lines.find(l => /^DC Circuit Breaker/i.test(l.component) && l.qty > 0);
+        return [adb && `AC distribution board ${adb.description}`, brk && brk !== dc && !/^DC Circuit Breaker/i.test(brk.component) && brk.description, dc && `${qtyText(dc.qty, dc.unit)} DC circuit breaker${dc.qty === 1 ? '' : 's'}`]
+          .filter(Boolean)
+          .join(' and ');
       }
       case 'Cable management':
         return 'Galvanised cable tray';
@@ -496,10 +502,21 @@ function writeBody(w, d, internal) {
     w.doc.addPage();
     w.y = PAGE.top;
     w.heading('Internal: BOQ with prices');
+    // Cost and FINAL selling figures per line (selling = after the line's category addition and
+    // discount - the same stored values the BOQ tab, the export and the price summary show), so the
+    // selling column adds up to the net price below.
+    const lineSelling = (d.boqLines || []).some(l => typeof l.lineSellingTotal === 'number');
     w.table(
-      [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit price', width: 0.14, align: 'right' }, { header: 'Total', width: 0.16, align: 'right' }],
-      (d.boqLines || []).map(l => [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp(l.unitPrice), egp(l.total)]).concat([['', 'BOQ total (COGS)', '', '', '', egp(p.cogs)]]),
-      { boldRows: [(d.boqLines || []).length], size: 8 }
+      lineSelling
+        ? [{ header: '#', width: 0.05 }, { header: 'Component', width: 0.17 }, { header: 'Description', width: 0.2 }, { header: 'Qty', width: 0.08, align: 'right' }, { header: 'Unit cost', width: 0.1, align: 'right' }, { header: 'Line cost', width: 0.12, align: 'right' }, { header: 'Unit selling', width: 0.13, align: 'right' }, { header: 'Line selling', width: 0.15, align: 'right' }]
+        : [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit cost', width: 0.14, align: 'right' }, { header: 'Line cost', width: 0.16, align: 'right' }],
+      (d.boqLines || [])
+        .map(l => {
+          const row = [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
+          return lineSelling ? [...row, egp2(l.unitSellingPrice), egp2(l.lineSellingTotal)] : row;
+        })
+        .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), '', egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
+      { boldRows: [(d.boqLines || []).length], size: lineSelling ? 7 : 8 }
     );
     w.heading('Internal: pricing stack');
     w.table(

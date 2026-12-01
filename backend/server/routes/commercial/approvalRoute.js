@@ -11,6 +11,8 @@ const router = express.Router();
 
 router.use(authController.protect, requireCommercialAccess);
 
+// Before the /:id routes: the signed-in user's own pending approval tasks.
+router.get('/tasks', approvalController.listMyTasks);
 router.patch('/:id/:stage', approvalController.setStageStatus);
 router.get('/:id/log', approvalController.getApprovalLog);
 router.get('/:id/workflow', approvalController.getWorkflow);

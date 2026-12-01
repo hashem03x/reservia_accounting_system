@@ -22,6 +22,10 @@
 
 const SQRT3 = Math.sqrt(3);
 
+// The manual DC Circuit Breaker BOQ line (runOnGridDesign) - completed by the engineer, never sized here.
+const DC_BREAKER_COMPONENT = 'DC Circuit Breaker';
+const DC_BREAKER_FLAG = 'Manual entry required: enter the quantity and unit price on the BOQ tab (0 and 0 if no DC breaker is needed). There is no automatic DC breaker sizing rule yet.';
+
 function ceil(n) {
   return Math.ceil(n);
 }
@@ -758,6 +762,13 @@ function runOnGridDesign(input, catalog) {
       : []),
     { no: 6, component: 'Cable Tray', description: tray.description, unit: 'roll', qty: tray.totalRolls, unitPrice: tray.totalRolls ? round(tray.totalCost / tray.totalRolls, 2) : null, total: tray.totalCost, ...(tray.widthCheck && acCable.parallelRuns > 1 ? { flag: tray.widthCheck.flag } : {}) },
     { no: 7, component: 'AC Circuit Breaker', description: `${breaker.ratingA} A ${breaker.type}`, unit: 'pcs', qty: inverterQty, unitPrice: breaker.unitPrice, total: breaker.totalCost },
+    // DC Circuit Breaker (1 Dec 2026): directly below the AC breaker. There is no approved DC breaker
+    // sizing rule and no DC breaker in the Price Book yet, so nothing is sized or priced here: the line
+    // is a placeholder the engineer completes on the BOQ tab (quantity and unit price, as an override -
+    // the same mechanism as every other line); category addition, discount, exports and proposals then
+    // treat it like any other line. Until it is completed it has no price (shown as such, never taken as
+    // 0 - a deal cannot be Won with an unpriced line); quantity 0 and price 0 = not needed.
+    { no: '7.1', component: DC_BREAKER_COMPONENT, description: 'DC circuit breaker', matchText: 'DC circuit breaker', unit: 'pcs', qty: null, unitPrice: null, total: null, flag: DC_BREAKER_FLAG },
     { no: 8, component: 'MC4 Connectors', description: mc4.rule === 'modulePairs' ? 'MC4 PV Connector pairs - ceil(modules / 2)' : 'MC4 PV Connector', unit: mc4.unit, qty: mc4.quantity, unitPrice: mc4.unitPrice, total: mc4.totalCost },
     { no: 9, component: 'AC Distribution Board', description: adb.dimensionsCm, unit: 'pcs', qty: adb.quantity ?? null, unitPrice: adb.unitPrice, total: adb.totalCost },
     { no: 11, component: 'Earthing', description: `Earthing works - ${earthingRate} EGP per design kWp`, unit: 'kWp', qty: earthing.qty, unitPrice: earthing.rate, total: earthing.total },
@@ -815,4 +826,6 @@ module.exports = {
   transportBand,
   computeSiteCosts,
   runOnGridDesign,
+  DC_BREAKER_COMPONENT,
+  DC_BREAKER_FLAG,
 };

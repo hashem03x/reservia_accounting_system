@@ -43,11 +43,14 @@ function applyManualOverrides(lines, overridesByComponent = {}) {
     if (!override) return { ...line, lineNo, autoQty: null, autoUnitPrice: null, source: line.source || 'auto' };
     const qty = override.qty ?? line.qty;
     const unitPrice = override.unitPrice ?? line.unitPrice;
+    const total = qty != null && unitPrice != null ? qty * unitPrice : null;
     return {
       ...line,
+      // The manual DC Circuit Breaker line loses its "manual entry required" flag once it is complete.
+      ...(line.component === onGrid.DC_BREAKER_COMPONENT && total != null ? { flag: null } : {}),
       lineNo,
       qty, unitPrice,
-      total: qty != null && unitPrice != null ? qty * unitPrice : null,
+      total,
       autoQty: line.qty, autoUnitPrice: line.unitPrice,
       source: 'override', notes: override.notes || line.notes,
     };

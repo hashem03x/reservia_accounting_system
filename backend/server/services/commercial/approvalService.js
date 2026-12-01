@@ -504,7 +504,71 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
   };
 }
 
+/**
+ * Approval tasks (1 Dec 2026): every approval stage waiting for THIS user right now, across the open
+ * deals' current revisions - read from the stored approval state, decided by the very same
+ * `refusal()` rule the decision itself and the Approvals tab's buttons use (stage roles, sequence,
+ * Draft, already decided, Sales Engineer = own deals only, segregation of duties, MD sign-off only
+ * when required). So a task is listed exactly when the user could sign it, and it leaves the list
+ * once the stage is approved, returned, reset by a recalculation (Draft) or the deal is closed.
+ * The approval workflow itself is unchanged. No price, cost, gross profit, supplier or commission
+ * figure is returned to anyone (the MD-only reasons say why the MD must sign, as the Approvals tab does).
+ *
+ * @returns {Promise<Array>} newest first
+ */
+async function listApprovalTasks({ userId, roles = [] }) {
+  if (!roles.length) return [];
+  const projects = await CommercialProject.find({ archived: false, outcome: { $nin: ['Won', 'Lost'] }, currentRevision: { $ne: null } })
+    .select('name projectCode dealNumber category customer owner currentRevision')
+    .populate({ path: 'customer', select: 'name' })
+    .lean();
+  if (!projects.length) return [];
+  const byRevision = new Map(projects.map(p => [String(p.currentRevision), p]));
+  const revisions = await CommercialRevision.find({ _id: { $in: [...byRevision.keys()] }, isCurrent: true, status: { $ne: 'Draft' } })
+    .select('project revisionNumber status isCurrent approvalWorkflow stage1 stage2 md mdRequired mdThresholdOverride pricing.netExclVat pricing.grossProfitPct boqLines.component boqLines.belowCost lastCalculatedAt releaseStatus')
+    .lean();
+  const tasks = [];
+  for (const revision of revisions) {
+    const project = byRevision.get(String(revision._id));
+    if (!project) continue;
+    const ownerId = project.owner?._id || project.owner || null;
+    for (const stage of STAGE_ORDER) {
+      if (!revision[STAGE_FIELD[stage]]) continue;
+      if (refusal(revision, stage, { userId, roles, ownerId })) continue;
+      // When the stage became the user's to sign: the calculation, or the previous stage's last decision.
+      const prior = STAGE_ORDER.slice(0, STAGE_ORDER.indexOf(stage)).map(s => revision[STAGE_FIELD[s]]).filter(Boolean);
+      const times = [revision.lastCalculatedAt, ...prior.map(p => p.decidedAt), ...prior.flatMap(p => (p.signatures || []).map(s => s.decidedAt))].filter(Boolean).map(d => new Date(d).getTime());
+      const st = revision[STAGE_FIELD[stage]];
+      const actingRole = actingRoleFor(revision, stage, roles);
+      tasks.push({
+        projectId: project._id,
+        revisionId: revision._id,
+        revisionNumber: revision.revisionNumber,
+        dealNumber: project.dealNumber || null,
+        projectCode: project.projectCode || null,
+        projectName: project.name,
+        customerName: project.customer?.name || null,
+        category: project.category,
+        stage,
+        apiStage: stage === 'MD' ? 'STAGE3' : stage,
+        stageLabel: labelFor(revision, stage),
+        requestedAction: stage === 'MD' ? 'MD sign-off: approve or return for revisions' : `${labelFor(revision, stage)}: approve or return for revisions`,
+        assignedRole: actingRole,
+        assignedRoleLabel: actingRole ? roleLabel(actingRole) : null,
+        stageApprovers: stageRoleLabel(revision, stage),
+        submittedAt: times.length ? new Date(Math.max(...times)) : null,
+        status: st.requiresReapproval ? 'Requires Reapproval' : st.status || 'Pending',
+        workflowStatus: workflowStatus(revision),
+        ...(isV3(revision) && stage === 'STAGE2' ? { stage2Missing: stage2Progress(revision).missing.map(roleLabel) } : {}),
+        ...(isV3(revision) && stage === 'MD' ? { mdReasons: mdSignoffReasons(revision) } : {}),
+      });
+    }
+  }
+  return tasks.sort((a, b) => (b.submittedAt ? new Date(b.submittedAt).getTime() : 0) - (a.submittedAt ? new Date(a.submittedAt).getTime() : 0));
+}
+
 module.exports = {
+  listApprovalTasks,
   setStageStatus,
   getApprovalLog,
   getWorkflowView,

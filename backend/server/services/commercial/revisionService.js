@@ -382,7 +382,15 @@ async function recomputeCurrentRevision(revisionId, engineeringInput, opts = {})
 
   const project = await CommercialProject.findById(revision.project);
   const computed = await computeAndSave(project, engineeringInput || revision.engineeringInput, { ...opts, revision });
-  if (opts.salesLimits) assertSalesPricingWithinLimits(opts.roles, computed.pricing, opts.salesLimits);
+  // The Sales limits judge a PRICING change made by a limited role (BDM, Sales, Technical) - the
+  // category addition / discount THIS request sets. A recalculation that sets no pricing lever keeps
+  // every line's own category addition and discount (set earlier by whoever was allowed to set them -
+  // per line through setLinePricing, which has its own limit check), so it is not re-judged here.
+  // Re-judging it refused the Technical Engineer's recalculation, supplier switch or override on any
+  // deal where the MD / S&C Director had approved a discount above the Sales limit (1 Dec 2026 fix),
+  // and a gross profit below the floor is the MD's sign-off (decision D-7), never a dead end.
+  const changesPricing = Object.keys(pickLevers(opts.pricingOverrides || {})).length > 0;
+  if (opts.salesLimits && changesPricing) assertSalesPricingWithinLimits(opts.roles, computed.pricing, opts.salesLimits);
   computed.approvalBasis = fingerprints(computed);
 
   const before = revision.toObject();
