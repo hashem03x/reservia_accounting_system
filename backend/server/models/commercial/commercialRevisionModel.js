@@ -57,6 +57,11 @@ const boqLineSchema = new Schema(
     // typed; hidden from the Technical Engineer). null on lines priced before per-line pricing.
     categoryAdditionPct: { type: Number, default: null },
     discountPct: { type: Number, default: null },
+    // A4/A5 (30 Nov 2026): set by Refresh prices - the line's Price Book item no longer exists (its
+    // stored price is kept and the line is named, never zeroed), or a cheaper valid quote exists for
+    // an OVERRIDE line ({ unitPrice, supplierCode, supplierName, materialItemKey, validUntil }).
+    missingItem: { type: Boolean, default: false },
+    cheaperQuote: { type: Schema.Types.Mixed, default: null },
     unitSellingPrice: { type: Number, default: null },
     lineSellingTotal: { type: Number, default: null },
     lineMargin: { type: Number, default: null },

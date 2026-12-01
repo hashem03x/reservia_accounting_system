@@ -11,7 +11,9 @@ const { resolveProjectRegion } = require('../../utils/commercial/regions');
 const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollups, workflowStatus, computeReleaseStatus } = require('./approvalService');
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
 const dealEngineSettings = require('./dealEngineSettings');
-const { selectionsFromLines, supplierSummary } = require('./boqSupplierSelection');
+const { selectionsFromLines, supplierSummary, applySupplierSelections } = require('./boqSupplierSelection');
+const { priceAcrossEquivalents } = require('./equivalentPricing');
+const { linePriceFields, normalizeUnit } = require('./supplierPricing');
 const { assertSalesPricingWithinLimits, assertLinePricingWithinLimits, canEditCosts, canEdit, widestLevel, PROJECT_TAB_MATRIX } = require('../../utils/commercial/dealEnginePermissions');
 const priceBook = require('./priceBookLookup');
 
@@ -153,6 +155,44 @@ function resolveVat({ project, config, pricingOverrides, revision }) {
   throw new ApiError(`VAT rate is not configured for country "${project.country}" - enter it explicitly.`, 400);
 }
 
+// Engineering-input fields that name a Price Book item (by key or by model text).
+const INPUT_ITEM_KEYS = ['moduleKey', 'batteryKey', 'inverterKey', 'pvModuleKey', 'hybridInverterKey', 'pumpKey', 'motorKey'];
+const INPUT_ITEM_MODELS = { pvModuleModel: 'PV Modules', inverterModel: 'Solar Inverters' };
+
+/**
+ * A5 "a BOQ line whose Price Book item no longer exists must be named as missing on Recalculate,
+ * not zeroed or failed": when the calculation stops because an item it needs is gone (removed,
+ * archived or rolled back), the error names each BOQ line and its item, and nothing is saved - the
+ * revision keeps its last figures. Returns null when `err` is something else.
+ */
+async function namedMissingItems(err, engineeringInput = {}, revision = null) {
+  const msg = String((err && err.message) || '');
+  // Only the Price Book key lookup's "no longer exists" and an engine's bare "... is not in the Price
+  // Book" error are named here; the engines' own actionable messages (archived, incomplete data) stay.
+  const lookupMissing = !!(err && err.details && err.details.missingItems);
+  const engineMissing = !!err && !err.operational && /not in the Price Book/i.test(msg);
+  if (!lookupMissing && !engineMissing) return null;
+  const lines = (revision && revision.boqLines) || [];
+  const lineFor = (key, model) => lines.find(l => (key && l.materialItemKey === key) || (model && (l.description || '').includes(model)));
+  const missing = [];
+  for (const field of INPUT_ITEM_KEYS) {
+    const key = engineeringInput[field];
+    // eslint-disable-next-line no-await-in-loop
+    if (key && !(await priceBook.findLiveItemByKey(key))) missing.push({ component: lineFor(key)?.component || field, item: key });
+  }
+  for (const [field, component] of Object.entries(INPUT_ITEM_MODELS)) {
+    const model = engineeringInput[field];
+    if (model && msg.includes(model)) missing.push({ component: lineFor(null, model)?.component || component, item: model });
+  }
+  for (const l of lines) {
+    // eslint-disable-next-line no-await-in-loop
+    if (l.materialItemKey && !missing.some(m => m.item === l.materialItemKey) && msg.includes(l.materialItemKey) && !(await priceBook.findLiveItemByKey(l.materialItemKey))) missing.push({ component: l.component, item: l.materialItemKey });
+  }
+  if (!missing.length) return null;
+  const list = missing.map(m => `"${m.component}" uses "${m.item}"`).join('; ');
+  return new ApiError(`Recalculate stopped - these BOQ lines use Price Book items that no longer exist (removed, archived or rolled back): ${list}. Choose a replacement on Engineering Input; nothing was changed and the other lines keep their prices.`, 400, { missingItems: missing });
+}
+
 async function computeAndSave(project, rawEngineeringInput, { manualOverrides = {}, pricingOverrides = {}, userId, revision = null, applyCurrentConfig = false, supplierSelections = null } = {}) {
   // "AC Parallel Runs" is checked (1-6 or blank) and stored normalised, so a recalculation or a
   // reopened revision keeps exactly the configuration it was sized with.
@@ -190,12 +230,17 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
 
   // Deal Engine settings (C1-C4, C7, C9, discount rate) - recorded on the revision with the rule version (C11).
   const engineSettings = dealEngineSettings.engineSettings(config);
-  const built = await boqService.buildBoq({
-    category: project.category, engineeringInput, country: project.country, region: project.region, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
-    // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
-    // the previous revision's), applied per material identity (boqSupplierSelection.js).
-    supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
-  });
+  let built;
+  try {
+    built = await boqService.buildBoq({
+      category: project.category, engineeringInput, country: project.country, region: project.region, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
+      // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
+      // the previous revision's), applied per material identity (boqSupplierSelection.js).
+      supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
+    });
+  } catch (err) {
+    throw (await namedMissingItems(err, engineeringInput, revision)) || err;
+  }
   // Cable-breaker protection coordination (onGridEngine.js#sizeAcCable, 2026 engineering review):
   // never let a proposal go out with an AC cable that cannot safely carry its own breaker's rated
   // current after derating. `acCable` only exists on On-Grid/Utility-Scale results, so this is a
@@ -588,4 +633,114 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
   return revision;
 }
 
-module.exports = { setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
+/**
+ * A4 "Refresh prices" (BOQ tab): re-applies the price rule to the AUTO lines and keeps every
+ * quantity - each Price Book line re-reads its item's current valid price, and simple rated items
+ * take the lowest valid supplier price among equivalent items (equivalentPricing.js). OVERRIDE lines
+ * stay as they are but are flagged when a cheaper valid quote exists; manual supplier choices are
+ * re-applied; a line whose Price Book item no longer exists keeps its stored price and is NAMED as
+ * missing (never zeroed, never failing the rest). The revision is re-priced (its per-line category
+ * addition / discount kept), feasibility follows, and sign-offs reset when a price moved. A revision
+ * already issued to the client never changes - create a new revision instead. Technical Engineer / MD
+ * (it changes unit costs).
+ */
+async function refreshPrices(revisionId, { roles = [], userId = null, userName = null } = {}) {
+  if (!canEditCosts(roles)) throw new ApiError('Refresh prices changes the BOQ unit costs - only the Technical Engineer or the MD can do it.', 403);
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  if (revision.status === 'Draft') throw new ApiError('This revision needs recalculating first (its inputs changed).', 400);
+  // eslint-disable-next-line global-require
+  const CommercialProposal = require('../../models/commercial/commercialProposalModel');
+  if (await CommercialProposal.exists({ revision: revision._id })) {
+    throw new ApiError(`Revision ${revision.revisionNumber} was already issued to the client - it never changes. Create a new revision to price it again.`, 400);
+  }
+
+  const lines = revision.boqLines.map(l => (typeof l.toObject === 'function' ? l.toObject() : { ...l }));
+  const selections = selectionsFromLines(lines);
+  const missing = [];
+  const reread = [];
+  for (const line of lines) {
+    if (!line.materialItemKey) {
+      reread.push(line);
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const live = await priceBook.findLiveItemByKey(line.materialItemKey);
+    if (!live) {
+      missing.push({ component: line.component, item: line.materialItemKey });
+      reread.push({ ...line, missingItem: true, priceNote: `Price Book item "${line.materialItemKey}" no longer exists (removed, archived or rolled back) - its last price is kept; choose a replacement and recalculate.` });
+      continue;
+    }
+    if (line.source === 'override' || selections.has(line.component) || normalizeUnit(line.unit) !== normalizeUnit(live.unit)) {
+      reread.push({ ...line, missingItem: false });
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const priced = await priceBook.getItemByKey(live.key);
+    if (!(priced.unitPrice > 0)) {
+      reread.push({ ...line, missingItem: false });
+      continue;
+    }
+    reread.push({
+      ...line,
+      missingItem: false,
+      materialItemKey: live.key,
+      unitPrice: priced.unitPrice,
+      total: typeof line.qty === 'number' ? Math.round(line.qty * priced.unitPrice * 100) / 100 : line.total,
+      ...linePriceFields(priced.priceInfo, live.key),
+      priceFlags: priced.priceInfo.flags,
+      priceNote: priced.priceInfo.note || null,
+    });
+  }
+  const equivalents = await priceAcrossEquivalents(reread, selections);
+  const withSelections = applySupplierSelections(equivalents, selections);
+  const levers = pickLevers(revision.pricing || {});
+  const repriced = withLineSelling(withLineLevers(withSelections, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 }), levers);
+  const boqTotal = repriced.reduce((s, l) => s + (l.total || 0), 0);
+  const pricing = boqService.priceBoq({ boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers, discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, lines: repriced });
+  const { feasibility, dieselComparison } = boqService.computeFeasibility({
+    category: revision.project.category, engineeringInput: revision.engineeringInput || {}, pricing, boqTotal, kWp: revision.pricing?.designKwp ?? null,
+    engineeringResult: revision.engineeringResult, engineSettings: revision.engineSettingsApplied || null, region: revision.project.region,
+  });
+
+  const before = revision.toObject();
+  const moved = repriced.some((l, i) => (l.unitPrice ?? null) !== (lines[i]?.unitPrice ?? null) || (l.total ?? null) !== (lines[i]?.total ?? null));
+  revision.boqLines = repriced;
+  revision.boqTotal = boqTotal;
+  revision.supplierSummary = supplierSummary(repriced);
+  revision.pricing = pricing;
+  revision.mdRequired = computeMdRequired(pricing.netExclVat);
+  revision.feasibility = feasibility || null;
+  revision.dieselComparison = dieselComparison || null;
+  revision.priceChangedSinceCalculation = false;
+  revision.priceChangedItems = [];
+  revision.markModified('feasibility');
+  revision.markModified('boqLines');
+  revision.approvalBasis = fingerprints(revision);
+  let resets = [];
+  if (moved) {
+    if (revision.approvalWorkflow !== 3) {
+      await resetSignedStages(revision, 'BOQ prices refreshed after sign-off.', { userId });
+    } else {
+      const after = revision.approvalBasis;
+      resets = invalidateForChanges(revision, { technical: after.technical, customer: after.customer, commercial: null }, after, { userId, userName, role: (roles || [])[0] || null });
+    }
+  }
+  revision.releaseStatus = computeReleaseStatus(revision);
+  await revision.save();
+  await recordResets(revision, resets);
+  await syncProjectRollups(revision);
+  revision.$locals.recalcSummary = {
+    ...recalcSummary(before, revision.toObject()),
+    refreshed: true,
+    missingItems: missing,
+    cheaperQuotes: repriced.filter(l => l.cheaperQuote).map(l => ({ component: l.component, ...l.cheaperQuote })),
+    approvalsReset: resets.map(r => r.stage),
+    workflowStatus: workflowStatus(revision),
+  };
+  return revision;
+}
+
+module.exports = { refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };

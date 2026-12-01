@@ -1,4 +1,6 @@
 const asyncHandler = require('express-async-handler');
+const priceBookAdmin = require('../../services/commercial/priceBookAdminService');
+const { readFile: readPriceFile } = require('../../services/commercial/priceListUploadService');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
@@ -179,6 +181,9 @@ exports.updateMaterial = asyncHandler(async (req, res, next) => {
   }
   delete rest.supplierPrices;
   delete rest.priceHistory;
+  // D-4: the key IS the item's ID (BOQ lines, revisions and dropdowns store it) - never changed by an
+  // edit; merges, archiving and pricing approval have their own audited actions.
+  for (const k of ['key', 'keyNorm', 'archived', 'archivedAt', 'archivedBy', 'mergedInto', 'mergedAt', 'mergedBy', 'approvedForPricing', '_id', 'createdBy']) delete rest[k];
   if (unitPrice !== undefined && (unitPrice !== material.unitPrice || currency !== material.currency)) {
     material.priceHistory.push({ price: unitPrice, currency: currency || material.currency, effectiveDate: new Date(), changedBy: req.user._id });
     material.effectiveDate = new Date();
@@ -217,6 +222,25 @@ exports.updateMaterial = asyncHandler(async (req, res, next) => {
   // C24: a Reference price edit reaches open revisions only on their next recalculation - flag them.
   if (priceMoved) await flagOpenRevisions([{ key: material.key, model: material.model }]);
   res.status(200).json(apiResponse('Material updated successfully', true, materialForRole(withSpecStatus(material), req.commercialRoles)));
+});
+
+// A4 (30 Nov 2026): merge tool, "Approved for pricing", bulk technical data (priceBookAdminService.js).
+exports.mergeMaterials = asyncHandler(async (req, res) => {
+  const result = await priceBookAdmin.mergeItems(req.body || {}, { user: req.user, roles: req.commercialRoles });
+  res.status(200).json(apiResponse(`Merged ${result.merged.length} item(s) into "${result.kept.key}"; ${result.revisionsUpdated} open revision(s) now point at it.`, true, { kept: materialForRole(withSpecStatus(result.kept), req.commercialRoles), merged: result.merged, revisionsUpdated: result.revisionsUpdated }));
+});
+
+exports.setApprovedForPricing = asyncHandler(async (req, res) => {
+  const item = await priceBookAdmin.setItemApproval(req.params.id, !!(req.body && req.body.approved), { user: req.user, roles: req.commercialRoles });
+  res.status(200).json(apiResponse(req.body && req.body.approved ? 'Approved for pricing.' : 'Approval for pricing removed.', true, materialForRole(withSpecStatus(item), req.commercialRoles)));
+});
+
+exports.importTechnicalData = asyncHandler(async (req, res) => {
+  if (!req.file) throw new ApiError('Attach a CSV or XLSX file.', 400);
+  const { rows } = readPriceFile({ buffer: req.file.buffer, originalname: req.file.originalname });
+  const apply = req.query.apply === '1' || req.query.apply === 'true';
+  const result = await priceBookAdmin.importTechnicalData({ rows }, { user: req.user, roles: req.commercialRoles, apply });
+  res.status(200).json(apiResponse(apply ? `Technical data saved on ${result.summary.Update || 0} item(s).` : 'Technical data preview', true, result));
 });
 
 exports.archiveMaterial = asyncHandler(async (req, res, next) => {

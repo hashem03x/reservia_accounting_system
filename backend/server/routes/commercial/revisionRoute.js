@@ -13,6 +13,8 @@ router.get('/:id/boq-export', revisionController.exportBoq);
 router.patch('/:id', revisionController.recomputeRevision);
 // Part A3: per-line category addition % and discount %.
 router.patch('/:id/line-pricing', revisionController.setLinePricing);
+// A4: Refresh prices (AUTO lines re-priced, quantities kept).
+router.post('/:id/refresh-prices', revisionController.refreshPrices);
 router.post('/project/:projectId', revisionController.createRevisionForProject);
 router.patch('/:id/boq-lines/:component/vendor', revisionController.setBoqLineVendor);
 router.patch('/:id/boq-lines/:component/supplier', revisionController.selectBoqLineSupplier);

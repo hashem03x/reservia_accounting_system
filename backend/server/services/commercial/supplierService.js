@@ -342,7 +342,76 @@ async function createVendorFromSupplier(id, body, { user, role }) {
   return shape(supplier);
 }
 
+/**
+ * A5 (30 Nov 2026): Delete, MD only, for a supplier with status Removed and NO confirmed upload (an
+ * upload still holding prices, or one being rolled back, blocks it). Removes the supplier record,
+ * its upload history (previewed / rolled-back uploads only - nothing they wrote is still in the
+ * Price Book) and any leftover price entries it has on Price Book items (a Removed supplier never
+ * prices a BOQ). The linked ERP vendor is NOT touched - keeping or unlinking it is the MD's call.
+ * Logged in the audit log with the deleted record. Asks for the supplier code typed back.
+ */
+async function deleteSupplier(id, { confirmCode } = {}, { user, roles }) {
+  if (!(roles || []).includes('md')) throw new ApiError('Only the MD can delete a supplier.', 403);
+  if (!mongoose.isValidObjectId(id)) throw new ApiError('Invalid supplier id.', 400);
+  const supplier = await Supplier.findById(id).lean();
+  if (!supplier) throw new ApiError('Supplier not found.', 404);
+  if (supplier.status !== 'Removed') throw new ApiError(`Only a Removed supplier can be deleted - ${supplier.code} is ${supplier.status}. Set it to Removed first.`, 400);
+  // eslint-disable-next-line global-require
+  const Upload = require('../../models/commercial/priceListUploadModel');
+  const live = await Upload.countDocuments({ supplier: supplier._id, status: { $in: ['confirmed', 'rollingBack'] } });
+  if (live) throw new ApiError(`${supplier.code} still has ${live} confirmed price upload(s) - roll them back before deleting it.`, 400);
+  if (String(confirmCode || '').trim().toUpperCase() !== supplier.code) throw new ApiError(`Type the supplier code (${supplier.code}) to confirm the deletion.`, 400);
+  // eslint-disable-next-line global-require
+  const MaterialItem = require('../../models/commercial/materialItemModel');
+  const uploads = await Upload.find({ supplier: supplier._id }).select('fileName status createdAt').lean();
+  const prices = await MaterialItem.updateMany({ 'supplierPrices.supplier': supplier._id }, { $pull: { supplierPrices: { supplier: supplier._id } } });
+  await Upload.deleteMany({ supplier: supplier._id });
+  await Supplier.deleteOne({ _id: supplier._id });
+  // eslint-disable-next-line global-require
+  await require('../system/auditService').record({
+    user: user ? { _id: user._id, name: user.name, email: user.email } : null, role: 'md', module: 'COMMERCIAL', entity: 'CommercialSupplier', entityId: supplier._id, entityLabel: `${supplier.code} ${supplier.legalName}`,
+    action: 'supplier.delete', before: { supplier, uploads }, after: { deleted: true, priceEntriesRemoved: prices.modifiedCount || 0, erpVendorKept: supplier.erpVendor || null },
+  });
+  return { code: supplier.code, uploadsDeleted: uploads.length, priceEntriesRemoved: prices.modifiedCount || 0, erpVendor: supplier.erpVendor || null };
+}
+
+/**
+ * A5 "Before go-live: wipe SUP-0001 to SUP-0007 fully ... and restart codes at SUP-0001" - the
+ * DRY-RUN report only (MD decision pending; never executed automatically): what each supplier still
+ * holds, whether the per-supplier Delete would accept it today, the linked ERP vendor (keep or unlink
+ * is the MD's decision) and the code counter. Changes nothing.
+ */
+async function cleanupPlan({ codes } = {}, { roles }) {
+  if (!(roles || []).includes('md')) throw new ApiError('Only the MD can read the supplier cleanup report.', 403);
+  const list = Array.isArray(codes) && codes.length ? codes.map(c => String(c).toUpperCase()) : ['SUP-0001', 'SUP-0002', 'SUP-0003', 'SUP-0004', 'SUP-0005', 'SUP-0006', 'SUP-0007'];
+  // eslint-disable-next-line global-require
+  const Upload = require('../../models/commercial/priceListUploadModel');
+  // eslint-disable-next-line global-require
+  const MaterialItem = require('../../models/commercial/materialItemModel');
+  const suppliers = await Supplier.find({ code: { $in: list } }).populate({ path: 'erpVendor', select: 'name vendorNumber' }).lean();
+  const rows = [];
+  for (const s of suppliers) {
+    // eslint-disable-next-line no-await-in-loop
+    const [uploads, liveUploads, priceItems] = await Promise.all([
+      Upload.countDocuments({ supplier: s._id }),
+      Upload.countDocuments({ supplier: s._id, status: { $in: ['confirmed', 'rollingBack'] } }),
+      MaterialItem.countDocuments({ 'supplierPrices.supplier': s._id }),
+    ]);
+    const blockers = [s.status !== 'Removed' && `status is ${s.status}`, liveUploads && `${liveUploads} confirmed upload(s)`].filter(Boolean);
+    rows.push({ code: s.code, legalName: s.legalName, status: s.status, notes: (s.notes || []).length, uploads, liveUploads, priceItems, erpVendor: s.erpVendor ? { name: s.erpVendor.name, vendorNumber: s.erpVendor.vendorNumber } : null, deletableNow: !blockers.length, blockers });
+  }
+  const counter = await Counter.findById('commercial_supplier_code').lean();
+  return {
+    dryRun: true,
+    suppliers: rows,
+    notFound: list.filter(c => !suppliers.some(s => s.code === c)),
+    codeCounter: counter ? counter.seq : 0,
+    note: 'Nothing was changed. Deleting is per supplier (Removed, no confirmed uploads, MD, confirmed with the code). Restarting codes at SUP-0001 and the ERP vendors (keep or unlink) wait for the MD decision.',
+  };
+}
+
 module.exports = {
+  deleteSupplier, cleanupPlan,
   listSuppliers, getSupplier, createSupplier, updateSupplier, setStatus, addNote, setScorecard, upsertDocument,
   findVendorCandidates, linkVendor, unlinkVendor, createVendorFromSupplier,
   reviewFlags, shape, EDIT_ROLES, STATUS_ROLES, DOCUMENT_KINDS, SUPPLIER_STATUSES,

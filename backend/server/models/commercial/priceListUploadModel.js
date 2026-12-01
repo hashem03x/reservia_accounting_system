@@ -34,7 +34,15 @@ const priceListUploadSchema = new Schema(
     headers: { type: [String], default: [] },
     rows: { type: [Schema.Types.Mixed], default: [] }, // preview rows (see priceListUploadService)
     summary: { type: Schema.Types.Mixed, default: {} },
-    status: { type: String, enum: ['previewed', 'confirmed', 'rolledBack'], default: 'previewed' },
+    // 'rollingBack' (A5, 30 Nov 2026): a rollback is running - claimed atomically, so a second click
+    // (or a reload while it runs) can not start it again; `rollback` carries its progress.
+    status: { type: String, enum: ['previewed', 'confirmed', 'rollingBack', 'rolledBack'], default: 'previewed' },
+    rollback: {
+      type: new Schema({ total: Number, done: Number, startedAt: Date, heartbeatAt: Date, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, error: String }, { _id: false }),
+      default: null,
+    },
+    // A4: the MD set "Approved for pricing" on every item this upload wrote.
+    approvedForPricing: { type: new Schema({ at: Date, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, items: Number }, { _id: false }), default: null },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     uploadedByName: { type: String, default: null },
     confirmedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },

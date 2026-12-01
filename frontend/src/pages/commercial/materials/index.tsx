@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useDebounce } from "use-debounce";
 import { useDisclosure } from "@mantine/hooks";
-import { Badge, Button, Select, Table, TextInput } from "@mantine/core";
+import { Badge, Button, Select, Table, TextInput, Checkbox } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -17,6 +17,8 @@ import PaginationHandler from "@/components/ui/pagination-handler";
 import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/components/ui/data-table";
 import EditMaterialModal from "./_components/edit-material-modal";
 import WorkbookImportModal from "./_components/workbook-import-modal";
+import MergeMaterialsModal from "./_components/merge-materials-modal";
+import TechnicalDataModal from "./_components/technical-data-modal";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import { canEditFully, canSeeCosts, enginePageAccess } from "../_shared/dealEnginePermissions";
 
@@ -48,6 +50,12 @@ export default function CommercialMaterials() {
   // Price Book prices are COSTS: every cost role sees them (the Technical Engineer included).
   const showMoney = canSeeCosts(role ? [role as CommercialRole] : []);
   const canImport = showMoney && canEditFully(enginePageAccess(role ? [role as CommercialRole] : [], "materials"));
+  // A4: the merge tool is the MD's; technical data for every Materials editor.
+  const isMd = role === "md";
+  const canEditMaterials = canEditFully(enginePageAccess(role ? [role as CommercialRole] : [], "materials"));
+  const [selected, setSelected] = useState<Record<string, MaterialItem>>({});
+  const [mergeOpened, { open: openMerge, close: closeMerge }] = useDisclosure(false);
+  const [techOpened, { open: openTech, close: closeTech }] = useDisclosure(false);
 
   const { privateRequest, loading, setLoading, error, setError, data: paginated, setData: setPaginated } = useDataHandler<PaginatedData<MaterialItem>>({
     initialData: null,
@@ -81,11 +89,23 @@ export default function CommercialMaterials() {
 
   return (
     <AdminLayoutBox header={{ title: translate("Material Price List", "قائمة أسعار المواد") }}>
-      {canImport && (
-        <div className="mb-3 flex justify-end">
-          <Button variant="light" onClick={openImport} data-testid="materials-import">
-            {translate("Import workbook", "استيراد ملف Excel")}
-          </Button>
+      {(canImport || canEditMaterials || isMd) && (
+        <div className="mb-3 flex flex-wrap justify-end gap-2">
+          {isMd && (
+            <Button variant="light" color="grape" onClick={openMerge} disabled={Object.keys(selected).length < 2} data-testid="materials-merge">
+              {translate(`Merge selected (${Object.keys(selected).length})`, `دمج المحدد (${Object.keys(selected).length})`)}
+            </Button>
+          )}
+          {canEditMaterials && (
+            <Button variant="light" onClick={openTech} data-testid="materials-technical-data">
+              {translate("Technical data upload", "رفع البيانات الفنية")}
+            </Button>
+          )}
+          {canImport && (
+            <Button variant="light" onClick={openImport} data-testid="materials-import">
+              {translate("Import workbook", "استيراد ملف Excel")}
+            </Button>
+          )}
         </div>
       )}
       <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-100 p-3 sm:grid-cols-3">
@@ -112,6 +132,7 @@ export default function CommercialMaterials() {
             <DataTable>
               <Table.Thead className={dataTableHeadClassName}>
                 <Table.Tr>
+                  {isMd && <Table.Th />}
                   <Table.Th>{translate("Category", "الفئة")}</Table.Th>
                   <Table.Th>{translate("Brand", "الماركة")}</Table.Th>
                   <Table.Th>{translate("Model", "الموديل")}</Table.Th>
@@ -127,6 +148,24 @@ export default function CommercialMaterials() {
               <Table.Tbody>
                 {paginated.data.map((m) => (
                   <Table.Tr key={m._id}>
+                    {isMd && (
+                      <Table.Td>
+                        <Checkbox
+                          size="xs"
+                          aria-label={translate("Select for merge", "تحديد للدمج")}
+                          checked={!!selected[m._id]}
+                          onChange={(e) => {
+                            const on = e.currentTarget.checked;
+                            setSelected((prev) => {
+                              const next = { ...prev };
+                              if (on) next[m._id] = m;
+                              else delete next[m._id];
+                              return next;
+                            });
+                          }}
+                        />
+                      </Table.Td>
+                    )}
                     <Table.Td>{m.category}</Table.Td>
                     <Table.Td>{m.brand}</Table.Td>
                     <Table.Td>{m.model}</Table.Td>
@@ -160,6 +199,11 @@ export default function CommercialMaterials() {
                       <Badge size="sm" color={m.status === "Available" ? "teal" : m.status === "PLACEHOLDER" ? "orange" : "gray"} variant="light">
                         {m.status === "PLACEHOLDER" ? translate("Needs technical data", "تحتاج بيانات فنية") : m.status}
                       </Badge>
+                      {m.approvedForPricing && (
+                        <Badge size="xs" color="grape" variant="light" ml={4} data-testid="material-approved-badge">
+                          {translate("approved for pricing", "معتمد للتسعير")}
+                        </Badge>
+                      )}
                     </Table.Td>
                     <Table.Td className="text-xs text-gray-400">{m.sourceWorkbook}</Table.Td>
                     <Table.Td>
@@ -178,6 +222,8 @@ export default function CommercialMaterials() {
 
       <EditMaterialModal opened={modalOpened} onClose={closeModal} material={editing} onSaved={reload} />
       <WorkbookImportModal opened={importOpened} onClose={closeImport} onImported={reload} />
+      <MergeMaterialsModal opened={mergeOpened} onClose={closeMerge} items={Object.values(selected)} onMerged={() => (setSelected({}), reload())} />
+      <TechnicalDataModal opened={techOpened} onClose={closeTech} onSaved={reload} />
     </AdminLayoutBox>
   );
 }

@@ -186,6 +186,9 @@ export type BoqLine = {
   lineMargin?: number | null;
   lineMarginPct?: number | null;
   belowCost?: boolean;
+  // A4/A5: set by Refresh prices.
+  missingItem?: boolean;
+  cheaperQuote?: { unitPrice: number; supplierCode: string | null; supplierName: string | null; materialItemKey: string; validUntil: string | null } | null;
   flag: string | null;
   notes: string;
   // Deal Engine C19/C23 - where a Price Book line's price came from.
@@ -456,6 +459,8 @@ export type MaterialItem = {
   status: "Available" | "PLACEHOLDER" | "Discontinued";
   /** Labels of the technical data the design engines still need ([] = usable) - utils/commercial/engineSpecs.js. */
   missingSpecs?: string[];
+  // A4: the MD set "Approved for pricing" (usable with the minimum data while PLACEHOLDER).
+  approvedForPricing?: { at: string; byName?: string | null } | null;
   sourceWorkbook: string;
   // Deal Engine C19: supplier prices (the item's own unitPrice is the Reference price).
   supplierPrices?: {

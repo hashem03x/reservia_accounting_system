@@ -12,6 +12,7 @@ const priceBook = require('./priceBookLookup');
 const dealEngineSettings = require('./dealEngineSettings');
 const { linePriceFields } = require('./supplierPricing');
 const { applySupplierSelections } = require('./boqSupplierSelection');
+const { priceAcrossEquivalents } = require('./equivalentPricing');
 const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
 const pricingService = require('./commercialPricingService');
@@ -527,8 +528,10 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
   // Supplier selection (boqSupplierSelection.js), once for every category: a manual supplier choice
   // re-prices its line from that supplier's offer (under any typed override), then the BOQ total is
   // the sum of the lines as before.
-  const withSelections = built => {
-    const lines = applySupplierSelections(built.lines, supplierSelections);
+  // A4 (D-5): AUTO lines of simple rated items take the lowest valid supplier price among every
+  // Price Book item meeting the same requirement (equivalentPricing.js), before manual choices apply.
+  const withSelections = async built => {
+    const lines = applySupplierSelections(await priceAcrossEquivalents(built.lines, supplierSelections), supplierSelections);
     return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0) };
   };
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import dayjs from "dayjs";
-import { Alert, Badge, Button, MultiSelect, NumberInput, Select, Table, Textarea, TextInput, TagsInput } from "@mantine/core";
+import { Alert, Badge, Button, Modal, MultiSelect, NumberInput, Select, Table, Textarea, TextInput, TagsInput } from "@mantine/core";
 import errorMessage from "@/utils/helpers/error-message";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
@@ -43,6 +43,10 @@ export default function SupplierPage() {
   const [score, setScore] = useState<Record<string, number | "">>({});
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  // A5: MD-only Delete of a Removed supplier with no confirmed uploads (typed code to confirm).
+  const navigate = useNavigate();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteCode, setDeleteCode] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   // Feature 1.3 - ERP Vendor sync.
   const [candidates, setCandidates] = useState<VendorCandidate[] | null>(null);
@@ -202,6 +206,43 @@ export default function SupplierPage() {
                   </Button>
                 </div>
               )}
+              {role === "md" && s.status === "Removed" && (
+                <div className="mt-3 border-t border-gray-100 pt-3">
+                  <Button size="xs" color="red" variant="light" onClick={() => setDeleting(true)} data-testid="supplier-delete">
+                    {translate("Delete supplier", "حذف المورد")}
+                  </Button>
+                  <p className="mt-1 text-[11px] text-gray-500">{translate("Only a Removed supplier with no confirmed price uploads. The linked ERP vendor is kept.", "فقط لمورد محذوف بلا قوائم أسعار مؤكدة. يبقى مورد النظام المرتبط.")}</p>
+                </div>
+              )}
+              <Modal opened={deleting} onClose={() => setDeleting(false)} title={translate(`Delete ${s.code}?`, `حذف ${s.code}؟`)}>
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm">{translate("This deletes the supplier, its upload history and notes. It can not be undone and is recorded in the audit log.", "يحذف هذا المورد وسجل الرفع والملاحظات. لا يمكن التراجع ويُسجَّل في سجل التدقيق.")}</p>
+                  <TextInput label={translate(`Type ${s.code} to confirm`, `اكتب ${s.code} للتأكيد`)} value={deleteCode} onChange={(e) => setDeleteCode(e.currentTarget.value)} data-testid="supplier-delete-code" />
+                  <div className="flex justify-end gap-2">
+                    <Button variant="default" onClick={() => setDeleting(false)}>{translate("Cancel", "إلغاء")}</Button>
+                    <Button
+                      color="red"
+                      disabled={deleteCode.trim().toUpperCase() !== s.code}
+                      loading={busy === "delete"}
+                      onClick={async () => {
+                        setBusy("delete");
+                        try {
+                          await privateRequest({ url: `commercial/suppliers/${s._id}`, method: "DELETE", data: { confirmCode: deleteCode }, language });
+                          navigate(`/${paths.commercial}/${paths.commercialSuppliers}`);
+                        } catch (e) {
+                          setMsg({ ok: false, text: errorMessage(e) });
+                          setDeleting(false);
+                        } finally {
+                          setBusy(null);
+                        }
+                      }}
+                      data-testid="supplier-delete-go"
+                    >
+                      {translate("Delete", "حذف")}
+                    </Button>
+                  </div>
+                </div>
+              </Modal>
             </SectionCard>
 
             <SectionCard title={translate("ERP Vendor", "مورد النظام")}>

@@ -85,9 +85,25 @@ exports.confirmPriceList = asyncHandler(async (req, res) => {
   const parts = [`Confirmed: ${upload.changes.length} price(s) imported for ${upload.supplierName || upload.supplierCode}`, created ? `(${created} new Price Book item(s))` : '', `- ${upload.flaggedRevisions} open revision(s) flagged to recalculate.`];
   res.status(200).json(apiResponse(`${parts.filter(Boolean).join(' ')}${notPricingNote(upload)}`, true, upload));
 });
+// A5: the rollback starts in the background (202) and the page polls its progress (status below);
+// the upload is locked while it runs, so it can never be rolled back twice.
 exports.rollbackPriceList = asyncHandler(async (req, res) => {
-  const upload = await uploads.rollbackUpload(req.params.uploadId, ctx(req));
-  res.status(200).json(apiResponse(`Rolled back: ${upload.changes.length} price(s) restored`, true, upload));
+  const upload = await uploads.rollbackUpload(req.params.uploadId, ctx(req), { wait: false });
+  res.status(202).json(apiResponse(`Rolling back "${upload.fileName}": restoring ${upload.changes.length} earlier price(s)...`, true, { _id: upload._id, fileName: upload.fileName, status: upload.status, rollback: upload.rollback }));
+});
+exports.priceListStatus = asyncHandler(async (req, res) => {
+  res.status(200).json(apiResponse('Upload status', true, await uploads.uploadStatus(req.params.uploadId)));
+});
+exports.approvePriceListForPricing = asyncHandler(async (req, res) => {
+  const upload = await require('../../services/commercial/priceBookAdminService').approveUploadForPricing(req.params.uploadId, ctx(req)); // eslint-disable-line global-require
+  res.status(200).json(apiResponse(`Approved for pricing: ${upload.approvedForPricing.items} item(s) from "${upload.fileName}".`, true, { _id: upload._id, approvedForPricing: upload.approvedForPricing }));
+});
+exports.deleteSupplier = asyncHandler(async (req, res) => {
+  const result = await supplierService.deleteSupplier(req.params.id, req.body || {}, ctx(req));
+  res.status(200).json(apiResponse(`Supplier ${result.code} deleted (${result.uploadsDeleted} upload record(s), ${result.priceEntriesRemoved} leftover price entr${result.priceEntriesRemoved === 1 ? 'y' : 'ies'}).${result.erpVendor ? ' Its ERP vendor was kept - unlink or keep it as you decide.' : ''}`, true, result));
+});
+exports.cleanupPlan = asyncHandler(async (req, res) => {
+  res.status(200).json(apiResponse('Supplier cleanup - dry run (nothing changed)', true, await supplierService.cleanupPlan({ codes: req.query.codes ? String(req.query.codes).split(',') : undefined }, ctx(req))));
 });
 exports.applyDiscount = asyncHandler(async (req, res) => {
   const upload = await uploads.applyPercentageDiscount(req.params.id, { pct: req.body?.pct, note: req.body?.note }, ctx(req));

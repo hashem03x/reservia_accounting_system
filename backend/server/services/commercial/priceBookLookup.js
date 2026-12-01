@@ -2,6 +2,7 @@ const MaterialItem = require('../../models/commercial/materialItemModel');
 const ApiError = require('../../utils/apiError');
 const { effectivePrice } = require('./supplierPricing');
 const { missingSpecs } = require('../../utils/commercial/engineSpecs');
+const { APPROVABLE_CATEGORIES, isEquivalent } = require('../../utils/commercial/itemRating');
 
 // Reservia Commercial - Mongo-backed Price Book lookups for the calculation engines. Mirrors the
 // reference HTML's own `makeLookup` behaviour deliberately: throws on a missing key rather than
@@ -40,17 +41,52 @@ function withEffectivePrice(item, suppliers, now = new Date(), fxRates = null) {
   return out;
 }
 
+/**
+ * The items the engines may price with: Available (complete) items, plus - A4 - a PLACEHOLDER item
+ * the MD marked "Approved for pricing" in a category where that is allowed.
+ */
+const PRICEABLE = { archived: false, $or: [{ status: { $ne: 'PLACEHOLDER' } }, { 'approvedForPricing.at': { $ne: null }, category: { $in: APPROVABLE_CATEGORIES } }] };
+
 async function getItemsByCategory(category) {
-  const [items, suppliers, fx] = await Promise.all([MaterialItem.find({ category, archived: false, status: { $ne: 'PLACEHOLDER' } }).lean(), supplierStatuses(), currentFxRates()]);
+  const [items, suppliers, fx] = await Promise.all([MaterialItem.find({ category, ...PRICEABLE }).lean(), supplierStatuses(), currentFxRates()]);
   const now = new Date();
   return items.map(it => withEffectivePrice(it, suppliers, now, fx));
 }
 
+/**
+ * A4 merge tool: an item merged into another is archived with `mergedInto` = the kept item's key.
+ * Resolves a key to the live item, following merges (a few hops at most); null when the item no
+ * longer exists (archived without a merge, deleted by a rollback).
+ */
+async function findLiveItemByKey(key) {
+  let k = key;
+  for (let hop = 0; hop < 5 && k; hop += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const item = await MaterialItem.findOne({ key: k }).lean();
+    if (!item) return null;
+    if (!item.archived) return item;
+    if (!item.mergedInto) return null;
+    k = item.mergedInto;
+  }
+  return null;
+}
+
 async function getItemByKey(key) {
-  const item = await MaterialItem.findOne({ key, archived: false }).lean();
-  if (!item) throw new ApiError(`Price Book item not found: "${key}"`, 400);
+  const item = await findLiveItemByKey(key);
+  if (!item) throw new ApiError(`Price Book item "${key}" no longer exists (removed, archived or rolled back) - choose a replacement.`, 400, { missingItems: [key] });
   const [suppliers, fx] = await Promise.all([supplierStatuses(), currentFxRates()]);
   return withEffectivePrice(item, suppliers, new Date(), fx);
+}
+
+/**
+ * D-5: every priceable item that meets the same requirement as `required` (same category and
+ * rating - utils/commercial/itemRating.js), each with its effective price. Includes `required` itself.
+ */
+async function getEquivalentItems(required) {
+  if (!required) return [];
+  const [items, suppliers, fx] = await Promise.all([MaterialItem.find({ category: required.category, ...PRICEABLE }).lean(), supplierStatuses(), currentFxRates()]);
+  const now = new Date();
+  return items.filter(it => it.key === required.key || isEquivalent(required, it)).map(it => withEffectivePrice(it, suppliers, now, fx));
 }
 
 /**
@@ -61,7 +97,7 @@ async function getItemByKey(key) {
  * categories. Returns null when the Price Book has no single item for that model.
  */
 async function findPricedItem({ key, categories, model }) {
-  let item = key ? await MaterialItem.findOne({ key, archived: false }).lean() : null;
+  let item = key ? await findLiveItemByKey(key) : null;
   if (!item) {
     const found = await MaterialItem.find({ category: { $in: categories }, model, archived: false }).limit(2).lean();
     item = found.length === 1 ? found[0] : null;
@@ -149,6 +185,6 @@ function toAcDistributionBoardShape(items) {
 }
 
 module.exports = {
-  getItemsByCategory, getItemByKey, findPricedItem, withEffectivePrice, supplierStatuses, currentFxRates, resolvePvModule,
+  getItemsByCategory, getItemByKey, findLiveItemByKey, getEquivalentItems, PRICEABLE, findPricedItem, withEffectivePrice, supplierStatuses, currentFxRates, resolvePvModule,
   toPvModuleShape, toGridInverterShape, toDcCableShape, toAcBreakerShape, toAcDistributionBoardShape, toAcCableShape, toCableLugShape,
 };

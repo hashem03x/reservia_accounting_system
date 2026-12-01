@@ -102,6 +102,19 @@ const materialItemSchema = new Schema(
     // flagged-as-uncertain text match, or is reported as unmatched - never guessed from this field
     // being absent. Null means "Purchasing has not linked a real Product yet".
     erpProduct: { type: Schema.Types.ObjectId, ref: 'Product', default: null },
+    // Price Book A4 (30 Nov 2026) merge tool: an item merged into another is archived with the KEPT
+    // item's key here - lookups by key follow it (priceBookLookup.js), so a historical revision that
+    // still names the merged item resolves to the kept one. Never set on a live item.
+    mergedInto: { type: String, default: null },
+    mergedAt: { type: Date, default: null },
+    mergedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    // A4 "Approved for pricing" (MD only, per item or per upload): the engines may use this item's
+    // price with the minimum data (rated value + unit) even while it is PLACEHOLDER (NEEDS TECHNICAL
+    // DATA). Simple categories only (utils/commercial/itemRating.js#APPROVABLE_CATEGORIES).
+    approvedForPricing: {
+      type: new Schema({ at: Date, by: { type: Schema.Types.ObjectId, ref: 'User' }, byName: String, upload: { type: Schema.Types.ObjectId, default: null } }, { _id: false }),
+      default: null,
+    },
   },
   { timestamps: true }
 );

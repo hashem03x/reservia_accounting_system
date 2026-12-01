@@ -18,6 +18,9 @@ const ENGINE_SPECS = {
     // Negative on every crystalline datasheet (e.g. -0.25 %/°C) - the cold-morning string voltage check uses it.
     { key: 'vocTempCoeffPctPerC', label: 'Voc temperature coefficient', unit: '%/°C', required: true, negative: true },
     { key: 'maxDcV', label: 'Maximum system voltage', unit: 'V', required: false, positive: true },
+    // A4 technical data (30 Nov 2026): dimensions, informative.
+    { key: 'lengthMm', label: 'Length', unit: 'mm', required: false, positive: true },
+    { key: 'widthMm', label: 'Width', unit: 'mm', required: false, positive: true },
   ],
   // The on-grid calculation picks the inverter automatically by rating, and checks the string voltage
   // against the DC limits - an inverter without them would be chosen with no voltage check at all.
@@ -27,6 +30,7 @@ const ENGINE_SPECS = {
     { key: 'mpptMaxV', label: 'MPPT voltage range - maximum', unit: 'V', required: true, positive: true },
     { key: 'mpptMinV', label: 'MPPT voltage range - minimum', unit: 'V', required: false, positive: true },
     { key: 'mpptCount', label: 'Number of MPPTs', unit: '', required: false, positive: true },
+    { key: 'maxInputCurrentPerMpptA', label: 'Max input current per MPPT', unit: 'A', required: false, positive: true },
   ],
   // services/commercial/boqService.js#resolveOffGridInput sizes with these.
   'Off-Grid Inverter': [
@@ -37,11 +41,19 @@ const ENGINE_SPECS = {
   // reads these yet, so they are informative only and never make an item incomplete.
   'Hybrid Inverter': [
     { key: 'ratedKw', label: 'Rated AC power', unit: 'kW', required: false, positive: true },
+    { key: 'mpptCount', label: 'Number of MPPTs', unit: '', required: false, positive: true },
+    { key: 'maxDcV', label: 'Maximum DC input voltage', unit: 'V', required: false, positive: true },
+    { key: 'mpptMinV', label: 'MPPT voltage range - minimum', unit: 'V', required: false, positive: true },
+    { key: 'mpptMaxV', label: 'MPPT voltage range - maximum', unit: 'V', required: false, positive: true },
+    { key: 'maxInputCurrentPerMpptA', label: 'Max input current per MPPT', unit: 'A', required: false, positive: true },
     { key: 'batteryVoltageV', label: 'Battery (DC) voltage', unit: 'V', required: false, positive: true },
   ],
   'Lithium Batteries': [
     { key: 'voltageV', label: 'Nominal voltage', unit: 'V', required: true, positive: true },
     { key: 'capacityAh', label: 'Capacity', unit: 'Ah', required: true, positive: true },
+    { key: 'energyKwh', label: 'Energy', unit: 'kWh', required: false, positive: true },
+    { key: 'cycles', label: 'Cycle life', unit: 'cycles', required: false, positive: true },
+    { key: 'dodPct', label: 'Depth of discharge', unit: '%', required: false, positive: true },
   ],
   // AC parallel-run sizing (onGridEngine.js#sizeAcCable) uses an AC cable only when it has a size, a
   // RATED CURRENT and a price; without any such item it falls back to the workbook reference table.
@@ -52,12 +64,45 @@ const ENGINE_SPECS = {
     { key: 'ampacityA', label: 'Rated current (ampacity, installation basis per datasheet)', unit: 'A', required: false, positive: true },
     { key: 'cores', label: 'Number of cores', unit: '', required: false, positive: true },
     { key: 'outerDiameterMm', label: 'Overall cable diameter', unit: 'mm', required: false, positive: true },
+    { key: 'conductor', label: 'Conductor (copper / aluminium)', unit: '', required: false, type: 'text' },
+    { key: 'insulation', label: 'Insulation', unit: '', required: false, type: 'text' },
+  ],
+  'DC Cable': [
+    { key: 'sizeMm2', label: 'Conductor cross-section', unit: 'mm2', required: false, positive: true },
+    { key: 'cores', label: 'Number of cores', unit: '', required: false, positive: true },
+    { key: 'ampacityA', label: 'Rated current', unit: 'A', required: false, positive: true },
+    { key: 'conductor', label: 'Conductor (copper / aluminium)', unit: '', required: false, type: 'text' },
+    { key: 'insulation', label: 'Insulation', unit: '', required: false, type: 'text' },
   ],
   // One lug set per AC run per end, matched to the selected cable's cross-section.
   'Cable Lug': [
     { key: 'sizeMm2', label: 'For conductor cross-section', unit: 'mm2', required: false, positive: true },
   ],
+  // A4: the rated current is what an AUTO breaker line's requirement is matched on (200 A ...);
+  // with it the item leaves NEEDS TECHNICAL DATA. Poles and breaking capacity also tell two
+  // breakers of the same rating apart (utils/commercial/itemRating.js#isEquivalent).
+  'AC Breaker': [
+    { key: 'ratingA', label: 'Rated current', unit: 'A', required: true, positive: true },
+    { key: 'poles', label: 'Poles', unit: '', required: false, positive: true },
+    { key: 'breakingKa', label: 'Breaking capacity', unit: 'kA', required: false, positive: true },
+  ],
+  // Pumps, motors and drives: the pumping engine selects them from its reference curves and prices
+  // them from the Price Book by model - these are informative (kW or HP, voltage, phase, flow, head).
+  'Submersible Pump': PUMP_FIELDS(),
+  'Pump Motor': PUMP_FIELDS(),
+  'Solar Pump Drive': PUMP_FIELDS(),
 };
+
+function PUMP_FIELDS() {
+  return [
+    { key: 'ratedKw', label: 'Rated power', unit: 'kW', required: false, positive: true },
+    { key: 'ratedHp', label: 'Rated power', unit: 'HP', required: false, positive: true },
+    { key: 'voltageV', label: 'Voltage', unit: 'V', required: false, positive: true },
+    { key: 'phase', label: 'Phase', unit: '', required: false, positive: true },
+    { key: 'flowM3h', label: 'Flow', unit: 'm3/h', required: false, positive: true },
+    { key: 'headM', label: 'Head', unit: 'm', required: false, positive: true },
+  ];
+}
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -70,6 +115,7 @@ function missingSpecs(category, attrs) {
 }
 
 function validValue(field, v) {
+  if (field.type === 'text') return typeof v === 'string' && v.trim() !== '';
   if (!isNum(v)) return false;
   if (field.positive && !(v > 0)) return false;
   if (field.negative && !(v < 0)) return false;
@@ -94,6 +140,10 @@ function cleanSpecPatch(category, patch) {
     if (raw === '' || raw === null || raw === undefined) {
       if (field.required) errors.push(`${field.label} is required.`);
       else out[k] = null;
+      continue;
+    }
+    if (field.type === 'text') {
+      out[k] = String(raw).trim().slice(0, 120);
       continue;
     }
     const v = Number(raw);

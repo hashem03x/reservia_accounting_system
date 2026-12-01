@@ -76,15 +76,24 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSetVendor, canCreatePr]);
 
+  // A5: "Choosing a vendor on a BOQ line reloads the table and drops unsaved price edits" - with edits
+  // pending, the chosen vendor is shown from the response and the table is NOT reloaded.
+  const [vendorLocal, setVendorLocal] = useState<Record<string, BoqLine["vendor"] | null>>({});
+  const vendorOf = (line: BoqLine) => (line.component in vendorLocal ? vendorLocal[line.component] : line.vendor) || null;
   function setLineVendor(component: string, supplierId: string | null) {
     setVendorBusy(component);
+    const unsaved = Object.keys(overrides).length > 0 || Object.keys(linePct).length > 0;
     privateRequest({
       url: `commercial/revisions/${revision._id}/boq-lines/${encodeURIComponent(component)}/vendor`,
       method: "PATCH",
       data: { supplierId },
       language,
     })
-      .then(onChanged)
+      .then((res: { data?: { boqLines?: BoqLine[] } }) => {
+        if (!unsaved) return onChanged();
+        const saved = res?.data?.boqLines?.find((l) => l.component === component);
+        setVendorLocal((v) => ({ ...v, [component]: saved ? saved.vendor || null : null }));
+      })
       .catch((e: { message?: string }) => notifyError({ language, message: e?.message || translate("Could not update the vendor.", "تعذر تحديث المورد.") }))
       .finally(() => setVendorBusy(null));
   }
@@ -116,6 +125,21 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     });
   }
   const handleSave = () => recalculate(overrides, "save");
+
+  // A4 "Refresh prices": AUTO lines re-priced with the price rule, quantities kept; OVERRIDE lines
+  // flagged when a cheaper valid quote exists; a line whose Price Book item is gone is named.
+  function refreshPrices() {
+    setBusy("refresh");
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const res = await privateRequest({ url: `commercial/revisions/${revision._id}/refresh-prices`, method: "POST", language });
+        notifySuccess({ language, message: (res as { message?: string }).message || translate("Prices refreshed", "تم تحديث الأسعار") });
+        onChanged();
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
 
   function setPct(component: string, field: "categoryAdditionPct" | "discountPct", value: number | string) {
     setLinePct((prev) => ({ ...prev, [component]: { ...prev[component], [field]: value === "" ? undefined : Number(value) } }));
@@ -202,6 +226,20 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
             >
               <Button size="xs" color="teal" loading={busy === "recalc"} disabled={!!busy} onClick={() => recalculate(undefined, "recalc")} data-testid="boq-recalculate">
                 {translate("Recalculate BOQ", "إعادة حساب جدول الكميات")}
+              </Button>
+            </Tooltip>
+          )}
+          {costs && costEditor && !isLocked && (
+            <Tooltip
+              label={translate(
+                "Re-applies the price rule to the AUTO lines (lowest valid supplier price) and keeps every quantity. Override lines stay and are flagged when a cheaper valid quote exists. Resets the sign-offs if a price moves.",
+                "يعيد تطبيق قاعدة السعر على البنود التلقائية (أقل سعر مورد صالح) مع الإبقاء على الكميات. تبقى البنود المعدلة يدوياً وتُعلَّم عند وجود عرض أرخص. يلغي التوقيعات إن تغير سعر."
+              )}
+              multiline
+              w={300}
+            >
+              <Button size="xs" variant="light" color="teal" loading={busy === "refresh"} disabled={!!busy} onClick={refreshPrices} data-testid="boq-refresh-prices">
+                {translate("Refresh prices", "تحديث الأسعار")}
               </Button>
             </Tooltip>
           )}
@@ -334,6 +372,17 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       </div>
                     )}
                     {line.notes && <div className="whitespace-normal text-[11px] text-amber-700">{line.notes}</div>}
+                    {line.missingItem && (
+                      <Badge size="xs" color="red" variant="light" mt={2} data-testid="boq-line-missing-item">
+                        {translate("Price Book item no longer exists - price kept, choose a replacement", "بند قائمة الأسعار لم يعد موجوداً - تم الإبقاء على السعر، اختر بديلاً")}
+                      </Badge>
+                    )}
+                    {costs && line.cheaperQuote && (
+                      <div className="whitespace-normal text-[11px] text-orange-700" data-testid="boq-line-cheaper-quote">
+                        {translate("Cheaper valid quote", "عرض صالح أرخص")}: {money(line.cheaperQuote.unitPrice, project.currency)} - {line.cheaperQuote.supplierName || line.cheaperQuote.supplierCode}
+                        {line.cheaperQuote.validUntil ? ` (${translate("valid to", "صالح حتى")} ${String(line.cheaperQuote.validUntil).slice(0, 10)})` : ""}
+                      </div>
+                    )}
                   </Table.Td>
                   <Table.Td className="align-top text-xs text-gray-600">{line.costGroup}</Table.Td>
                   <Table.Td className="text-right align-top">
@@ -449,15 +498,15 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                           w={170}
                           placeholder={translate("No vendor selected", "لم يتم اختيار مورد")}
                           data={suppliers.map((s) => ({ value: s._id, label: `${s.code} - ${s.legalName}` }))}
-                          value={line.vendor?._id || null}
+                          value={vendorOf(line)?._id || null}
                           onChange={(v) => setLineVendor(line.component, v)}
                           disabled={vendorBusy === line.component || isLocked}
                           clearable
                           searchable
                         />
-                      ) : line.vendor ? (
+                      ) : vendorOf(line) ? (
                         <span className="text-xs">
-                          {line.vendor.code} - {line.vendor.legalName}
+                          {vendorOf(line)!.code} - {vendorOf(line)!.legalName}
                         </span>
                       ) : (
                         <span className="text-xs text-gray-400">{translate("No vendor selected", "لم يتم اختيار مورد")}</span>

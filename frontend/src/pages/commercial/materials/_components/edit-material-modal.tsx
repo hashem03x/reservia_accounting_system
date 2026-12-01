@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, NumberInput } from "@mantine/core";
+import { Alert, Button, NumberInput, Switch, TextInput } from "@mantine/core";
+import { useSystemAccess } from "@/context/SystemAccessContext";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
@@ -12,7 +13,9 @@ import usePricingAccess from "../../_shared/usePricingAccess";
 // Editing the price here APPENDS to the material's priceHistory (materialController.js), never
 // overwrites it - a project revision that already resolved this item's price at an earlier value
 // keeps that value, per the project's own "price updates never change an issued quotation" rule.
-type SpecField = { key: string; label: string; unit: string; required: boolean; positive?: boolean; negative?: boolean };
+type SpecField = { key: string; label: string; unit: string; required: boolean; positive?: boolean; negative?: boolean; type?: "text" };
+// A4: where the MD may set "Approved for pricing" (backend utils/commercial/itemRating.js).
+const APPROVABLE = ["AC Breaker", "Electrical Protection", "MC4 Connectors", "Cable Lug", "Cable Tray", "Accessories", "Mounting Structure", "Metallic Panel", "Submersible Pump", "Pump Motor", "Pipe", "Well Accessories"];
 let specFieldsCache: Record<string, SpecField[]> | null = null;
 
 export default function EditMaterialModal({ opened, onClose, material, onSaved }: { opened: boolean; onClose: () => void; material: MaterialItem | null; onSaved: () => void }) {
@@ -27,7 +30,10 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
   // inverter a supplier upload created has its rated value only and stays PLACEHOLDER - unusable in a
   // calculation - until this is completed; saving it complete makes the item Available.
   const [specFields, setSpecFields] = useState<Record<string, SpecField[]> | null>(specFieldsCache);
-  const [specs, setSpecs] = useState<Record<string, number | "">>({});
+  const [specs, setSpecs] = useState<Record<string, number | string>>({});
+  const { systems } = useSystemAccess();
+  const isMd = systems?.COMMERCIAL?.role === "md";
+  const [approved, setApproved] = useState(false);
 
   useEffect(() => {
     if (specFieldsCache) return;
@@ -42,13 +48,14 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
   const fields = (material && specFields?.[material.category]) || [];
   const original = (k: string) => {
     const v = material?.attrs?.[k];
-    return typeof v === "number" ? v : "";
+    return typeof v === "number" || typeof v === "string" ? v : "";
   };
 
   useEffect(() => {
     if (!material) return;
     setUnitPrice(material.unitPrice);
-    setSpecs(Object.fromEntries(Object.entries(material.attrs || {}).filter(([, v]) => typeof v === "number")) as Record<string, number>);
+    setSpecs(Object.fromEntries(Object.entries(material.attrs || {}).filter(([, v]) => typeof v === "number" || typeof v === "string")) as Record<string, number | string>);
+    setApproved(!!material.approvedForPricing);
     // ProductSearch only ever reads `_id`/`title` to render its picker (see components/global/
     // product-search) - this API response is already the real product, just not the full shape,
     // so the remaining required fields are never read rather than fabricated with fake values.
@@ -66,6 +73,10 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
       const attrs = changed.length ? Object.fromEntries(fields.map((f) => [f.key, specs[f.key] === "" || specs[f.key] === undefined ? null : specs[f.key]])) : undefined;
       // Pricing confidentiality: only a pricing role sends (and sees) the price.
       await privateRequest({ url: `commercial/materials/${material._id}`, method: "PATCH", data: { ...(showMoney ? { unitPrice } : {}), erpProduct: erpProduct?._id || null, ...(attrs ? { attrs } : {}) }, language });
+      // A4: the MD's "Approved for pricing" is its own audited action.
+      if (isMd && approved !== !!material.approvedForPricing) {
+        await privateRequest({ url: `commercial/materials/${material._id}/approved-for-pricing`, method: "PATCH", data: { approved }, language });
+      }
       onClose();
       onSaved();
     });
@@ -99,7 +110,10 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
               </Alert>
             )}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {fields.map((f) => (
+              {fields.map((f) =>
+                f.type === "text" ? (
+                  <TextInput key={f.key} size="sm" label={f.label} value={String(specs[f.key] ?? "")} onChange={(e) => setSpecs((s) => ({ ...s, [f.key]: e.currentTarget.value }))} data-testid={`spec-${f.key}`} />
+                ) : (
                 <NumberInput
                   key={f.key}
                   size="sm"
@@ -114,9 +128,19 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
                   onChange={(v) => setSpecs((s) => ({ ...s, [f.key]: v === "" ? "" : Number(v) }))}
                   data-testid={`spec-${f.key}`}
                 />
-              ))}
+                )
+              )}
             </div>
           </div>
+        )}
+        {isMd && APPROVABLE.includes(material.category) && (
+          <Switch
+            label={translate("Approved for pricing", "معتمد للتسعير")}
+            description={translate("The engine may use this price with the minimum data (rated value and unit) while technical data is missing.", "يمكن للمحرك استخدام هذا السعر بالحد الأدنى من البيانات (القيمة المقننة والوحدة) أثناء نقص البيانات الفنية.")}
+            checked={approved}
+            onChange={(e) => setApproved(e.currentTarget.checked)}
+            data-testid="material-approved-for-pricing"
+          />
         )}
         {error && <p className="text-sm text-red-600">{error}</p>}
         <Button onClick={handleSave} loading={loading} color="teal" fullWidth>

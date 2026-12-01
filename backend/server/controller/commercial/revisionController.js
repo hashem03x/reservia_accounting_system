@@ -150,6 +150,24 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
 });
 
 /**
+ * A4: POST /commercial/revisions/:id/refresh-prices - re-applies the price rule to the AUTO lines
+ * (quantities kept), flags OVERRIDE lines with a cheaper valid quote, names lines whose item is gone.
+ */
+exports.refreshPrices = asyncHandler(async (req, res) => {
+  const revision = await revisionService.refreshPrices(req.params.id, { roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null });
+  const summary = revision.$locals.recalcSummary || {};
+  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  data.recalcSummary = summaryForRole(summary, req.commercialRoles);
+  data.refresh = { missingItems: summary.missingItems || [], cheaperQuotes: summary.cheaperQuotes || [], approvalsReset: summary.approvalsReset || [] };
+  // Cheaper quotes are prices: named for the cost roles only (summaryForRole strips them otherwise).
+  if (!canSeeCosts(req.commercialRoles)) data.refresh.cheaperQuotes = data.refresh.cheaperQuotes.map(q => ({ component: q.component }));
+  const parts = [`Prices refreshed on revision ${revision.revisionNumber}`];
+  if (data.refresh.missingItems.length) parts.push(`${data.refresh.missingItems.length} line(s) lost their Price Book item: ${data.refresh.missingItems.map(m => m.component).join(', ')}`);
+  if (data.refresh.cheaperQuotes.length) parts.push(`${data.refresh.cheaperQuotes.length} override line(s) have a cheaper valid quote`);
+  res.status(200).json(apiResponse(`${parts.join(' - ')}.`, true, data));
+});
+
+/**
  * Part A3: PATCH /commercial/revisions/:id/line-pricing { lines: [{ component, categoryAdditionPct?,
  * discountPct? }] } (fractions). MD, BDM, Sales Engineer, Technical Engineer (PROJECT_TAB_MATRIX
  * .boqMarkup). Re-prices the revision in place, resets its sign-offs, and answers with the revision

@@ -255,18 +255,20 @@ maybeTest('supplier upload preview warns (never blocks) when a New row reuses an
     rows: [row('Jinko', 'jkm475m 7rl3', '475W'), row('Jinko Solar', 'JKM475M-7RL3', 'x'), row('Nobody', 'ZZ-UNIQUE-1', '')],
   });
   const seeded = await MaterialItem.findOne({ category: 'PV Modules', model: 'JKM475M-7RL3' }).lean();
-  assert.deepEqual(rows.map(r => r.status), ['New', 'New', 'New'], JSON.stringify(rows.map(r => r.errors)));
+  // A4 (30 Nov 2026): row 2 has the existing item's brand, model and rating (only the spec text differs) -
+  // it is matched to that item (Update) instead of creating a duplicate; the other two are New.
+  assert.deepEqual(rows.map(r => r.status), ['New', 'Update', 'New'], JSON.stringify(rows.map(r => r.errors)));
+  assert.equal(rows[1].matchedBy, 'brand+model+rating');
   // the check never changes a row's status: the exact existing item is still an Update (no warning),
   // a row with an error is still an Error
   const [sb, sm, ss] = seeded.key.split('|').map(x => x.trim());
   const { rows: other } = await buildPreview({ supplier, headers, mapping, validityDate: null, rows: [row(sb, sm, ss), { ...row('Jinko', 'JKM475M-7RL3', 'y'), Price: '' }] });
   assert.deepEqual(other.map(r => r.status), ['Update', 'Error'], JSON.stringify(other));
   assert.deepEqual(other.map(r => r.warnings), [[], []]);
-  // a New row whose model matches an existing item (case/space/punctuation-insensitive), with that item's key
+  // the matched row says which item it updates; a New row whose model matches an existing item under
+  // another brand is warned with that item's key
   assert.ok(rows[0].warnings.some(w => w.includes(seeded.key)), JSON.stringify(rows[0].warnings));
-  // a second New row with the same model in the same file is pointed at the first one
-  assert.ok(rows[1].warnings.some(w => w.includes(seeded.key)));
-  assert.ok(rows[1].warnings.some(w => /Row 2 has the same model/.test(w)), JSON.stringify(rows[1].warnings));
+  assert.ok(rows[1].warnings.some(w => w.includes(seeded.key)), JSON.stringify(rows[1].warnings));
   // an unrelated model: no warning; warnings never turn a row into an error
   assert.deepEqual(rows[2].warnings, []);
   assert.ok(rows.every(r => r.errors.length === 0));

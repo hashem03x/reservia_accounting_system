@@ -8,16 +8,19 @@
 - Pre-existing staged files that must NEVER be committed: `analytics.png`, `frontend/src/pages/outer/components/o-auth.tsx`, the Arabic-named CSV at the repo root. Always commit with explicit paths.
 
 ## Current phase
-Phases 0-4, 7-8, the Cash module and the HR Martyrs Fund change are done and pushed. Next: Phase 5 - Price Book (A4).
+ALL phases (0-10) are done and pushed (1 Dec 2026). Read RESERVIA_IMPLEMENTATION_FINAL_REPORT.md first: go-live admin steps (section 3), MD decisions pending (section 4), known limitations (section 5).
 
 ## Completed in the last session
+- Phases 5-6 (A4/A5): merge tool, brand+model+rating upload matching, lowest valid price across equivalent items (D-5), Refresh prices, technical data (Edit dialog, upload columns, bulk upload), Approved for pricing, supplier Delete, rollback lock + progress, Loading, vendor choice keeps edits, missing items named (D-15..D-17). Tests priceBookA4A5 8/8, price-list-rollback 2/2.
+- Phase 9 full regression (no new failures) and Phase 10 final report.
+- HR Employee payroll report; WHT on vendor expenses.
 - Phase 4 (A3 + D10): per-line category addition / discount with unit selling price and line selling total, Pricing tab removed, price summary under the BOQ (selling roles), line re-pricing endpoint (in place, resets sign-offs), policy levers locked to Pricing Configuration, below-cost → MD sign-off, per-person limits (blank). Decisions D-13, D-14. Tests linePricing 8/8, boq-line-pricing 3/3; superseded expectations in dealEnginePermissions updated.
 - HR: Martyrs Fund 0.05% of gross wages (new key `martyrsFundPct`), own journal row, reduces Net salaries payable; test hrPostToErpMartyrs (local Mongo only).
 - Phase 3 Hybrid (A2): CRM lead `systemType` (form, edit, filter, list column, export, dashboard), lead system type -> Deal Engine category (`sectorForLead`), category `Hybrid` with code `HYB-NNNNNN`, manual Hybrid BOQ (`boqService.runHybrid` - Price Book picks + typed quantities + balance-of-system lines, no sizing, no feasibility, missing price refused), proposal wording, ERP `Project.systemType` from the Won deal. Tests: `server/test/commercial/hybridLifecycle.test.js` 7/7, frontend `hybrid-form.test.tsx` 3/3. Decision D-12.
 - Go-live note for an admin: create the ERP Sector "Hybrid" before the first Hybrid Won (handoff section 18).
 
 ## What remains
-Phases 5, 6, 9, 10 (handoff section 2).
+No phase remains. Possible next work (only on request): rewrite the pre-existing failing tests that encode superseded rules (handoff section 13); WHT rates in PO invoice import and Sales Orders; Hybrid sizing once rules are approved; the SUP-0001..0007 wipe once the MD decides.
 
 ## Files to inspect first
 1. `RESERVIA_IMPLEMENTATION_HANDOFF.md` (sections 1, 2, 11, 20)
@@ -36,7 +39,7 @@ cd frontend && npx tsc -b && npm run build && npm run test:unit && npm run test:
 ```
 
 ## Exact next task
-Phase 5 (A4, Price Book): decide D-4 (item key vs _id in dropdowns) and D-5 (lowest valid price across items matching category + rating); MD merge tool for duplicate items; upload matching on brand + model + rating with likely duplicates shown in the preview; Refresh prices button (AUTO vs OVERRIDE lines, flag a cheaper quote); technical data fields in the Edit dialog and the template/bulk upload; "Approved for pricing" (MD, per item / per upload, category whitelist). Read spec Part A4 first (non-layout pdftotext).
+None open. Wait for the user. Do not run the supplier wipe or any destructive cleanup without the MD's explicit approval.
 
 ## Known issues – do not repeat
 - Never run `server.js` or `server/scripts/*` locally: backend `.env` is PRODUCTION and loads with override.

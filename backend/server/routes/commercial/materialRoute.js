@@ -19,8 +19,11 @@ router.post('/workbook-import/preview', workbook, materialController.previewWork
 router.post('/workbook-import/apply', workbook, materialController.applyWorkbookImport);
 router.get('/erp-products/status', materialController.erpProductsStatus);
 router.post('/erp-products', materialController.createErpProducts);
+router.post('/merge', materialController.mergeMaterials);
+router.post('/technical-data', workbook, materialController.importTechnicalData);
 router.route('/').get(materialController.listMaterials).post(materialController.createMaterial);
 router.route('/:id').get(materialController.getMaterial).patch(materialController.updateMaterial);
 router.patch('/:id/archive', materialController.archiveMaterial);
+router.patch('/:id/approved-for-pricing', materialController.setApprovedForPricing);
 
 module.exports = router;

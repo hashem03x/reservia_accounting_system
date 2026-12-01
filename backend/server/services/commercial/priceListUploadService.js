@@ -13,6 +13,8 @@ const { engineSettings } = require('./dealEngineSettings');
 const { assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 const { canonicalMaterialKey, canonicalizePart } = require('../../utils/commercial/materialKey');
 const { normalizeUnit } = require('./supplierPricing');
+const { ENGINE_SPECS, missingSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
+const { ratingOf } = require('../../utils/commercial/itemRating');
 
 // Deal Engine C21-C24 / Spec Part 2 section 5 - supplier price list upload. Nothing is written to the
 // Price Book without a preview; the confirm writes only the rows shown as Update (and New rows the
@@ -190,7 +192,7 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
 
   const config = await pricingConfigService.getActiveConfig();
   const fx = engineSettings(config).fxRatesEgp || {};
-  const items = await MaterialItem.find({ archived: false }).select('key keyNorm category model unit unitPrice currency supplierPrices status').lean();
+  const items = await MaterialItem.find({ archived: false }).select('key keyNorm category brand model spec unit unitPrice currency supplierPrices status attrs n1').lean();
   // 2026 QA fix: matched by the canonical key (utils/commercial/materialKey.js - case, whitespace,
   // punctuation and common unit-format insensitive), not a bare lowercase/trim of the display
   // `key` string, so "SUN2000-60KTL-M0"/"60 kW" and "sun2000 60ktl m0"/"60kw" resolve to the SAME
@@ -211,6 +213,32 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
     byModel.get(mk).push(it.key);
   }
   const newByModel = new Map();
+  // A4 (30 Nov 2026): "Supplier uploads match on brand + model + rating, not exact text, and show
+  // likely duplicates in the preview" - items by category + brand + model, and by category + brand.
+  const byBrandModel = new Map();
+  const byBrand = new Map();
+  for (const it of items) {
+    const bm = `${it.category}|${canonicalizePart(it.brand)}|${canonicalizePart(it.model)}`;
+    if (!byBrandModel.has(bm)) byBrandModel.set(bm, []);
+    byBrandModel.get(bm).push(it);
+    const b = `${it.category}|${canonicalizePart(it.brand)}`;
+    if (!byBrand.has(b)) byBrand.set(b, []);
+    byBrand.get(b).push(it);
+  }
+  /** An item's rated value in the upload's rated unit (RATED), else its rating (itemRating.js), else null. */
+  const itemRated = it => {
+    const attr = RATED_ATTR[RATED[it.category]];
+    const v = attr ? (it.attrs && it.attrs[attr]) ?? it.n1 : null;
+    if (typeof v === 'number' && v > 0) return v;
+    const rt = ratingOf(it);
+    return rt && rt !== 'any' ? rt.value : null;
+  };
+  const sameRating = (a, b) => a != null && b != null && Math.abs(a - b) < 1e-9;
+  // Technical-data columns (A4 "extra columns in the supplier template"): every column not mapped to
+  // a template field, read per row for the row's category (by field key, label or "label (unit)").
+  const mappedHeaders = Object.values(mapping).filter(Boolean);
+  // eslint-disable-next-line global-require
+  const { techDataFromRow } = require('./priceBookAdminService');
 
   const out = rows.map((row, i) => {
     const errors = [];
@@ -264,7 +292,25 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
     const minQuantity = toNumber(get(row, 'minQuantity'));
     const rowValidity = toDate(get(row, 'validityDate')) || validityDate || null;
 
-    const item = brand && model ? byKey.get(nk) : null;
+    let item = brand && model ? byKey.get(nk) : null;
+    let matchedBy = item ? 'key' : null;
+    const matchWarnings = [];
+    if (!item && brand && model && category && !errors.length) {
+      const sameBM = byBrandModel.get(`${category}|${canonicalizePart(brand)}|${canonicalizePart(model)}`) || [];
+      const rated = toNumber(get(row, 'ratedValue'));
+      const byRating = rated != null ? sameBM.filter(it => sameRating(itemRated(it), rated)) : [];
+      const pickOne = byRating.length === 1 ? byRating[0] : rated == null && sameBM.length === 1 ? sameBM[0] : null;
+      if (pickOne) {
+        item = pickOne;
+        matchedBy = rated != null ? 'brand+model+rating' : 'brand+model';
+        matchWarnings.push(`Matched to the existing item "${pickOne.key}" on brand + model${rated != null ? ' + rating' : ''} (the file's text differs) - this price updates that item.`);
+      } else if (sameBM.length > 1) {
+        matchWarnings.push(`${sameBM.length} Price Book items share this brand and model (${sameBM.slice(0, 3).map(it => `"${it.key}"`).join(', ')}) - give the rated value to match one, or merge them first (Materials -> Merge).`);
+      }
+    }
+    // Technical data in extra columns, for the row's category.
+    const techRaw = category ? techDataFromRow(category, row, mappedHeaders) : {};
+    const tech = Object.keys(techRaw).length ? cleanSpecPatch(category, techRaw) : { attrs: {}, errors: [] };
     if (item && item.category !== category && category) errors.push(`Category "${category}" differs from the Price Book item's "${item.category}"`);
     const previous = item ? (item.supplierPrices || []).find(sp => String(sp.supplier) === String(supplier._id)) : null;
     const current = previous ? previous.unitPrice : item ? item.unitPrice : null;
@@ -274,7 +320,12 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
     else if (!item) status = 'New';
     else if (previous && Math.abs(previous.unitPrice - egp) < 0.005 && String(previous.validUntil || '') === String(rowValidity || '') && previous.availability === availability) status = 'Unchanged';
     else status = 'Update';
-    const warnings = [];
+    const warnings = [...matchWarnings, ...tech.errors.map(e => `Technical data: ${e}`)];
+    if (status === 'New' && brand && category) {
+      const ratedNew = toNumber(get(row, 'ratedValue'));
+      const sameBrand = (byBrand.get(`${category}|${canonicalizePart(brand)}`) || []).filter(it => ratedNew == null || sameRating(itemRated(it), ratedNew));
+      if (sameBrand.length) warnings.push(`Possible duplicate of ${sameBrand.slice(0, 3).map(it => `"${it.key}"`).join(', ')} (same brand${ratedNew != null ? ' and rating' : ''}) - if it is the same product, correct the file or merge the items.`);
+    }
     if (status === 'New') {
       const mk = `${category}|${canonicalizePart(model)}`;
       const existing = byModel.get(mk) || [];
@@ -290,7 +341,8 @@ async function buildPreview({ supplier, headers, rows, mapping, validityDate, he
       rowNo: headerRowNo + 1 + i, key, itemId: item ? item._id : null, category, brand, model, spec, unit,
       price, currency, fxRate: rate, egp, current, currentSource: previous ? 'this supplier' : item ? 'Price Book' : null, changePct,
       availability, leadTimeDays, minQuantity, ratedValue, ratedUnit: ratedUnitNeeded || ratedUnit || null, validUntil: rowValidity,
-      status, errors, warnings, unitGiven,
+      status, errors, warnings, unitGiven, matchedBy,
+      techData: Object.keys(tech.attrs).length ? tech.attrs : null,
     };
   });
   const summary = out.reduce((s, r) => ({ ...s, [r.status]: (s[r.status] || 0) + 1 }), { total: out.length });
@@ -369,9 +421,12 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
         // New items carry the rated value only; electrical data must be completed before the engine
         // sizes with them, so they start as PLACEHOLDER (kept out of the engine catalogs).
         // eslint-disable-next-line no-await-in-loop
+        const attrs = { ...(attr ? { [attr]: row.ratedValue } : {}), ...(row.techData || {}) };
+        // A4: complete technical data in the file's extra columns makes the new item usable at once.
+        const complete = !!ENGINE_SPECS[row.category] && !missingSpecs(row.category, attrs).length && !!row.techData;
         item = await MaterialItem.create({
-          category: row.category, brand: row.brand, model: row.model, spec: row.spec, unit: row.unit, n1: row.ratedValue ?? null, attrs: attr ? { [attr]: row.ratedValue } : {},
-          unitPrice: row.egp, currency: 'EGP', status: 'PLACEHOLDER', sourceWorkbook: `Supplier upload ${supplier.code}`, sourceSheet: upload.fileName, key: row.key, supplierPrices: [entry], createdBy: user._id,
+          category: row.category, brand: row.brand, model: row.model, spec: row.spec, unit: row.unit, n1: row.ratedValue ?? null, attrs,
+          unitPrice: row.egp, currency: 'EGP', status: complete ? 'Available' : 'PLACEHOLDER', sourceWorkbook: `Supplier upload ${supplier.code}`, sourceSheet: upload.fileName, key: row.key, supplierPrices: [entry], createdBy: user._id,
         });
       } else {
         // eslint-disable-next-line no-await-in-loop
@@ -384,6 +439,15 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
         }
         item.supplierPrices.push(entry);
         item.priceHistory.push({ price: row.egp, currency: 'EGP', effectiveDate: checkedAt, changedBy: user._id });
+        // A4: technical data from the file fills only what the item does not have yet (never overwrites).
+        if (row.techData) {
+          const fill = Object.fromEntries(Object.entries(row.techData).filter(([k]) => item.attrs == null || item.attrs[k] == null));
+          if (Object.keys(fill).length) {
+            item.attrs = { ...(item.attrs || {}), ...fill };
+            if (item.status === 'PLACEHOLDER' && ENGINE_SPECS[item.category] && !missingSpecs(item.category, item.attrs).length) item.status = 'Available';
+            item.markModified('attrs');
+          }
+        }
         // eslint-disable-next-line no-await-in-loop
         await item.save();
       }
@@ -411,42 +475,101 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
   return upload;
 }
 
-async function revertChanges(changes) {
-  for (const c of [...changes].reverse()) {
-    if (c.created) {
-      // eslint-disable-next-line no-await-in-loop
-      await MaterialItem.deleteOne({ _id: c.item, supplierPrices: { $size: 1 } });
-      continue;
+/**
+ * Restores the Price Book as it was before `changes` (newest first): this supplier's entry is
+ * removed and its previous entry (if any) put back; an item the upload created is deleted when only
+ * this supplier priced it. Written in batches (bulkWrite) - a rollback of ~475 prices used to save
+ * each item one by one and took minutes. Idempotent, so an interrupted rollback can simply run again.
+ * A4 merge tool: a change recorded on an item later merged into another is applied to the kept item.
+ * `onProgress(done, total)` is called after each batch.
+ */
+async function revertChanges(changes, { onProgress = null, batchSize = 50 } = {}) {
+  const list = [...changes].reverse();
+  // Merged items: the upload's item id -> the kept item's id (one read for the whole list).
+  const ids = [...new Set(list.map(c => String(c.item)))];
+  const docs = await MaterialItem.find({ _id: { $in: ids } }).select('_id archived mergedInto').lean();
+  const keptKeys = [...new Set(docs.filter(d => d.archived && d.mergedInto).map(d => d.mergedInto))];
+  const kept = keptKeys.length ? await MaterialItem.find({ key: { $in: keptKeys }, archived: false }).select('_id key').lean() : [];
+  const keptByKey = new Map(kept.map(k => [k.key, k._id]));
+  const target = new Map(docs.map(d => [String(d._id), d.archived && d.mergedInto ? keptByKey.get(d.mergedInto) || d._id : d._id]));
+  let done = 0;
+  for (let i = 0; i < list.length; i += batchSize) {
+    const ops = [];
+    for (const c of list.slice(i, i + batchSize)) {
+      const itemId = target.get(String(c.item)) || c.item;
+      const supplierId = c.after && c.after.supplier;
+      const merged = String(itemId) !== String(c.item);
+      if (c.created && !merged) {
+        ops.push({ deleteOne: { filter: { _id: itemId, supplierPrices: { $size: 1 } } } });
+        // Priced by another supplier since: keep the item, remove only this supplier's price.
+        ops.push({ updateOne: { filter: { _id: itemId }, update: { $pull: { supplierPrices: { supplier: supplierId } } } } });
+        continue;
+      }
+      ops.push({ updateOne: { filter: { _id: itemId }, update: { $pull: { supplierPrices: { supplier: supplierId } } } } });
+      if (c.before) ops.push({ updateOne: { filter: { _id: itemId }, update: { $push: { supplierPrices: c.before } } } });
     }
     // eslint-disable-next-line no-await-in-loop
-    const item = await MaterialItem.findById(c.item);
-    if (!item) continue;
-    const supplierId = String(c.after.supplier);
-    item.supplierPrices = item.supplierPrices.filter(sp => String(sp.supplier) !== supplierId);
-    if (c.before) item.supplierPrices.push(c.before);
+    if (ops.length) await MaterialItem.bulkWrite(ops, { ordered: true });
+    done = Math.min(list.length, i + batchSize);
     // eslint-disable-next-line no-await-in-loop
-    await item.save();
+    if (onProgress) await onProgress(done, list.length);
   }
 }
 
-/** C21: rollback restores the previous prices for THIS upload only. */
-async function rollbackUpload(uploadId, { user, role, roles }) {
+// A rollback that stopped reporting progress this long ago (server restart mid-run) may be started again.
+const ROLLBACK_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * C21 / A5: rollback restores the previous prices for THIS upload only. The upload is claimed
+ * atomically (confirmed -> rollingBack) so a second click, a second tab or a reload while it runs can
+ * never start it again (one upload was rolled back twice on 29 Nov); the work runs in the background
+ * and writes its progress on the upload (`rollback.done / total`), which the page polls. `wait`
+ * (tests and internal callers) runs it to the end before returning.
+ */
+async function rollbackUpload(uploadId, { user, role, roles }, { wait = true } = {}) {
   assertEditor(roles || [role]);
   if (!mongoose.isValidObjectId(uploadId)) throw new ApiError('Invalid upload id.', 400);
   const upload = await Upload.findById(uploadId);
   if (!upload) throw new ApiError('Upload not found.', 404);
-  if (upload.status !== 'confirmed') throw new ApiError('Only a confirmed upload can be rolled back.', 400);
+  const stale = upload.status === 'rollingBack' && (!upload.rollback?.heartbeatAt || Date.now() - new Date(upload.rollback.heartbeatAt).getTime() > ROLLBACK_STALE_MS);
+  if (upload.status === 'rollingBack' && !stale) throw new ApiError(`"${upload.fileName}" is already being rolled back (${upload.rollback?.done || 0} of ${upload.rollback?.total || upload.changes.length}).`, 409);
+  if (upload.status !== 'confirmed' && !stale) throw new ApiError('Only a confirmed upload can be rolled back.', 400);
   // A later upload from the same supplier that changed the same items wins - refuse to undo under it.
-  const later = await Upload.findOne({ supplier: upload.supplier, status: 'confirmed', confirmedAt: { $gt: upload.confirmedAt }, 'changes.itemKey': { $in: upload.changes.map(c => c.itemKey) } }).select('fileName').lean();
+  const later = await Upload.findOne({ supplier: upload.supplier, status: { $in: ['confirmed', 'rollingBack'] }, confirmedAt: { $gt: upload.confirmedAt }, 'changes.itemKey': { $in: upload.changes.map(c => c.itemKey) } }).select('fileName').lean();
   if (later) throw new ApiError(`A later upload ("${later.fileName}") changed the same items - roll that one back first.`, 409);
-  await revertChanges(upload.changes);
-  upload.status = 'rolledBack';
-  upload.rolledBackBy = user._id;
-  upload.rolledBackAt = new Date();
-  await upload.save();
-  await flagOpenRevisions(upload.changes.map(c => ({ key: c.itemKey, model: c.itemKey.split(' | ')[1] || '' })));
-  await Supplier.updateOne({ _id: upload.supplier }, { $push: { notes: { by: user._id, byName: user.name || null, kind: 'upload', text: `Price list "${upload.fileName}" rolled back (${upload.changes.length} price(s) restored).`, at: new Date() } } });
-  return upload;
+
+  const now = new Date();
+  const claim = await Upload.findOneAndUpdate(
+    { _id: upload._id, status: upload.status, ...(stale ? { 'rollback.heartbeatAt': upload.rollback?.heartbeatAt ?? null } : {}) },
+    { $set: { status: 'rollingBack', rollback: { total: upload.changes.length, done: 0, startedAt: now, heartbeatAt: now, by: user._id, byName: user.name || null, error: null } } },
+    { new: true }
+  );
+  if (!claim) throw new ApiError('This upload is already being rolled back - refresh the page.', 409);
+
+  const work = async () => {
+    try {
+      await revertChanges(claim.changes, { onProgress: (done, total) => Upload.updateOne({ _id: claim._id }, { $set: { 'rollback.done': done, 'rollback.total': total, 'rollback.heartbeatAt': new Date() } }) });
+      await flagOpenRevisions(claim.changes.map(c => ({ key: c.itemKey, model: c.itemKey.split(' | ')[1] || '' })));
+      await Supplier.updateOne({ _id: claim.supplier }, { $push: { notes: { by: user._id, byName: user.name || null, kind: 'upload', text: `Price list "${claim.fileName}" rolled back (${claim.changes.length} price(s) restored).`, at: new Date() } } });
+      // eslint-disable-next-line global-require
+      await require('../system/auditService').record({ user: { _id: user._id, name: user.name, email: user.email }, role: (roles || [role])[0] || null, module: 'COMMERCIAL', entity: 'PriceListUpload', entityId: claim._id, entityLabel: claim.fileName, action: 'upload.rollback', before: { status: 'confirmed' }, after: { status: 'rolledBack', prices: claim.changes.length } });
+      // Last: the status the page waits for.
+      await Upload.updateOne({ _id: claim._id }, { $set: { status: 'rolledBack', rolledBackBy: user._id, rolledBackAt: new Date(), 'rollback.done': claim.changes.length, 'rollback.heartbeatAt': new Date() } });
+    } catch (err) {
+      // Back to confirmed with the reason - the rollback is idempotent and can be started again.
+      await Upload.updateOne({ _id: claim._id }, { $set: { status: 'confirmed', 'rollback.error': String(err.message || err).slice(0, 300) } }).catch(() => {});
+      if (wait) throw err;
+      console.error(`[Deal Engine] rollback of upload ${claim._id} failed: ${err.message}`);
+    }
+  };
+  if (wait) {
+    await work();
+    return Upload.findById(claim._id);
+  }
+  setImmediate(() => {
+    work();
+  });
+  return claim;
 }
 
 /**
@@ -533,6 +656,14 @@ async function withSupplier(uploads) {
   });
 }
 
+/** A5: what the rollback progress poll needs - no rows, no changes. */
+async function uploadStatus(uploadId) {
+  if (!mongoose.isValidObjectId(uploadId)) throw new ApiError('Invalid upload id.', 400);
+  const u = await Upload.findById(uploadId).select('fileName status rollback rolledBackAt changes.itemKey approvedForPricing').lean();
+  if (!u) throw new ApiError('Upload not found.', 404);
+  return { _id: u._id, fileName: u.fileName, status: u.status, prices: (u.changes || []).length, rollback: u.rollback || null, rolledBackAt: u.rolledBackAt || null, approvedForPricing: u.approvedForPricing || null };
+}
+
 async function listUploads(supplierId) {
   const uploads = await Upload.find({ supplier: supplierId }).select('-rows').sort({ createdAt: -1 }).limit(50).lean();
   return withSupplier(uploads);
@@ -545,4 +676,4 @@ async function getUpload(uploadId) {
   return (await withSupplier([u]))[0];
 }
 
-module.exports = { pricesBoq, toNumber, normalizeHeader, findHeaderRow, currencyFromHeader, previewUpload, confirmUpload, rollbackUpload, applyPercentageDiscount, listUploads, getUpload, readFile, proposeMapping, buildPreview, flagOpenRevisions, FIELDS, RATED };
+module.exports = { uploadStatus, revertChanges, pricesBoq, toNumber, normalizeHeader, findHeaderRow, currencyFromHeader, previewUpload, confirmUpload, rollbackUpload, applyPercentageDiscount, listUploads, getUpload, readFile, proposeMapping, buildPreview, flagOpenRevisions, FIELDS, RATED };

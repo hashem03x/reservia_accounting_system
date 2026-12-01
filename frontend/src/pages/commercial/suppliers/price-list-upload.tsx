@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import dayjs from "dayjs";
-import { Alert, Badge, Button, FileInput, Modal, NumberInput, Select, Table, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, FileInput, Modal, NumberInput, Progress, Select, Table, TextInput } from "@mantine/core";
+import { useSystemAccess } from "@/context/SystemAccessContext";
 import errorMessage from "@/utils/helpers/error-message";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
@@ -30,6 +31,14 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
   const [discountPct, setDiscountPct] = useState<number | "">("");
   // An earlier upload's stored rows (View) - supplier, quoted price, EGP price and errors per row.
   const [viewing, setViewing] = useState<Upload | null>(null);
+  const { systems } = useSystemAccess();
+  const isMd = systems?.COMMERCIAL?.role === "md";
+  // A5: "Upload history shows 'No uploads yet' while loading" - a loading state of its own.
+  const [historyLoading, setHistoryLoading] = useState(true);
+  // A5: roll back asks first (file name, number of prices) and then shows its progress, locked.
+  const [confirmRb, setConfirmRb] = useState<Upload | null>(null);
+  const [progress, setProgress] = useState<Record<string, { done: number; total: number }>>({});
+  const [confirmApprove, setConfirmApprove] = useState<Upload | null>(null);
 
   async function view(id: string) {
     setBusy(`view-${id}`);
@@ -49,8 +58,48 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
       setHistory(res.data as Upload[]);
     } catch {
       /* history is informative only */
+    } finally {
+      setHistoryLoading(false);
     }
   }
+
+  // Polls every running rollback (also one found running after a page reload) until it finishes.
+  const running = history.filter((h) => h.status === "rollingBack").map((h) => h._id).join(",");
+  useEffect(() => {
+    if (!running) return;
+    let stop = false;
+    const tick = async () => {
+      const ids = running.split(",");
+      let anyDone = false;
+      for (const id of ids) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await privateRequest({ url: `commercial/suppliers/price-lists/${id}/status`, language });
+          const st = res.data as { status: string; prices: number; rollback: { done: number; total: number; error?: string | null } | null };
+          if (st.rollback) setProgress((p) => ({ ...p, [id]: { done: st.rollback!.done, total: st.rollback!.total || st.prices } }));
+          if (st.status !== "rollingBack") {
+            anyDone = true;
+            if (st.status === "confirmed" && st.rollback?.error) setMessage({ ok: false, text: st.rollback.error });
+            if (st.status === "rolledBack") setMessage({ ok: true, text: translate(`Rolled back: ${st.prices} earlier price(s) restored.`, `تم التراجع: استعادة ${st.prices} سعر سابق.`) });
+          }
+        } catch {
+          /* keep polling */
+        }
+      }
+      if (stop) return;
+      if (anyDone) {
+        loadHistory();
+        onChanged();
+      }
+    };
+    tick();
+    const t = window.setInterval(tick, 1500);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running]);
   useEffect(() => {
     loadHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -112,9 +161,26 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
   }
 
   async function rollback(id: string) {
+    setConfirmRb(null);
     setBusy(`rb-${id}`);
     try {
       const res = await privateRequest({ url: `commercial/suppliers/price-lists/${id}/rollback`, method: "POST", language });
+      setMessage({ ok: true, text: res.message });
+      // Locked at once: the row switches to the running state and its progress is polled.
+      setHistory((prev) => prev.map((h) => (h._id === id ? { ...h, status: "rollingBack" } : h)));
+    } catch (e) {
+      setMessage({ ok: false, text: errorMessage(e) });
+      loadHistory();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function approveForPricing(id: string) {
+    setConfirmApprove(null);
+    setBusy(`ap-${id}`);
+    try {
+      const res = await privateRequest({ url: `commercial/suppliers/price-lists/${id}/approve-for-pricing`, method: "POST", language });
       setMessage({ ok: true, text: res.message });
       loadHistory();
       onChanged();
@@ -235,7 +301,9 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
         )}
 
         <h4 className="mt-2 text-sm font-semibold">{translate("Upload history", "سجل الرفع")}</h4>
-        {!history.length ? (
+        {historyLoading ? (
+          <p className="text-xs text-gray-500" data-testid="price-list-history-loading">{translate("Loading...", "جاري التحميل...")}</p>
+        ) : !history.length ? (
           <p className="text-xs text-gray-500">{translate("No uploads yet.", "لا يوجد رفع بعد.")}</p>
         ) : (
           <div className="overflow-x-auto">
@@ -268,9 +336,22 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
                     <Table.Td>{dayjs(h.createdAt).format("DD MMM YYYY HH:mm")}</Table.Td>
                     <Table.Td>{h.uploadedByName || "-"}</Table.Td>
                     <Table.Td>
-                      <Badge size="sm" variant="light" color={h.status === "confirmed" ? "teal" : h.status === "rolledBack" ? "orange" : "gray"}>
-                        {h.status === "previewed" ? translate("not confirmed", "لم يؤكد") : h.status}
+                      <Badge size="sm" variant="light" color={h.status === "confirmed" ? "teal" : h.status === "rolledBack" ? "orange" : h.status === "rollingBack" ? "blue" : "gray"}>
+                        {h.status === "previewed" ? translate("not confirmed", "لم يؤكد") : h.status === "rollingBack" ? translate("rolling back", "جاري التراجع") : h.status}
                       </Badge>
+                      {h.approvedForPricing && (
+                        <Badge size="xs" color="grape" variant="light" ml={4}>
+                          {translate("approved for pricing", "معتمد للتسعير")}
+                        </Badge>
+                      )}
+                      {h.status === "rollingBack" && (
+                        <div className="mt-1 w-40" data-testid="price-list-rollback-progress">
+                          <Progress size="sm" value={progress[h._id] && progress[h._id].total ? (progress[h._id].done / progress[h._id].total) * 100 : 5} animated />
+                          <span className="text-[10px] text-gray-500">
+                            {progress[h._id] ? `${progress[h._id].done} / ${progress[h._id].total}` : translate("starting...", "يبدأ...")}
+                          </span>
+                        </div>
+                      )}
                     </Table.Td>
                     <Table.Td className="text-right" data-testid="price-list-history-imported">
                       {h.counts?.imported ?? h.changes?.length ?? 0}
@@ -285,8 +366,13 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
                             {translate("View", "عرض")}
                           </Button>
                         )}
+                        {isMd && h.status === "confirmed" && !h.approvedForPricing && h.kind !== "discount" && (
+                          <Button size="compact-xs" variant="subtle" color="grape" loading={busy === `ap-${h._id}`} onClick={() => setConfirmApprove(h)} data-testid="price-list-approve">
+                            {translate("Approve for pricing", "اعتماد للتسعير")}
+                          </Button>
+                        )}
                         {canEdit && h.status === "confirmed" && (
-                          <Button size="compact-xs" variant="subtle" color="orange" loading={busy === `rb-${h._id}`} onClick={() => rollback(h._id)}>
+                          <Button size="compact-xs" variant="subtle" color="orange" loading={busy === `rb-${h._id}`} disabled={!!busy} onClick={() => setConfirmRb(h)} data-testid="price-list-rollback">
                             {translate("Roll back", "تراجع")}
                           </Button>
                         )}
@@ -298,6 +384,44 @@ export default function PriceListUpload({ supplierId, canEdit, onChanged }: { su
             </Table>
           </div>
         )}
+        <Modal opened={!!confirmRb} onClose={() => setConfirmRb(null)} title={translate("Roll back this upload?", "التراجع عن هذا الرفع؟")} data-testid="price-list-rollback-confirm">
+          {confirmRb && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm">
+                <b>{confirmRb.fileName}</b> - {confirmRb.counts?.imported ?? confirmRb.changes?.length ?? 0} {translate("price(s)", "سعر")}.
+              </p>
+              <p className="text-sm">{translate("This restores the earlier prices. It runs in the background; the progress shows here and the upload stays locked until it finishes.", "هذا يعيد الأسعار السابقة. يعمل في الخلفية؛ يظهر التقدم هنا ويبقى الرفع مقفلاً حتى ينتهي.")}</p>
+              <div className="flex justify-end gap-2">
+                <Button variant="default" onClick={() => setConfirmRb(null)}>
+                  {translate("Cancel", "إلغاء")}
+                </Button>
+                <Button color="orange" onClick={() => rollback(confirmRb._id)} data-testid="price-list-rollback-go">
+                  {translate("Roll back", "تراجع")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
+        <Modal opened={!!confirmApprove} onClose={() => setConfirmApprove(null)} title={translate("Approve this upload for pricing?", "اعتماد هذا الرفع للتسعير؟")}>
+          {confirmApprove && (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm">
+                {translate(
+                  `The engine may then use the prices in "${confirmApprove.fileName}" with the minimum data (rated value and unit). Allowed for breakers, MC4, lugs, trays, accessories, mounting, pumps, motors, pipes and well accessories - refused for PV modules, inverters, batteries and AC cable.`,
+                  `يمكن للمحرك عندها استخدام أسعار "${confirmApprove.fileName}" بالحد الأدنى من البيانات. مسموح للقواطع وموصلات MC4 والأطراف والحوامل والإكسسوارات والهياكل والمضخات والمحركات والمواسير - مرفوض للألواح والعواكس والبطاريات وكابل AC.`
+                )}
+              </p>
+              <div className="flex justify-end gap-2">
+                <Button variant="default" onClick={() => setConfirmApprove(null)}>
+                  {translate("Cancel", "إلغاء")}
+                </Button>
+                <Button color="grape" onClick={() => approveForPricing(confirmApprove._id)}>
+                  {translate("Approve for pricing", "اعتماد للتسعير")}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
         <Modal
           opened={!!viewing}
           onClose={() => setViewing(null)}

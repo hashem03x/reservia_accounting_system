@@ -92,7 +92,10 @@ export type PriceListUpload = {
   headers: string[];
   rows?: PreviewRow[];
   summary: Record<string, number>;
-  status: "previewed" | "confirmed" | "rolledBack";
+  status: "previewed" | "confirmed" | "rollingBack" | "rolledBack";
+  // A5: a running rollback's progress (locked while it runs) and the MD's "Approved for pricing" (A4).
+  rollback?: { total: number; done: number; startedAt: string; byName?: string | null; error?: string | null } | null;
+  approvedForPricing?: { at: string; byName?: string | null; items: number } | null;
   uploadedByName: string | null;
   createdAt: string;
   confirmedAt: string | null;
