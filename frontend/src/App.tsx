@@ -199,7 +199,8 @@ export default function App() {
 
           {/* Admin Layout Pages (Pages that require user to be admin or moderator) */}
           <Route element={<AuthGaurd requireLoggedIn={true} />}>
-            <Route element={<RoleGuard allowedRoles={[roles.admin.value, roles.moderator.value, roles.operator.value]} />}>
+            {/* 1 Dec 2026: ERP BDM too (and its legacy name until migrated) - each page then checks its own permission. */}
+            <Route element={<RoleGuard allowedRoles={[roles.admin.value, roles.moderator.value, roles.operator.value, roles.bdm.value, roles.po_drafter.value]} />}>
               {/* Defense in depth: the backend is the real authority (checkUserPermissions/
                   allowedTo now require active ERP membership on every request) - this additionally
                   stops the route tree itself from rendering once membership is revoked, not just
@@ -247,9 +248,11 @@ export default function App() {
                     <Route path={paths.customers} element={<AP_Customers />} />
                     <Route path={paths.customers + "/:id"} element={<AP_Customer />} />
 
-                    {/* Expenses (read) route is not protected by the ResourceGuard component */}
-                    <Route path={paths.expenses} element={<AP_Expenses />} />
-                    <Route path={paths.expenses + "/:id"} element={<AP_Expense />} />
+                    {/* Expenses: only for users the API serves expenses to (1 Dec 2026 - e.g. not the ERP BDM). */}
+                    <Route element={<ResourceGuard resource={resources.expenses} action={actions.read} />}>
+                      <Route path={paths.expenses} element={<AP_Expenses />} />
+                      <Route path={paths.expenses + "/:id"} element={<AP_Expense />} />
+                    </Route>
 
                     <Route element={<ResourceGuard resource={resources.warehouses} action={actions.read} />}>
                       <Route path={paths.warehouses} element={<AP_Warehouses />} />

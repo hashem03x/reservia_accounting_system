@@ -192,13 +192,35 @@ exports.viewerPermission = [
   { resource: 'currencies', actions: ['read'] },
 ];
 
-// Go-live roles matrix, section 5.2/5.6: may create/edit a purchase order DRAFT and see the
-// projects list, nothing else - never purchaseRequisitions:approve (BDM, Sales Engineers,
-// Marketing). Opening/approving a PO is Actions.approve, granted only via role==='admin' (MD).
-exports.poDrafterPermission = [
-  { resource: 'projects', actions: ['read'] },
+// ERP 'bdm' (1 Dec 2026 - replaces 'po_drafter', which was: projects read + purchase order drafts).
+// The normal operations of the three sidebar groups Projects, Sales & Purchasing and Inventory, at the
+// level the existing non-admin roles (moderator / operator) already have - create, read, update; no
+// delete anywhere (admin-only, existing rule). NEVER purchaseRequisitions:approve (opening / approving a
+// purchase order stays the MD's - role 'admin' - and the drafter can never approve their own), and no
+// accounts (chart of accounts, trial balance), cash, journal entries, expenses, reports, users,
+// permissions, HR or settings. Read-only lookups the documents' forms load: advance payments, currencies.
+exports.bdmPermission = [
+  { resource: 'projects', actions: ['create', 'read', 'update'] },
+  { resource: 'salesOrders', actions: ['create', 'read', 'update'] },
+  { resource: 'customers', actions: ['create', 'read', 'update'] },
   { resource: 'purchaseRequisitions', actions: ['create', 'read', 'update'] },
+  { resource: 'purchaseOrders', actions: ['create', 'read', 'update'] },
+  { resource: 'vendors', actions: ['create', 'read', 'update'] },
+  { resource: 'products', actions: ['create', 'read', 'update'] },
+  { resource: 'categories', actions: ['read'] },
+  { resource: 'subcategories', actions: ['read'] },
+  { resource: 'inventories', actions: ['read'] },
+  { resource: 'inventoryTransfers', actions: ['create', 'read'] },
+  { resource: 'warehouses', actions: ['create', 'read', 'update'] },
+  { resource: 'transfers', actions: ['create', 'read'] },
+  { resource: 'movements', actions: ['create', 'read', 'update'] },
+  { resource: 'stock', actions: ['read'] },
+  { resource: 'variants', actions: ['read'] },
+  { resource: 'advancedPayments', actions: ['read'] },
+  { resource: 'currencies', actions: ['read'] },
 ];
+// Legacy name kept only so older imports keep working: 'po_drafter' now means 'bdm' (same permissions).
+exports.poDrafterPermission = exports.bdmPermission;
 
 exports.userPermission = [
   { resource: 'products', actions: ['read'] },

@@ -39,7 +39,8 @@ export interface UserContextProps {
 
 // ============================================================================
 
-export type Role = "admin" | "moderator" | "operator" | "viewer" | "po_drafter" | "user";
+// "po_drafter" is the legacy name of "bdm" (1 Dec 2026) - still readable on an account not yet migrated, never assignable.
+export type Role = "admin" | "moderator" | "operator" | "viewer" | "bdm" | "po_drafter" | "user";
 
 export type Resource =
   | "vendors"

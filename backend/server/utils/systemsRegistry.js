@@ -27,7 +27,10 @@ exports.SYSTEMS = {
     name: 'ERP',
     description: 'Accounting, finance, procurement, projects, and enterprise operations.',
     implemented: true,
-    roles: ['admin', 'moderator', 'operator', 'viewer', 'po_drafter'],
+    // 1 Dec 2026: 'po_drafter' renamed 'bdm'. The old value is a LEGACY role: still accepted for access (an
+    // account not yet migrated is never locked out) but no longer assignable (isValidRoleForSystem).
+    roles: ['admin', 'moderator', 'operator', 'viewer', 'bdm'],
+    legacyRoles: ['po_drafter'],
   },
   // Reservia HR Portal (HR Portal Developer Spec, 11 Nov 2026; roles matrix, go-live Developer
   // Pack section 5.2/5.7). md (everything, approves payroll), hr (HR officer), manager (legacy
@@ -124,4 +127,10 @@ exports.isValidSystemId = id => exports.SYSTEM_IDS.includes(id);
 exports.isValidRoleForSystem = (systemId, role) => {
   const system = exports.SYSTEMS[systemId];
   return !!system && system.roles.includes(role);
+};
+
+/** A role a stored membership may still hold: the assignable roles plus the legacy ones (never reset). */
+exports.isKnownRoleForSystem = (systemId, role) => {
+  const system = exports.SYSTEMS[systemId];
+  return !!system && (system.roles.includes(role) || (system.legacyRoles || []).includes(role));
 };

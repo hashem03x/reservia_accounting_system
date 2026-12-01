@@ -39,7 +39,7 @@
  */
 const mongoose = require('mongoose');
 const { loadEnv, assertDbUriConfigured, assertSafeDatabaseName, assertNotLeopardDatabase, SafetyError } = require('./lib/dbSafety');
-const { SYSTEMS, isValidSystemId, isValidRoleForSystem, SYSTEM_OWNER_ROLES, LEGACY_PLACEHOLDER_ROLE } = require('../utils/systemsRegistry');
+const { SYSTEMS, isValidSystemId, isValidRoleForSystem, isKnownRoleForSystem, SYSTEM_OWNER_ROLES, LEGACY_PLACEHOLDER_ROLE } = require('../utils/systemsRegistry');
 
 const DEFAULT_SYSTEMS = ['CRM', 'COMMERCIAL'];
 const REFUSED_SYSTEMS = { HR: 'HR access (pay data) must never be granted automatically - grant it from Admin -> Users with the right HR role.' };
@@ -100,7 +100,8 @@ function planRestoration({ user, audit = [], systems, explicitRoles = {}, reacti
       items.push({ system, action: 'ambiguous', problem: `${entries.length} membership entries exist for ${system} - fix the duplicates by hand first.` });
       continue;
     }
-    const currentValid = !!current && isValidRoleForSystem(system, current.role);
+    // A legacy role (ERP 'po_drafter', now 'bdm') is still a working role - never "restored" away.
+    const currentValid = !!current && isKnownRoleForSystem(system, current.role);
     if (current && currentValid && isActiveEntry(current)) {
       items.push({ system, action: 'keep', role: current.role, basis: 'valid, active membership - not changed' });
       continue;
@@ -202,7 +203,7 @@ async function restoreSystemAccess({ connect = true, argv = process.argv, log = 
   log(`\nUser: ${user.name} <${user.email}>  active=${user.isActive}  platformAdmin=${user.platformAdmin === true}  ERP role=${user.role}`);
   log('Stored memberships:');
   for (const m of user.systemMemberships || []) {
-    const valid = isValidRoleForSystem(m.system, m.role);
+    const valid = isKnownRoleForSystem(m.system, m.role);
     log(`  ${showEntry(m)}${valid ? '' : `   <-- INVALID role for ${m.system} (valid: ${SYSTEMS[m.system]?.roles.join(', ') || '?'})`}`);
   }
 

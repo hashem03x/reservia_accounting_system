@@ -229,7 +229,8 @@ export function useAdminNavigation(): NavSection[] {
         key: "assetsExpenses",
         title: nav.assetsExpenses,
         items: [
-          { key: "expenses", to: admin(paths.home, paths.expenses), label: pages.expenses, Icon: navIcons.Expenses },
+          // 1 Dec 2026: shown only to users the API serves expenses to (it refuses everyone else).
+          { key: "expenses", to: admin(paths.home, paths.expenses), label: pages.expenses, Icon: navIcons.Expenses, resource: resources.expenses },
           {
             key: "expenseCategories",
             to: admin(paths.expenseCategories),

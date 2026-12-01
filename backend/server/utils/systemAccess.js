@@ -45,7 +45,7 @@ exports.getEffectiveSystemAccess = function getEffectiveSystemAccess(user) {
       // so it never opens the HR Portal (pay data) - it must be re-granted with a real HR role.
       // A global super admin is active on every IMPLEMENTED system regardless of membership - never
       // on a not-yet-implemented one, same "never falsely imply it already exists" rule as everyone.
-      active: system.implemented && (superAdmin || (hasActiveMembership && (!system.requireValidRole || system.roles.includes(membership.role)))),
+      active: system.implemented && (superAdmin || (hasActiveMembership && (!system.requireValidRole || system.roles.includes(membership.role) || (system.legacyRoles || []).includes(membership.role)))),
       hasMembership: hasActiveMembership || superAdmin,
       role: hasActiveMembership ? membership.role : superAdmin ? highestRole : null,
     };

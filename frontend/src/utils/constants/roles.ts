@@ -34,11 +34,20 @@ const roles: LocalizedEntity<Role> = {
       ar: "مشاهد (قراءة فقط)",
     },
   },
+  // 1 Dec 2026: ERP BDM - Projects, Sales & Purchasing and Inventory (replaces "po_drafter").
+  bdm: {
+    value: "bdm",
+    label: {
+      en: "BDM (Business Development Manager)",
+      ar: "مدير تطوير الأعمال",
+    },
+  },
+  // Legacy name of "bdm", shown only on an account the migration has not reached yet; never offered.
   po_drafter: {
     value: "po_drafter",
     label: {
-      en: "Purchase order drafter",
-      ar: "معد أوامر الشراء",
+      en: "BDM (legacy po_drafter)",
+      ar: "مدير تطوير الأعمال (الاسم القديم)",
     },
   },
   user: {
@@ -52,7 +61,8 @@ const roles: LocalizedEntity<Role> = {
 
 export default roles;
 
-export const rolesArray = Object.values(roles);
+// The roles that can be assigned (the legacy "po_drafter" is not - it was renamed "bdm").
+export const rolesArray = Object.values(roles).filter((r) => r.value !== "po_drafter");
 
 // ================ Helpers ================
 

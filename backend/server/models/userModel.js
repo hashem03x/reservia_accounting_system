@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
-const { moderatorPermission, userPermission, operatorPermission, viewerPermission, poDrafterPermission } = require('../utils/appConstant');
+const { moderatorPermission, userPermission, operatorPermission, viewerPermission, bdmPermission } = require('../utils/appConstant');
 const { taxInfoSchema, bankInfoSchema, businessDocumentSchema } = require('./shared/businessPartnerSchemas');
 const { getNextCustomerNumber } = require('../services/customer/customerNumberService');
 const { PaymentTerms } = require('../utils/paymentTerms');
@@ -42,7 +42,10 @@ const userSchema = mongoose.Schema(
     // 'viewer' is read-only across ERP (the S&C Director); 'po_drafter' may create/edit a
     // purchase order draft but never approve/open one (BDM, Sales Engineers, Marketing - see
     // appConstant.js#Actions.approve and requisitionRoute.js's /:id/open route).
-    role: { type: String, default: 'user', enum: ['user', 'moderator', 'operator', 'admin', 'viewer', 'po_drafter'] },
+    // 1 Dec 2026: 'po_drafter' renamed 'bdm' (Projects, Sales & Purchasing, Inventory - appConstant.js#bdmPermission).
+    // 'po_drafter' stays a valid stored value ONLY so an account not yet migrated keeps working (it gets the
+    // BDM permissions); it can no longer be assigned (utils/systemsRegistry.js) - scripts/migrateErpPoDrafterToBdm.js.
+    role: { type: String, default: 'user', enum: ['user', 'moderator', 'operator', 'admin', 'viewer', 'bdm', 'po_drafter'] },
 
     // We need to store the permissions for each 'moderator' and 'operator'.
     permissions: [
@@ -184,7 +187,7 @@ userSchema.methods.savePermissions = async function (next) {
   else if (this.role === 'moderator') this.permissions = moderatorPermission;
   else if (this.role === 'operator') this.permissions = operatorPermission;
   else if (this.role === 'viewer') this.permissions = viewerPermission;
-  else if (this.role === 'po_drafter') this.permissions = poDrafterPermission;
+  else if (this.role === 'bdm' || this.role === 'po_drafter') this.permissions = bdmPermission;
   else this.permissions = userPermission;
 };
 

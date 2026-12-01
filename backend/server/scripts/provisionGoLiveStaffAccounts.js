@@ -130,15 +130,15 @@ const STAFF = [
   },
   {
     key: 'bdm', name: 'Ahmed Moubarek', email: `A.Moubarek@${DOMAIN}`, position: 'Business Development Manager',
-    erp: 'po_drafter', hr: 'line_manager', crm: 'bdm', commercial: 'bdm', website: 'viewer',
+    erp: 'bdm', hr: 'line_manager', crm: 'bdm', commercial: 'bdm', website: 'viewer',
   },
   {
     key: 'salesEng1', name: 'Mohamed Abdou', email: `Sales.MA@${DOMAIN}`, position: 'Sales Engineer',
-    erp: 'po_drafter', hr: 'employee', crm: 'sales_viewer', commercial: 'sales', website: 'viewer',
+    erp: 'bdm', hr: 'employee', crm: 'sales_viewer', commercial: 'sales', website: 'viewer',
   },
   {
     key: 'salesEng2', name: 'Yasser Helal', email: `Sales.YH@${DOMAIN}`, position: 'Sales Engineer',
-    erp: 'po_drafter', hr: 'employee', crm: 'sales_viewer', commercial: 'sales', website: 'viewer',
+    erp: 'bdm', hr: 'employee', crm: 'sales_viewer', commercial: 'sales', website: 'viewer',
   },
   {
     key: 'technical', name: 'Abdullah Mostafa', email: `Technical.AM@${DOMAIN}`, position: 'Technical Engineer',
@@ -179,7 +179,7 @@ async function provision() {
   if (mennaEmail) {
     roster.push({
       key: 'marketing', name: 'Menna', email: mennaEmail, position: 'Marketing Coordinator',
-      erp: 'po_drafter', hr: 'employee', crm: 'marketing', commercial: 'marketing', website: 'viewer',
+      erp: 'bdm', hr: 'employee', crm: 'marketing', commercial: 'marketing', website: 'viewer',
     });
   }
 

@@ -99,11 +99,11 @@ async function person(name, { erp = null, hr = null, crm = null, commercial = nu
 async function roster() {
   const md = await person('Ahmed Fattah', { erp: 'admin', hr: 'md', crm: 'md', commercial: 'md' });
   const scDirector = await person('Mohamed Basha', { erp: 'viewer', hr: 'employee', crm: 'commercial_director', commercial: 'commercial_director' });
-  const bdm = await person('Ahmed Moubarek', { erp: 'po_drafter', hr: ['employee', 'line_manager'], crm: 'bdm', commercial: 'bdm' });
-  const salesEng1 = await person('Mohamed Abdou', { erp: 'po_drafter', hr: 'employee', crm: 'sales_viewer', commercial: 'sales' });
-  const salesEng2 = await person('Yasser Helal', { erp: 'po_drafter', hr: 'employee', crm: 'sales_viewer', commercial: 'sales' });
+  const bdm = await person('Ahmed Moubarek', { erp: 'bdm', hr: ['employee', 'line_manager'], crm: 'bdm', commercial: 'bdm' });
+  const salesEng1 = await person('Mohamed Abdou', { erp: 'bdm', hr: 'employee', crm: 'sales_viewer', commercial: 'sales' });
+  const salesEng2 = await person('Yasser Helal', { erp: 'bdm', hr: 'employee', crm: 'sales_viewer', commercial: 'sales' });
   const techEng = await person('Abdullah Mostafa', { erp: null, hr: 'employee', crm: 'sales_viewer', commercial: 'technical' });
-  const marketing = await person('Menna Marketing', { erp: 'po_drafter', hr: 'employee', crm: 'marketing', commercial: 'marketing' });
+  const marketing = await person('Menna Marketing', { erp: 'bdm', hr: 'employee', crm: 'marketing', commercial: 'marketing' });
   // BDM line-manages the Sales/Technical Engineers (section 5.7/5.8: "BDM approves the Sales and
   // Technical Engineers") - set via mgrId, the real link hrCore.js#visibleEmployeeIds/
   // assertCanDecideFor resolve against.
@@ -219,7 +219,7 @@ maybeTest('8.1.4: BDM drafts a Purchase Order but cannot open/approve it (D1/F8 
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const poId = created.body.data._id;
 
-  // Route-level gate: BDM's po_drafter permissions have no purchaseRequisitions:approve at all.
+  // Route-level gate: BDM's ERP permissions (bdm, formerly po_drafter) have no purchaseRequisitions:approve at all.
   let gateError = null;
   hasPermissionMw.checkUserPermissions({ resource: 'purchaseRequisitions', action: 'approve' })({ user: bdm.user }, {}, e => (gateError = e));
   assert.ok(gateError);
