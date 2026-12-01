@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Select, TextInput } from "@mantine/core";
+import { Alert, Button, NumberInput, Select, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
@@ -18,6 +18,15 @@ import {
 import { categoryLabel } from "../../_shared/categoryLabel";
 import CustomerPicker, { CommercialCustomer } from "../../_shared/CustomerPicker";
 import paths from "@/utils/constants/paths";
+import { notifySuccess } from "@/utils/helpers/notifiers";
+import { CRM_GOVERNORATES, CRM_SOURCES } from "@/types/crm";
+import { CHANNEL_LABELS } from "../../../crm/_shared/lead-display";
+
+// 1 Dec 2026: a project created here also creates its CRM lead (or links the customer's existing
+// unlinked lead) - MD and BDM only, enforced by the API. The CRM's manual channels (mirrors backend
+// services/commercial/dealEngineLeadService.js#MANUAL_CHANNELS).
+const CRM_MANUAL_CHANNELS = ["phone", "walk_in", "dealer", "referral", "event", "outreach", "email", "whatsapp"];
+const newRequestId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /**
  * New Project AND Edit Project (QA finding B1: "an Edit action ... that opens the same form as New
@@ -59,6 +68,15 @@ export default function CreateProjectModal({
   const [projectManager, setProjectManager] = useState<string>("");
   const [projectManagers, setProjectManagers] = useState<{ _id: string; name: string; isActive?: boolean }[]>([]);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  // The CRM lead (new projects only).
+  const [crmChannel, setCrmChannel] = useState<string>("");
+  const [crmSource, setCrmSource] = useState<string>("");
+  const [crmGovernorate, setCrmGovernorate] = useState<string>("");
+  const [partnerName, setPartnerName] = useState("");
+  const [estimatedKwp, setEstimatedKwp] = useState<number | "">("");
+  const [estimatedValueEgp, setEstimatedValueEgp] = useState<number | "">("");
+  // One id per form session: a retried or double-clicked Create returns the same project (never a second one).
+  const [requestId, setRequestId] = useState(newRequestId);
 
   // (Re)load the form whenever it opens - from the project when editing, blank when creating.
   useEffect(() => {
@@ -86,6 +104,13 @@ export default function CreateProjectModal({
       setScope("Supply & Installation");
       setSubCategory("");
       setProjectManager("");
+      setCrmChannel("");
+      setCrmSource("");
+      setCrmGovernorate("");
+      setPartnerName("");
+      setEstimatedKwp("");
+      setEstimatedValueEgp("");
+      setRequestId(newRequestId());
     }
   }, [opened, project]);
 
@@ -109,6 +134,8 @@ export default function CreateProjectModal({
     if (!name.trim()) errs.name = translate("Project name is required.", "اسم المشروع مطلوب.");
     if (!customer) errs.customer = translate("Select a customer from the list, or create one.", "اختر عميلاً من القائمة أو أنشئ عميلاً.");
     if (!category) errs.category = translate("Choose a category.", "اختر الفئة.");
+    if (!editing && !crmChannel) errs.crmChannel = translate("Choose how the customer reached us.", "اختر كيف وصل إلينا العميل.");
+    if (!editing && !crmSource && crmChannel !== "whatsapp") errs.crmSource = translate("Choose where the customer came from.", "اختر مصدر العميل.");
     if (regionRequired && !region) errs.region = translate("Region is required for Egypt - it decides the installation and transport rates.", "المنطقة مطلوبة لمصر - تحدد أسعار التركيب والنقل.");
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
@@ -124,8 +151,18 @@ export default function CreateProjectModal({
         onClose();
         return;
       }
-      const res = await privateRequest({ url: "commercial/projects", method: "POST", data, language });
+      const crmLead = {
+        channel: crmChannel,
+        source: crmSource || undefined,
+        governorate: crmGovernorate || undefined,
+        partnerName: partnerName.trim() || undefined,
+        estimatedKwp: estimatedKwp === "" ? undefined : estimatedKwp,
+        estimatedValueEgp: estimatedValueEgp === "" ? undefined : estimatedValueEgp,
+      };
+      const res = await privateRequest({ url: "commercial/projects", method: "POST", data: { ...data, crmLead, requestId }, language });
       const created = res.data.project as CommercialProject;
+      const message = (res as { message?: string }).message;
+      if (message) notifySuccess({ language, message });
       onClose();
       navigate(`/${paths.commercial}/${paths.commercialProjects}/${created._id}`);
     });
@@ -228,6 +265,61 @@ export default function CreateProjectModal({
           searchable
           clearable
         />
+        {!editing && (
+          <div className="flex flex-col gap-3 rounded-md border border-teal-100 bg-teal-50/40 p-3" data-testid="project-crm-lead">
+            <div>
+              <div className="text-sm font-semibold">{translate("CRM lead", "العميل المحتمل في إدارة العملاء")}</div>
+              <div className="text-xs text-gray-600">
+                {translate(
+                  "Creating the project also creates its lead in the CRM pipeline (stage New), linked to this project. If the customer's phone already has a CRM lead without a project, that lead is linked instead - it is not changed or duplicated.",
+                  "إنشاء المشروع ينشئ أيضاً عميلاً محتملاً في مسار إدارة العملاء (مرحلة جديد) مرتبطاً بهذا المشروع. إذا كان لرقم العميل عميل محتمل بدون مشروع، يتم ربطه بدلاً من ذلك دون تعديله أو تكراره."
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Select
+                label={translate("How did the customer reach us?", "كيف وصل إلينا العميل؟")}
+                placeholder={translate("Select a channel", "اختر القناة")}
+                data={CRM_MANUAL_CHANNELS.map((c) => ({ value: c, label: translate(CHANNEL_LABELS[c]?.en || c, CHANNEL_LABELS[c]?.ar || c) }))}
+                value={crmChannel || null}
+                onChange={(v) => setCrmChannel(v || "")}
+                required
+                error={fieldErrors.crmChannel}
+                data-testid="project-crm-channel"
+              />
+              <Select
+                label={translate("Source", "المصدر")}
+                placeholder={crmChannel === "whatsapp" ? translate("WhatsApp Direct", "واتساب مباشر") : translate("Select a source", "اختر المصدر")}
+                data={CRM_SOURCES as unknown as string[]}
+                value={crmSource || null}
+                onChange={(v) => setCrmSource(v || "")}
+                required={crmChannel !== "whatsapp"}
+                clearable={crmChannel === "whatsapp"}
+                error={fieldErrors.crmSource}
+                data-testid="project-crm-source"
+              />
+              {crmChannel === "dealer" && (
+                <TextInput label={translate("Dealer / partner name (optional)", "اسم الموزع / الشريك (اختياري)")} value={partnerName} maxLength={150} onChange={(e) => setPartnerName(e.target.value)} />
+              )}
+              <Select
+                label={translate("Governorate (optional)", "المحافظة (اختياري)")}
+                data={CRM_GOVERNORATES.map((g) => ({ value: g.en, label: translate(g.en, g.ar) }))}
+                value={crmGovernorate || null}
+                onChange={(v) => setCrmGovernorate(v || "")}
+                searchable
+                clearable
+              />
+              <NumberInput label={translate("Estimated capacity, kWp (optional)", "القدرة التقديرية بالكيلووات (اختياري)")} min={0} value={estimatedKwp} onChange={(v) => setEstimatedKwp(v === "" ? "" : Number(v))} />
+              <NumberInput
+                label={translate("Estimated project value, EGP (optional)", "القيمة التقديرية للمشروع بالجنيه (اختياري)")}
+                min={0}
+                thousandSeparator=","
+                value={estimatedValueEgp}
+                onChange={(v) => setEstimatedValueEgp(v === "" ? "" : Number(v))}
+              />
+            </div>
+          </div>
+        )}
         {recalcWarning && (
           <Alert color="orange" variant="light" title={translate("The current revision will be reset to Draft", "سيتم إعادة النسخة الحالية إلى مسودة")}>
             {translate(

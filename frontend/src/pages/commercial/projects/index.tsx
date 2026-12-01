@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
 import { ActionIcon, Badge, Button, Select, Table, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
+import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
@@ -24,6 +25,9 @@ export default function CommercialProjects() {
   const { language, translate } = useLanguage();
   const navigate = useNavigate();
   const catLabel = categoryLabel(translate);
+  // 1 Dec 2026: creating a project (and its CRM lead) is for the MD and the BDM - the API refuses every other role.
+  const { systems } = useSystemAccess();
+  const canCreate = ["md", "bdm"].includes(systems?.COMMERCIAL?.role || "");
 
   useDocumentTitle(`${translate("Projects", "المشاريع")} | Reservia Deal Engine`);
 
@@ -63,11 +67,11 @@ export default function CommercialProjects() {
     <AdminLayoutBox
       header={{
         title: translate("Deal Engine Projects", "مشاريع محرك الصفقات"),
-        sideElements: (
-          <Button onClick={openModal} color="teal" leftSection={<solidIcons.Plus />}>
+        sideElements: canCreate ? (
+          <Button onClick={openModal} color="teal" leftSection={<solidIcons.Plus />} data-testid="new-project">
             {translate("New Project", "مشروع جديد")}
           </Button>
-        ),
+        ) : undefined,
       }}
     >
       <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-100 p-3 sm:grid-cols-3">

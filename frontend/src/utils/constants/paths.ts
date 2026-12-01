@@ -95,6 +95,7 @@ const paths = {
   commercialMaterials: "materials",
   commercialSuppliers: "suppliers",
   commercialPricingConfig: "pricing-config",
+  commercialApprovalTasks: "approval-tasks",
 };
 
 export default paths;

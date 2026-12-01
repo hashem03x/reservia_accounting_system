@@ -67,6 +67,12 @@ export default function OverviewTab({
 
       <SectionCard title={translate("Deal & Identifiers", "الصفقة والأرقام المرجعية")}>
         <Row label={translate("Lead # (CRM)", "رقم العميل المحتمل")} value={project.crmLeadRef ? (hasCrm && project.crmLead ? <a className="text-primary-600 underline" href={`/crm/leads/${project.crmLead}`}>{project.crmLeadRef}</a> : project.crmLeadRef) : translate("Not from CRM", "ليس من CRM")} />
+        {project.crmLeadLink && (
+          <Row
+            label={translate("CRM lead origin", "مصدر العميل المحتمل")}
+            value={`${project.crmLeadLink.mode === "linked" ? translate("Existing lead linked from the Deal Engine", "عميل محتمل موجود رُبط من محرك الصفقات") : translate("Created from the Deal Engine", "أُنشئ من محرك الصفقات")} - ${project.crmLeadLink.byName || ""} ${dayjs(project.crmLeadLink.at).format("DD MMM YYYY HH:mm")}`}
+          />
+        )}
         <Row label={translate("Deal #", "رقم الصفقة")} value={project.dealNumber} />
         <Row label={translate("Proposal # (next)", "رقم العرض (التالي)")} value={project.proposalNumber} />
         <Row label={translate("ERP project # (proposed)", "رقم مشروع ERP (مقترح)")} value={project.proposedErpProjectNumber} />

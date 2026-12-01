@@ -138,6 +138,7 @@ const COM_Materials = lazy(() => import("@/pages/commercial/materials"));
 const COM_PricingConfig = lazy(() => import("@/pages/commercial/pricing-config"));
 const COM_Suppliers = lazy(() => import("@/pages/commercial/suppliers"));
 const COM_Supplier = lazy(() => import("@/pages/commercial/suppliers/[id]"));
+const COM_ApprovalTasks = lazy(() => import("@/pages/commercial/approval-tasks"));
 
 // Website Management Pages
 const WebsiteOverview = lazy(() => import("@/pages/website"));
@@ -423,6 +424,7 @@ export default function App() {
                   <Route path={paths.commercialPricingConfig} element={<COM_PricingConfig />} />
                   <Route path={paths.commercialSuppliers} element={<COM_Suppliers />} />
                   <Route path={`${paths.commercialSuppliers}/:id`} element={<COM_Supplier />} />
+                  <Route path={paths.commercialApprovalTasks} element={<COM_ApprovalTasks />} />
                 </Route>
                 <Route path={paths.commercial + "/*"} element={<NotFound />} />
               </Route>

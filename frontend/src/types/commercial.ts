@@ -417,6 +417,8 @@ export type CommercialProject = {
   erpProjectNumber?: string | null;
   crmLead?: string | null;
   crmLeadRef?: string | null;
+  // 1 Dec 2026: set when the project was created in the Deal Engine with its CRM lead (created or linked).
+  crmLeadLink?: { origin: "deal_engine"; mode: "created" | "linked"; at: string; by?: string | null; byName?: string | null } | null;
   crmSync?: { status: "synced" | "failed" | null; lastEvent: string | null; lastSyncAt: string | null; lastError: string | null } | null;
   estimatedValueEgp?: number | null;
   estimatedKwp?: number | null;

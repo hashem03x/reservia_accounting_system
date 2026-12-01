@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Tabs } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
@@ -29,7 +29,9 @@ export default function CommercialProjectDetail() {
   const { systems } = useSystemAccess();
   const roles = systems?.COMMERCIAL?.role ? [systems.COMMERCIAL.role as CommercialRole] : [];
   const catLabel = categoryLabel(translate);
-  const [tab, setTab] = useState<string | null>("overview");
+  // ?tab=approvals (the Approval Tasks page opens a deal straight on its Approvals tab).
+  const [searchParams] = useSearchParams();
+  const [tab, setTab] = useState<string | null>(searchParams.get("tab") || "overview");
   const [editOpen, setEditOpen] = useState(false);
 
   // R2-R4/R12: mirrors the backend's own tab matrix - a role that cannot see a tab here could not

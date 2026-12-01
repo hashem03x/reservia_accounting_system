@@ -173,6 +173,32 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     return typeof stored === "number" ? Math.round(stored * 10000) / 100 : "";
   };
 
+  // 1 Dec 2026: unsaved category addition / discount edits. The selling columns show the FINAL prices
+  // (after both) - for an edited line, a preview of what saving will store (the stored price re-scaled by
+  // the new percentages, exactly the server formula), marked "unsaved" so a stale price is never shown
+  // as final. Recalculating / refreshing / saving overrides is held until the edits are saved or discarded
+  // (they would otherwise be dropped silently and the discount would look lost).
+  const pricingDirty = Object.keys(linePct).length > 0;
+  const storedPct = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") =>
+    typeof line[field] === "number" ? (line[field] as number) : field === "categoryAdditionPct" ? revision.pricing?.categoryAdditionPct ?? 0 : revision.pricing?.discountPct ?? 0;
+  const editedPct = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") => {
+    const e = linePct[line.component]?.[field];
+    return e !== undefined && Number.isFinite(e) ? e / 100 : storedPct(line, field);
+  };
+  function sellingOf(line: BoqLine): { unit: number | null; total: number | null; preview: boolean } {
+    const stored = { unit: line.unitSellingPrice ?? null, total: line.lineSellingTotal ?? null, preview: false };
+    if (!linePct[line.component] || typeof line.lineSellingTotal !== "number") return stored;
+    const before = (1 + storedPct(line, "categoryAdditionPct")) * (1 - storedPct(line, "discountPct"));
+    const after = (1 + editedPct(line, "categoryAdditionPct")) * (1 - editedPct(line, "discountPct"));
+    if (!(before > 0)) return stored;
+    const total = (line.lineSellingTotal * after) / before;
+    return { unit: line.qty ? total / line.qty : null, total, preview: Math.abs(after - before) > 1e-12 };
+  }
+  const previewNet = pricingDirty && typeof revision.pricing?.netExclVat === "number"
+    ? revision.pricing.netExclVat + revision.boqLines.reduce((d, l) => d + ((sellingOf(l).total ?? 0) - (l.lineSellingTotal ?? 0)), 0)
+    : null;
+  const holdReason = translate("Save or discard the category addition / discount changes first.", "احفظ تغييرات إضافة الفئة / الخصم أو تجاهلها أولاً.");
+
   // Export of the STORED revision (generated server-side from MongoDB, never from this table's state).
   const [exporting, setExporting] = useState<"xlsx" | "csv" | null>(null);
   async function exportBoq(format: "xlsx" | "csv") {
@@ -224,7 +250,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               multiline
               w={300}
             >
-              <Button size="xs" color="teal" loading={busy === "recalc"} disabled={!!busy} onClick={() => recalculate(undefined, "recalc")} data-testid="boq-recalculate">
+              <Button size="xs" color="teal" loading={busy === "recalc"} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onClick={() => recalculate(undefined, "recalc")} data-testid="boq-recalculate">
                 {translate("Recalculate BOQ", "إعادة حساب جدول الكميات")}
               </Button>
             </Tooltip>
@@ -238,7 +264,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               multiline
               w={300}
             >
-              <Button size="xs" variant="light" color="teal" loading={busy === "refresh"} disabled={!!busy} onClick={refreshPrices} data-testid="boq-refresh-prices">
+              <Button size="xs" variant="light" color="teal" loading={busy === "refresh"} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onClick={refreshPrices} data-testid="boq-refresh-prices">
                 {translate("Refresh prices", "تحديث الأسعار")}
               </Button>
             </Tooltip>
@@ -290,7 +316,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               {translate("Changed", "تغيّر")}: {(revision.priceChangedItems || []).join(", ")}.
             </span>
             {canEditBoq && !isLocked && (
-              <Button size="xs" color="orange" loading={busy === "recalc"} disabled={!!busy} onClick={() => recalculate(undefined, "recalc")}>
+              <Button size="xs" color="orange" loading={busy === "recalc"} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onClick={() => recalculate(undefined, "recalc")}>
                 {translate("Recalculate BOQ now", "أعد حساب جدول الكميات الآن")}
               </Button>
             )}
@@ -303,6 +329,26 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </Alert>
       )}
 
+      {pricingDirty && canSetMarkup && !isLocked && (
+        <Alert color="yellow" variant="light" data-testid="boq-pricing-unsaved">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {translate(
+                "Unsaved category addition / discount changes - the selling prices marked \"unsaved\" are a preview. Save them to apply (recalculating keeps saved values only).",
+                "تغييرات غير محفوظة في إضافة الفئة / الخصم - أسعار البيع المعلّمة \"غير محفوظ\" معاينة فقط. احفظها لتطبيقها (إعادة الحساب تحتفظ بالقيم المحفوظة فقط)."
+              )}
+            </span>
+            <span className="flex gap-2">
+              <Button size="xs" color="teal" onClick={saveLinePricing} loading={busy === "line-pricing"} disabled={!!busy}>
+                {translate("Save", "حفظ")}
+              </Button>
+              <Button size="xs" variant="default" onClick={() => setLinePct({})} disabled={!!busy} data-testid="boq-discard-line-pricing">
+                {translate("Discard", "تجاهل")}
+              </Button>
+            </span>
+          </div>
+        </Alert>
+      )}
       <DataTableContainer>
         <DataTable className={costs ? "min-w-[1180px]" : "min-w-[760px]"}>
           <Table.Thead className={dataTableHeadClassName}>
@@ -317,8 +363,18 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               {costs && <Table.Th className="text-right">{translate("Line total", "إجمالي البند")}</Table.Th>}
               {showMarkup && <Table.Th className="text-right">{translate("Category addition %", "إضافة الفئة %")}</Table.Th>}
               {showMarkup && <Table.Th className="text-right">{translate("Discount %", "الخصم %")}</Table.Th>}
-              {selling && costs && <Table.Th className="text-right">{translate("Unit selling price", "سعر بيع الوحدة")}</Table.Th>}
-              {selling && costs && <Table.Th className="text-right">{translate("Line selling total", "إجمالي بيع البند")}</Table.Th>}
+              {selling && costs && (
+                <Table.Th className="text-right">
+                  {translate("Unit Selling Price", "سعر بيع الوحدة")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("final, after category addition and discount", "نهائي بعد إضافة الفئة والخصم")}</div>
+                </Table.Th>
+              )}
+              {selling && costs && (
+                <Table.Th className="text-right">
+                  {translate("Line Selling Total Price", "إجمالي سعر بيع البند")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("final, excl. VAT", "نهائي بدون الضريبة")}</div>
+                </Table.Th>
+              )}
               <Table.Th>{translate("Procurement", "التوريد")}</Table.Th>
             </Table.Tr>
           </Table.Thead>
@@ -475,13 +531,18 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                     </Table.Td>
                   )}
                   {selling && costs && (
-                    <Table.Td className="text-right align-top tabular-nums" data-testid="boq-line-unit-selling">
-                      {money(line.unitSellingPrice, project.currency)}
+                    <Table.Td className={`text-right align-top tabular-nums ${sellingOf(line).preview ? "text-amber-700" : ""}`} data-testid="boq-line-unit-selling">
+                      {money(sellingOf(line).unit, project.currency)}
                     </Table.Td>
                   )}
                   {selling && costs && (
                     <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-selling-total">
-                      {money(line.lineSellingTotal, project.currency)}
+                      <span className={sellingOf(line).preview ? "text-amber-700" : ""}>{money(sellingOf(line).total, project.currency)}</span>
+                      {sellingOf(line).preview && (
+                        <Badge size="xs" color="yellow" variant="light" ml={4} data-testid="boq-line-selling-unsaved">
+                          {translate("unsaved", "غير محفوظ")}
+                        </Badge>
+                      )}
                       {line.belowCost && (
                         <Badge size="xs" color="red" variant="light" ml={4} data-testid="boq-line-below-cost">
                           {translate("below cost", "أقل من التكلفة")}
@@ -543,7 +604,16 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                 {selling && <Table.Td />}
                 {selling && (
                   <Table.Td className="text-right tabular-nums" data-testid="boq-selling-total">
-                    {money(revision.pricing?.netExclVat, project.currency)}
+                    {previewNet != null ? (
+                      <span className="text-amber-700">
+                        {money(previewNet, project.currency)}{" "}
+                        <Badge size="xs" color="yellow" variant="light">
+                          {translate("unsaved", "غير محفوظ")}
+                        </Badge>
+                      </span>
+                    ) : (
+                      money(revision.pricing?.netExclVat, project.currency)
+                    )}
                   </Table.Td>
                 )}
                 <Table.Td />
@@ -566,7 +636,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       )}
       {selling && costs && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} />}
       {canEditBoq && (
-        <Button onClick={handleSave} loading={loading && busy === "save"} color="teal" disabled={!Object.keys(overrides).length || !!busy || isLocked} className="self-start">
+        <Button onClick={handleSave} loading={loading && busy === "save"} color="teal" disabled={!Object.keys(overrides).length || !!busy || isLocked || pricingDirty} title={pricingDirty ? holdReason : undefined} className="self-start">
           {translate("Save Overrides", "حفظ التعديلات")}
         </Button>
       )}
