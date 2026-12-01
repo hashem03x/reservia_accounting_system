@@ -12,6 +12,9 @@ const stageHistorySchema = new Schema(
     from: { type: String, enum: [...STAGES, null], default: null },
     to: { type: String, enum: STAGES, required: true },
     changedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    // 1 Dec 2026: the signed-in user who APPLIED the change (changedBy is "Handled by" - who worked the
+    // stage, picked on the form - so it can name someone else). Absent on older rows.
+    appliedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     // Only set on a transition to 'lost'.
     lostReason: { type: String, default: null },
     // Only set on a transition to 'won', captured at the moment of winning so a later edit to the

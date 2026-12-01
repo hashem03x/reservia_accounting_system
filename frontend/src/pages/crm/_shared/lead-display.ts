@@ -164,8 +164,15 @@ const OPEN_STAGES = ["new", "contacted", "qualified", "site_survey", "proposal_s
  * (services/crm/leadService.js#changeStage) remains the final, authoritative check on every
  * submit; a rejected change still reverts and shows the backend's own error, exactly as before.
  */
-export function allowedNextStages(from: string, role: string): string[] {
+export function allowedNextStages(from: string, role: string, who?: { actorId?: string | null; ownerId?: string | null }): string[] {
   if (isTerminalStage(from)) return []; // Won is done - no further moves.
+  // 30 Nov / 1 Dec 2026 (backend stageRules.js HANDLED_BY_REQUIRED / SALES_NOT_ASSIGNED): when the lead's
+  // "Handled by" and the signed-in user are known, nobody moves an unassigned lead, and a Sales user
+  // moves only the leads they handle - the server refuses the rest anyway, so they are not offered.
+  if (who) {
+    if (!who.ownerId) return [];
+    if (role === "sales" && (!who.actorId || String(who.ownerId) !== String(who.actorId))) return [];
+  }
   // Go-live Developer Pack section 5.5: sales_viewer (the real Sales/Technical Engineer CRM role)
   // can never move a lead to a different stage at all - view only, plus their own assigned tasks
   // (backend utils/crm/stageRules.js#STAGE_MOVE_BLOCKED_ROLES, non-overridable even by the MD).
@@ -195,6 +202,8 @@ export function allowedNextStages(from: string, role: string): string[] {
     }
 
     if (role === "technical" && !["site_survey", "proposal_sent"].includes(to)) return false;
+    // Backend SALES_STAGE_RESTRICTED: Site Visit and Request Proposal are the Technical Engineer's assigned task.
+    if (role === "sales" && ["site_survey", "proposal_sent"].includes(to)) return false;
 
     return true;
   });

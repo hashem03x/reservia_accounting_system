@@ -1,6 +1,7 @@
 import { DragEvent, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
+import { useUser } from "@/context/UserContext";
 import { CrmLead, CrmRole, CrmStage } from "@/types/crm";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import copyToClipboard from "@/utils/helpers/copy-to-clipboard";
@@ -37,6 +38,7 @@ export default function LeadCard({ lead, draggable, isDragging, isUpdating, onOp
   const { language, translate, translations } = useLanguage();
   const { systems } = useSystemAccess();
   const role = (systems?.CRM?.role as CrmRole | null | undefined) || "";
+  const { user } = useUser();
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
 
@@ -58,12 +60,13 @@ export default function LeadCard({ lead, draggable, isDragging, isUpdating, onOp
     onOpen();
   }
 
-  const moveTargets = allowedNextStages(lead.stage, role) as CrmStage[];
+  // Only the moves the server allows THIS user on THIS lead (a Sales user: the leads they handle).
+  const moveTargets = allowedNextStages(lead.stage, role, { actorId: user?._id ?? null, ownerId: lead.owner?._id ?? null }) as CrmStage[];
   const overrideTargets = overrideOnlyStages(lead.stage, role) as CrmStage[];
 
   return (
     <div
-      draggable={draggable}
+      draggable={draggable && (moveTargets.length > 0 || overrideTargets.length > 0)}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
       onClick={handleCardClick}

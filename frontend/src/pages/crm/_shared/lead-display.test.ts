@@ -139,3 +139,16 @@ test("allowedNextStages: marketing never sees Won as a destination", () => {
   assert.ok(!allowedNextStages("negotiation", "marketing").includes("won"));
   assert.ok(allowedNextStages("proposal_sent", "md").includes("won"), "md should still see Won from Proposal sent");
 });
+
+test("allowedNextStages (1 Dec): a Sales user is offered moves only on the leads they handle; nobody on an unassigned lead", () => {
+  const mine = { actorId: "u1", ownerId: "u1" };
+  assert.deepEqual(allowedNextStages("new", "sales", mine).filter((s) => s !== "lost"), ["contacted"]);
+  assert.deepEqual(allowedNextStages("new", "sales", { actorId: "u1", ownerId: "u2" }), [], "another Sales user's lead");
+  assert.deepEqual(allowedNextStages("new", "md", { actorId: "u9", ownerId: null }), [], "Handled by required first");
+  assert.ok(allowedNextStages("new", "md", { actorId: "u9", ownerId: "u1" }).includes("contacted"), "the MD moves any assigned lead");
+  // Site Visit / Request Proposal stay the Technical Engineer's task
+  assert.ok(!allowedNextStages("qualified", "sales", mine).includes("site_survey"));
+  assert.ok(allowedNextStages("proposal_sent", "sales", mine).includes("negotiation"));
+  // sales_viewer unchanged: never moves
+  assert.deepEqual(allowedNextStages("new", "sales_viewer", { actorId: "u1", ownerId: "u1" }), []);
+});

@@ -584,6 +584,7 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
             // Pending Fixes item 2: "Handled by" - who on the team actually worked this stage,
             // picked from the user list; defaults to whoever is logged in and applying the change.
             changedBy: input.handledBy || userId,
+            appliedBy: userId,
             lostReason: input.to === 'lost' ? ctx.lostReason : null,
             valueEgpAtChange: input.to === 'won' ? ctx.valueEgp : null,
             mdApproved: input.to === 'won' ? ctx.mdApproved : false,

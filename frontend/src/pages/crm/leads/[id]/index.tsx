@@ -23,6 +23,7 @@ import DeleteModal from "@/components/ui/delete-modal";
 import { outlineIcons } from "@/components/icons";
 import TruncatedText from "@/components/ui/truncated-text";
 import { useSystemAccess } from "@/context/SystemAccessContext";
+import { useUser } from "@/context/UserContext";
 import { crmStageLabel, stageBadgeColor } from "../../_shared/stage";
 import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements, systemTypeLabel } from "../../_shared/lead-display";
 import { formatCairoDateTime, formatFollowUpDate, isFollowUpOverdue } from "../../_shared/business-date";
@@ -429,6 +430,7 @@ function TechnicalAssign({ lead, onChanged }: { lead: CrmLead; onChanged: () => 
 
 function StageChangeCard({ lead, onChanged }: { lead: CrmLead; onChanged: () => void }) {
   const { language, translate } = useLanguage();
+  const { user } = useUser();
   const { systems } = useSystemAccess();
   const role = (systems?.CRM?.role as CrmRole | null | undefined) || "";
   const [to, setTo] = useState<CrmStage | "">("");
@@ -451,7 +453,7 @@ function StageChangeCard({ lead, onChanged }: { lead: CrmLead; onChanged: () => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const normalStages = allowedNextStages(lead.stage, role) as CrmStage[];
+  const normalStages = allowedNextStages(lead.stage, role, { actorId: user?._id ?? null, ownerId: lead.owner?._id ?? null }) as CrmStage[];
   const overrideStages = overrideOnlyStages(lead.stage, role) as CrmStage[];
   const { needsLostReason, needsValue, needsFollowUp } = stageExtraFieldRequirements(to);
   const needsGovernorate = needsGovernorateFor(to, lead.governorate);

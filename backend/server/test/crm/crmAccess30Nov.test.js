@@ -250,3 +250,55 @@ maybeTest('E: a Sales Engineer setting Won above EGP 1.5M net waits for MD sign-
   assert.match(r.body.message, /EGP 1,500,000 need MD approval/);
   assert.equal((await Lead.findById(l._id).lean()).stage, 'negotiation');
 });
+
+// 1 Dec 2026 (Deal Engine & CRM requirements, item 3): a Sales user ('sales') moves the leads they
+// handle - direct API requests included; another Sales user's lead is refused; a stage change never
+// changes the owner; the change is recorded (user who applied it, from, to, time).
+maybeTest('1 Dec: Sales moves its own lead through valid stages; another Sales user cannot (direct API); no ownership change; audit recorded', async () => {
+  const t = await team();
+  const mine = await lead(t.sales);
+  const r1 = await move(t.sales, mine._id, { to: 'contacted' });
+  assert.equal(r1.status, 200, r1.text);
+  const r2 = await move(t.sales, mine._id, { to: 'qualified', followUpAt: FOLLOW });
+  assert.equal(r2.status, 200, r2.text);
+  let now = await Lead.findById(mine._id).lean();
+  assert.equal(now.stage, 'qualified');
+  assert.equal(String(now.owner?._id || now.owner), String(t.sales._id));
+
+  // the other Sales user: refused, nothing changes, no history row
+  const before = await StageHistory.countDocuments({ lead: mine._id });
+  const other = await move(t.sales2, mine._id, { to: 'contacted' });
+  assert.equal(other.status, 403, other.text);
+  assert.match(other.body.message, /only move leads you handle/);
+  // ... and "Handled by" in the request does not let them in, nor change the owner
+  const sneaky = await move(t.sales2, mine._id, { to: 'contacted', handledBy: String(t.sales2._id) });
+  assert.equal(sneaky.status, 403);
+  now = await Lead.findById(mine._id).lean();
+  assert.equal(now.stage, 'qualified');
+  assert.equal(String(now.owner?._id || now.owner), String(t.sales._id));
+  assert.equal(await StageHistory.countDocuments({ lead: mine._id }), before);
+
+  // the owner naming someone else as "Handled by" on the stage form does not change the owner either;
+  // the history keeps who applied it
+  const back = await move(t.sales, mine._id, { to: 'contacted', handledBy: String(t.sales2._id) });
+  assert.equal(back.status, 200, back.text);
+  now = await Lead.findById(mine._id).lean();
+  assert.equal(String(now.owner?._id || now.owner), String(t.sales._id), 'owner unchanged');
+  const rows = await StageHistory.find({ lead: mine._id }).sort({ createdAt: 1 }).lean();
+  const last = rows[rows.length - 1];
+  assert.equal(last.from, 'qualified');
+  assert.equal(last.to, 'contacted');
+  assert.equal(String(last.appliedBy), String(t.sales._id), 'the user who applied the change');
+  assert.ok(last.createdAt);
+
+  // existing validations still apply to the owner (no skipping, Site Visit stays the Technical task)
+  assert.equal((await move(t.sales, mine._id, { to: 'site_survey', followUpAt: FOLLOW })).status, 403);
+  // a Sales user cannot reassign through the owner endpoint
+  assert.equal((await api('PATCH', `/api/v1/crm/leads/${mine._id}/owner`, { user: t.sales2, body: { owner: String(t.sales2._id) } })).status, 403);
+  // sales_viewer is unchanged: still view-only
+  const viewer = await makeUser('Sara Viewer', 'sales_viewer');
+  const theirs = await lead(viewer);
+  const v = await move(viewer, theirs._id, { to: 'contacted' });
+  assert.ok([400, 403].includes(v.status), v.text);
+  assert.equal((await Lead.findById(theirs._id).lean()).stage, 'new');
+});
