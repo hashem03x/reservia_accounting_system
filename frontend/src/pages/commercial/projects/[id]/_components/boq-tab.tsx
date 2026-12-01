@@ -435,7 +435,10 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       {line.component}
                       {line.flag && (
                         <Tooltip label={line.flag} multiline w={280}>
-                          <solidIcons.ExclamationCircle className="ms-1 inline text-amber-500" size={14} />
+                          {/* A span: the Tooltip needs a child that takes a ref (the icon component does not). */}
+                          <span className="ms-1 inline-flex align-middle" data-testid="boq-line-flag">
+                            <solidIcons.ExclamationCircle className="inline text-amber-500" size={14} />
+                          </span>
                         </Tooltip>
                       )}
                       {line.source !== "auto" && (

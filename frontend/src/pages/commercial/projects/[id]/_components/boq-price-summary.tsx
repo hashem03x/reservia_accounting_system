@@ -34,7 +34,7 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
           <Row label={translate("Base price (cost + markup)", "السعر الأساسي (التكلفة + الهامش)")} value={money(pricing.basePrice, currency)} />
           <Row label={translate("Category addition", "إضافة الفئة")} value={`${money(pricing.categoryAdditionAmt, currency)} (${pct(pricing.categoryAdditionPct)})`} />
           <Row label={translate("Discount", "الخصم")} value={`${money(pricing.discountAmt, currency)} (${pct(pricing.discountPct)})`} />
-          <Row label={translate("Net price excl. VAT (= total of the Line Selling Total Price column)", "السعر الصافي بدون ضريبة (= مجموع عمود إجمالي سعر بيع البند)")} value={money(pricing.netExclVat, currency)} strong />
+          <Row label={translate("Net price excl. VAT (= total of the Price after discount column)", "السعر الصافي بدون ضريبة (= مجموع عمود السعر بعد الخصم)")} value={money(pricing.netExclVat, currency)} strong />
           <Row label={`${translate("VAT", "ضريبة القيمة المضافة")} (${pct(pricing.vatPct)})`} value={money(pricing.vatAmt, currency)} />
           <Row label={translate("Final price incl. VAT", "السعر النهائي شامل الضريبة")} value={money(pricing.grossInclVat, currency)} strong />
         </div>
