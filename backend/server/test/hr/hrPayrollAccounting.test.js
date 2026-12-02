@@ -44,68 +44,54 @@ beforeEach(async () => {
 const samplePayload = (overrides = {}) => ({
   company: 'Reservia', period: '2026-11',
   lines: [
-    { account: '5100 Salaries and wages', debit: 10000, credit: 0, memo: 'Basic salaries' },
-    { account: '2330 Salaries payable', debit: 0, credit: 10000, memo: 'Net salaries payable' },
+    { key: 'sal', debit: 10000, credit: 0, memo: 'Basic salaries' },
+    { key: 'net', debit: 0, credit: 10000, memo: 'Net salaries payable' },
   ],
   employees: [],
   ...overrides,
 });
 
+/** The two accounts samplePayload posts to, and the ID-based mapping (HR > ERP link) pointing at them. */
 async function seedAccounts() {
-  await ChartOfAccount.create([
+  const [sal, net] = await ChartOfAccount.create([
     { code: '5100', name: 'Salaries and wages', type: 'expense' },
     { code: '2330', name: 'Salaries payable', type: 'liability' },
   ]);
-}
-
-/** Every default GL code payrollEngine.js#DEFAULTS.gl maps to - needed when posting a REAL
- * computed payroll month (not the hand-built samplePayload above), which also touches employer
- * insurance/insurance payable/tax payable even for a single basic-salary-only employee. */
-async function seedAllDefaultAccounts() {
-  await ChartOfAccount.create([
-    { code: '5100', name: 'Salaries and wages', type: 'expense' },
-    { code: '5110', name: 'Allowances', type: 'expense' },
-    { code: '5120', name: 'Overtime', type: 'expense' },
-    { code: '5130', name: 'Site and travel allowances', type: 'expense' },
-    { code: '5140', name: 'Travel reimbursements', type: 'expense' },
-    { code: '5150', name: 'Social insurance, employer', type: 'expense' },
-    { code: '2310', name: 'Social insurance payable', type: 'liability' },
-    { code: '2320', name: 'Income tax payable', type: 'liability' },
-    { code: '2330', name: 'Salaries payable', type: 'liability' },
-    { code: '2340', name: 'Martyrs Fund payable', type: 'liability' },
-  ]);
+  return { sal: { account: String(sal._id), category: null }, net: { account: String(net._id), category: null } };
 }
 
 maybeTest('postHrPayrollJournal: posts a real, balanced JournalEntry when every mapped account exists', async () => {
-  await seedAccounts();
-  const entry = await postHrPayrollJournal('2026-11', samplePayload());
+  const gl = await seedAccounts();
+  const entry = await postHrPayrollJournal('2026-11', samplePayload(), { gl });
   assert.ok(entry.entryNumber);
   assert.equal(entry.status, 'posted');
   assert.equal(entry.accountingAction, 'HR_PAYROLL_POST');
   assert.equal(entry.totalDebit, 10000);
   assert.equal(entry.totalCredit, 10000);
   assert.equal(entry.lines.length, 2);
+  assert.equal(String(entry.lines[0].account._id || entry.lines[0].account), gl.sal.account);
 });
 
 maybeTest('postHrPayrollJournal: calling again for the SAME month returns the SAME entry, never a duplicate', async () => {
-  await seedAccounts();
-  const first = await postHrPayrollJournal('2026-11', samplePayload());
-  const second = await postHrPayrollJournal('2026-11', samplePayload());
+  const gl = await seedAccounts();
+  const first = await postHrPayrollJournal('2026-11', samplePayload(), { gl });
+  const second = await postHrPayrollJournal('2026-11', samplePayload(), { gl });
   assert.equal(String(first._id), String(second._id));
   assert.equal(await JournalEntry.countDocuments({ accountingAction: 'HR_PAYROLL_POST' }), 1);
 });
 
 maybeTest("postHrPayrollJournal: a DIFFERENT month posts its OWN entry, not blocked by the first month's idempotency key", async () => {
-  await seedAccounts();
-  const nov = await postHrPayrollJournal('2026-11', samplePayload());
-  const dec = await postHrPayrollJournal('2026-12', samplePayload({ period: '2026-12' }));
+  const gl = await seedAccounts();
+  const nov = await postHrPayrollJournal('2026-11', samplePayload(), { gl });
+  const dec = await postHrPayrollJournal('2026-12', samplePayload({ period: '2026-12' }), { gl });
   assert.notEqual(String(nov._id), String(dec._id));
 });
 
 maybeTest("postHrPayrollJournal: F14's exact finding - a mapped account that does not exist in the Chart of Accounts throws a clear, named error, never silently skips or fabricates it", async () => {
-  // Only 5100 seeded - 2330 (Salaries payable) is "missing from the ERP chart", exactly like F14 found.
-  await ChartOfAccount.create({ code: '5100', name: 'Salaries and wages', type: 'expense' });
-  await assert.rejects(() => postHrPayrollJournal('2026-11', samplePayload()), /"2330" was not found/);
+  const gl = await seedAccounts();
+  // Salaries payable is "missing from the ERP chart" (deleted after it was mapped), exactly like F14 found.
+  await ChartOfAccount.deleteOne({ code: '2330' });
+  await assert.rejects(() => postHrPayrollJournal('2026-11', samplePayload(), { gl }), /net \(Net salaries payable\): The selected account no longer exists in the Chart of Accounts\..*Nothing was posted/);
   assert.equal(await JournalEntry.countDocuments({}), 0, 'nothing is left half-posted');
 });
 
@@ -119,7 +105,7 @@ maybeTest("hrPayrollService.postToErp: returns {ok:true, reference} on success -
   // so hand-rolling a single HrEmployee.create({basic: ...}) here would silently read back as 0.
   await hrService.loadExampleTeam({ user: md, role: 'md' });
   await M.HrPayrollRun.create({ month, status: 'approved', version: 1, log: [] });
-  await seedAllDefaultAccounts();
+  await require('./glFixture').mapPayrollAccounts(month, { ctx });
 
   const succeeded = await hrPayrollService.postToErp(month, ctx);
   assert.equal(succeeded.ok, true, succeeded.error);

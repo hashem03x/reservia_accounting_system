@@ -64,6 +64,10 @@ const journalLineSchema = new Schema(
     // Populated only for lines that represent unearned/deferred revenue (e.g. the Cr line of the
     // automatic project-creation entry) - see projectAccountingService.js.
     unearnedRevenue: { type: Number, default: 0, min: 0 },
+    // Analysis only (never changes the account posted to): the Expense Category an automatic HR
+    // payroll line is mapped to (HR > ERP link, services/hr/hrGlMapping.js). No default, so every
+    // other entry's lines are unchanged.
+    expenseCategory: { type: Schema.Types.ObjectId, ref: 'ExpenseCategory' },
   },
   { _id: false }
 );

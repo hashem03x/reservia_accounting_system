@@ -404,8 +404,8 @@ maybeTest('ERP post (go-live F14): approved month only, posts a REAL balanced Jo
   await recordedMonth(hr, month);
   // F14: posting now creates a real Journal Entry in this platform's own Chart of Accounts
   // (services/accounting/hrPayrollAccountingService.js) instead of calling an external HTTP
-  // endpoint - every account the default GL mapping (payrollEngine.js#DEFAULTS.gl) points at must
-  // actually exist first, exactly like a real deployment's Finance team would set up.
+  // endpoint - every mapping key must reference a real account (HR > ERP link), exactly like a real
+  // deployment's Finance team would set up.
   await ChartOfAccount.create([
     { code: '5100', name: 'Salaries and wages', type: 'expense' },
     { code: '5110', name: 'Allowances', type: 'expense' },
@@ -418,6 +418,8 @@ maybeTest('ERP post (go-live F14): approved month only, posts a REAL balanced Jo
     { code: '2330', name: 'Salaries payable', type: 'liability' },
     { code: '2340', name: 'Martyrs Fund payable', type: 'liability' },
   ]);
+  // HR > ERP link: every key mapped to those accounts by database reference.
+  await require('./glFixture').mapPayrollAccounts(month);
   assert.equal((await api('POST', `/payroll/${month}/erp`, { user: fin })).status, 409, 'draft cannot post');
   await api('POST', `/payroll/${month}/submit`, { user: hr });
   await api('POST', `/payroll/${month}/approve`, { user: md });

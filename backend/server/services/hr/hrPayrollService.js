@@ -15,6 +15,7 @@ const ApiError = require('../../utils/apiError');
 const M = require('../../models/hr/hrModels');
 const P = require('./payrollEngine');
 const C = require('./hrCore');
+const GL = require('./hrGlMapping');
 const box = require('./hrCrypto');
 const pdf = require('./hrPdf');
 
@@ -314,12 +315,37 @@ async function journal(month, ctx) {
   const { rows, run } = await payRows(month);
   const { values } = await C.settingsFor(month);
   const eng = P.createEngine({ cfg: values, today: C.todayCairo() });
-  return eng.erpJournal(month, rows, run?.status || 'draft', new Date().toISOString());
+  const j = eng.erpJournal(month, rows, run?.status || 'draft', new Date().toISOString());
+  // Each line's mapping (database references) shown as the real records: "code name" and the
+  // Expense Category name - or what is wrong with it, never a raw id.
+  const byKey = new Map((await GL.describeGl(eng.cfg.gl)).map(d => [d.key, d]));
+  j.lines = j.lines.map(l => {
+    const d = byKey.get(l.key);
+    const account = d?.account && !d.account.missing ? `${d.account.code} ${d.account.name}` : `(unmapped${d?.legacy ? `: "${d.legacy}"` : ''})`;
+    return { ...l, account, category: d?.category && !d.category.missing ? d.category.name : '' };
+  });
+  return j;
 }
 
 async function journalCsv(month, ctx) {
   const j = await journal(month, ctx);
-  return [['Company', 'Period', 'Account', 'Debit', 'Credit', 'Memo']].concat(j.lines.map(l => [l.co, l.period, l.account, l.debit, l.credit, l.memo]));
+  return [['Company', 'Period', 'Account', 'Expense category', 'Debit', 'Credit', 'Memo']].concat(j.lines.map(l => [l.co, l.period, l.account, l.category, l.debit, l.credit, l.memo]));
+}
+
+/**
+ * HR > ERP link: the month's account mapping as the real records, plus every dropdown option (the
+ * live Chart of Accounts and Expense Categories). A mapping still in the old text format is
+ * returned CONVERTED (resolved to ids where the records exist) with a per-key report, so the page
+ * opens pre-filled; nothing is stored until it is saved.
+ */
+async function erpMapping(month, ctx) {
+  assertRole(ctx, C.PAY_ROLES, 'see the ERP account mapping');
+  const { values } = await C.settingsFor(month);
+  const stored = P.config(values).gl;
+  const legacy = GL.isLegacyGl(stored);
+  const { gl, report } = legacy ? await GL.convertLegacyGl(stored) : { gl: GL.normalizeGl(stored), report: [] };
+  const [mapping, options] = await Promise.all([GL.describeGl(gl), GL.mappingOptions()]);
+  return { month, groups: GL.GL_GROUPS, mapping, options, legacy, conversion: report, canEdit: ['md', 'hr', 'finance'].includes(ctx.role) };
 }
 
 /**
@@ -329,8 +355,8 @@ async function journalCsv(month, ctx) {
  * closed HR month INSIDE THE PLATFORM to mapped ERP accounts", replacing the old external-HTTP
  * call to a configurable `cfg.erpUrl` that had no real receiver and always failed. The HR Settings
  * "ERP link" page's endpoint/token fields are no longer read by this function; the only input that
- * matters now is the ERP account mapping (ERP_KEYS.gl), which must point at real, existing Chart
- * of Accounts codes - exactly what F14 found missing (5100-2330 are not in the ERP chart).
+ * matters now is the ERP account mapping (ERP_KEYS.gl): database references to real Chart of
+ * Accounts accounts (and Expense Categories), services/hr/hrGlMapping.js.
  */
 async function postToErp(month, ctx) {
   assertRole(ctx, C.PAY_ROLES, 'post to the ERP');
@@ -338,15 +364,17 @@ async function postToErp(month, ctx) {
   if (!['approved', 'closed'].includes(run.status)) throw new ApiError('Post to the ERP once the MD has approved the month.', 409);
   if (run.erp?.ok && run.erp.version === run.version) throw new ApiError(`Already posted (ERP journal entry ${run.erp.reference}). Reopen the month to post again.`, 409);
   const payload = await journal(month, { ...ctx, role: 'md' });
+  // The same mapping journal() just used (P.config fills defaults): each line's `key` resolves through it.
+  const { gl } = P.config((await C.settingsFor(month)).values);
   const erp = { at: new Date(), by: ctx.user?._id, byName: C.userName(ctx.user), attempts: (run.erp?.attempts || 0) + 1, version: run.version };
   try {
-    const entry = await require('../accounting/hrPayrollAccountingService').postHrPayrollJournal(month, payload);
+    const entry = await require('../accounting/hrPayrollAccountingService').postHrPayrollJournal(month, payload, { gl });
     erp.ok = true;
     erp.reference = String(entry.entryNumber);
     erp.error = '';
   } catch (e) {
     erp.ok = false;
-    erp.error = (e.message || 'The journal entry could not be posted.').slice(0, 300);
+    erp.error = (e.message || 'The journal entry could not be posted.').slice(0, 1000);
   }
   run.erp = erp;
   run.markModified('erp');
@@ -451,4 +479,4 @@ function hidePay(x) {
   return o;
 }
 
-module.exports = { state, payRows, submit, approve, sendBack, close, reopen, payslipPdf, registerPdf, registerCsv, journal, journalCsv, postToErp, emailPayslips, emailLog, exportCsv, auditLog };
+module.exports = { state, payRows, submit, approve, sendBack, close, reopen, payslipPdf, registerPdf, registerCsv, journal, journalCsv, erpMapping, postToErp, emailPayslips, emailLog, exportCsv, auditLog };

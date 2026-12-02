@@ -263,3 +263,19 @@
 .hr-app .docprogress > span { display: block; height: 100%; background: var(--primary); transition: width 0.2s ease; }
 .hr-app .doccat { display: flex; flex-direction: column; gap: 4px; font-size: var(--mantine-font-size-sm); font-weight: 500; max-width: 320px; }
 .hr-app .legacy { font-size: 12px; padding: 6px 10px; border-radius: var(--mantine-radius-sm); background: var(--warn-soft); color: var(--ink); }
+
+/* HR > ERP link: payroll account mapping (gl-mapping.tsx) - Mantine Selects, grouped rows */
+.hr-app .glmap-group { margin-top: 14px; }
+.hr-app .glmap-group:first-of-type { margin-top: 4px; }
+.hr-app .glmap-group h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.025em; text-transform: uppercase; color: var(--muted); }
+.hr-app .glmap-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2.4fr); gap: 6px 12px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); }
+.hr-app .glmap-label { display: flex; flex-direction: column; gap: 2px; font-size: var(--mantine-font-size-sm); font-weight: 500; color: var(--ink); padding-top: 7px; }
+.hr-app .glmap-fields { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+.hr-app .glmap-fields > :only-child { grid-column: 1 / -1; }
+.hr-app .glmap-note { padding: 8px 12px; margin-bottom: 8px; border-radius: var(--radius); background: var(--warn-soft); color: var(--warn); font-size: var(--mantine-font-size-sm); }
+.hr-app .glmap-err { padding: 8px 12px; border-radius: var(--radius); background: var(--bad-soft); color: var(--bad); font-size: var(--mantine-font-size-sm); }
+.hr-app td.glmap-bad { color: var(--bad); }
+@media (max-width: 760px) {
+  .hr-app .glmap-row, .hr-app .glmap-fields { grid-template-columns: minmax(0, 1fr); }
+  .hr-app .glmap-label { padding-top: 0; }
+}

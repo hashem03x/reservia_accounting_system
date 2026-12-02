@@ -107,12 +107,9 @@ function validateSettings(patch) {
       if (!Array.isArray(v)) throw new ApiError('Required training must be a list.', 400);
       out[k] = v.map(r => ({ n: String(r.n || '').trim().slice(0, 120), m: num(r.m, 'Validity (months)', { min: 0, max: 240, optional: false }), d: r.d === 'all' || P.DEPTS.includes(r.d) ? r.d : 'all' })).filter(r => r.n);
     } else if (k === 'gl') {
-      const g = Object.assign({}, P.DEFAULTS.gl);
-      Object.keys(v || {}).forEach(x => {
-        if (!(x in g)) throw new ApiError(`Unknown GL mapping: ${x}.`, 400);
-        g[x] = String(v[x] || '').slice(0, 120);
-      });
-      out[k] = g;
+      // Database references, checked against the live Chart of Accounts / Expense Categories in
+      // saveSettings (async) - services/hr/hrGlMapping.js#validateGlPatch.
+      out[k] = v;
     }
   });
   return out;
@@ -128,6 +125,7 @@ async function saveSettings(patch, effectiveMonth, ctx, note) {
   assertMonth(effectiveMonth, 'Effective month');
   const clean = validateSettings(patch);
   const cur = await settingsFor(effectiveMonth);
+  if ('gl' in clean) clean.gl = await require('./hrGlMapping').validateGlPatch(clean.gl, cur.values.gl); // eslint-disable-line global-require
   const values = Object.assign({}, cur.values, clean);
   const doc = await M.HrSettings.create({ effectiveMonth, values, note: str(note), by: ctx.user?._id, byName: userName(ctx.user) });
   await audit(ctx, 'settings', doc._id, 'update', { effectiveMonth, values: cur.values }, { effectiveMonth, values }, note);

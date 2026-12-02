@@ -2,7 +2,7 @@
 
 const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
-const { getAccountIdByCode, postAutomaticJournalEntry, deterministicSourceId } = require('./accountingEventService');
+const { postAutomaticJournalEntry, deterministicSourceId } = require('./accountingEventService');
 
 // Go-live Developer Pack F14: "Payroll does not reach the ERP... Post the closed HR month inside
 // the platform to mapped ERP accounts and return the journal number to HR." Replaces the old
@@ -16,41 +16,60 @@ const { getAccountIdByCode, postAutomaticJournalEntry, deterministicSourceId } =
 // guarantee (one entry per HR payroll month, safe to call again), same "never fabricate a missing
 // account" guarantee (throws a clear, named error instead of guessing or skipping a line).
 //
-// services/hr/payrollEngine.js#erpJournal() already builds the payload this consumes - each line's
-// `account` is the HR Settings "ERP account mapping" value (ERP_KEYS.gl, Finance-editable), stored
-// as "<code> <display name>" (e.g. "5100 Salaries and wages") for readability in the HR Settings
-// screen; only the leading code token is a real Chart of Accounts lookup key.
-
-function leadingCode(glValue) {
-  return String(glValue || '').trim().split(/\s+/)[0] || '';
-}
+// services/hr/payrollEngine.js#erpJournal() builds the payload this consumes; each line carries
+// its mapping `key` (cfg.gl). The mapping (HR > ERP link, services/hr/hrGlMapping.js) holds
+// database references - {account: ChartOfAccount id, category: ExpenseCategory id} - chosen from
+// the real records, so nothing here parses text or looks anything up by name or code. (Until
+// 2 Dec 2026 the mapping was free text such as "5100 Salaries and wages", and the prototype's
+// placeholder codes were never accounts of the platform's chart: "account 5100 was not found".)
 
 /**
  * Posts (or returns the already-posted) JournalEntry for one HR payroll month's journal payload
- * (services/hr/payrollEngine.js#erpJournal's return shape: `{company, period, lines: [{account,
- * debit, credit, memo}], ...}`). Idempotent per month - calling this again for a month that was
- * already posted returns the SAME entry rather than creating a second one (mirrors every other
- * automatic posting's (sourceType, sourceId, accountingAction) guarantee).
+ * ({lines: [{key, debit, credit, memo}], ...}) through the month's mapping `gl`. Idempotent per
+ * month - calling this again for a month that was already posted returns the SAME entry rather
+ * than creating a second one (the (sourceType, sourceId, accountingAction) guarantee).
  *
- * Throws a clear ApiError (never silently skips a line or guesses an account) the first time a
- * mapped GL code does not exist in the live Chart of Accounts - exactly the scenario F14 describes
- * ("HR accounts 5100 to 2330 are not in the ERP chart"). Finance fixes this by either creating the
- * missing accounts or repointing the HR Settings ERP account mapping at ones that already exist -
- * neither of which this function can or should decide on its own.
+ * Every mapping the journal uses is checked against the live records BEFORE anything is written:
+ * unmapped, still-legacy-text, deleted, inactive or wrong-type accounts and deleted/inactive
+ * expense categories are all reported together, each by its mapping key, and nothing is posted.
  */
-async function postHrPayrollJournal(month, payload, { session } = {}) {
+async function postHrPayrollJournal(month, payload, { session, gl } = {}) {
   if (!payload?.lines?.length) throw new ApiError('This payroll month has nothing to post - recompute it first.', 400);
+  // eslint-disable-next-line global-require
+  const { describeGl } = require('../hr/hrGlMapping');
 
   const run = async activeSession => {
-    const lines = [];
-    for (const line of payload.lines) {
-      const code = leadingCode(line.account);
-      if (!code) throw new ApiError(`Payroll journal line "${line.memo || ''}" has no mapped ERP account - set it on the HR Settings > ERP link page first.`, 400);
-      const accountId = await getAccountIdByCode(code, activeSession);
-      lines.push({ account: accountId, debit: line.debit || 0, credit: line.credit || 0, description: line.memo || undefined });
+    const mapping = new Map((await describeGl(gl, { session: activeSession })).map(d => [d.key, d]));
+    const used = [...new Set(payload.lines.map(l => l.key))];
+    const failures = [];
+    const oldText = [];
+    for (const key of used) {
+      const d = mapping.get(key);
+      if (!d) failures.push(`${key || '(no mapping key)'}: not a payroll mapping.`);
+      else {
+        // Keys still on the pre-reference text format are listed together (one clause, not ten).
+        if (d.legacy && !d.account) oldText.push(`${key} "${d.legacy}"`);
+        else if (d.accountError) failures.push(`${key} (${d.label}): ${d.accountError}`);
+        if (d.categoryError) failures.push(`${key} (${d.label}): ${d.categoryError}`);
+      }
+    }
+    if (oldText.length) failures.unshift(`Still the old text mapping, select the Chart of Accounts account for: ${oldText.join(', ')}.`);
+    if (failures.length) {
+      throw new ApiError(`ERP account mapping incomplete - ${failures.join(' ')} Fix it on HR > ERP link. Nothing was posted.`, 400);
     }
 
-    const entry = await postAutomaticJournalEntry({
+    const lines = payload.lines.map(line => {
+      const d = mapping.get(line.key);
+      return {
+        account: new mongoose.Types.ObjectId(d.account.id),
+        debit: line.debit || 0,
+        credit: line.credit || 0,
+        description: line.memo || undefined,
+        ...(d.category ? { expenseCategory: new mongoose.Types.ObjectId(d.category.id) } : {}),
+      };
+    });
+
+    return postAutomaticJournalEntry({
       accountingAction: 'HR_PAYROLL_POST',
       sourceType: 'HR_PAYROLL',
       sourceId: deterministicSourceId(`hr-payroll-${month}`),
@@ -59,7 +78,6 @@ async function postHrPayrollJournal(month, payload, { session } = {}) {
       lines,
       session: activeSession,
     });
-    return entry;
   };
 
   // A caller already inside its own transaction passes `session` straight through (never opens a

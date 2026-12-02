@@ -65,14 +65,17 @@ function assertRowsEqual(actual, expected, label) {
 /** HR Portal D9: collapses our engine's itemized absence/late/adjustment deduction lines back
  * into the prototype's single "Absence, late and other deductions" line, for comparing against
  * the (unitemized) prototype oracle's own journal output. */
-function mergeDeductionLines(lines) {
+function mergeDeductionLines(allLines) {
+  // `key` is ours, and `account` is now a database reference chosen on HR > ERP link (never the
+  // prototype's placeholder text) - lines are compared on everything else: order, memo, amounts.
+  const lines = allLines.map(({ key, account, ...l }) => l);
   const names = ['Absence deduction', 'Late arrival deduction', 'Manual payroll adjustments (deductions)'];
   const merged = lines.filter(l => !names.includes(l.memo));
   const ded = lines.filter(l => names.includes(l.memo)).reduce((s, l) => s + l.credit, 0);
   if (ded) {
     const sal = merged.findIndex(l => l.memo === 'Basic salaries');
     const salLine = merged[sal];
-    merged.splice(sal + 1, 0, { co: salLine.co, period: salLine.period, account: salLine.account, debit: 0, credit: ded, memo: 'Absence, late and other deductions' });
+    merged.splice(sal + 1, 0, { co: salLine.co, period: salLine.period, debit: 0, credit: ded, memo: 'Absence, late and other deductions' });
   }
   return merged;
 }
@@ -204,7 +207,7 @@ test('calcPay equals the prototype for every employee, date and setting branch',
         // lines (same credit account, g.sal) instead of the prototype's one combined line - a
         // deliberate, required change, not a drift. Merged back into the prototype's shape here so
         // this still verifies every OTHER line matches exactly.
-        assert.deepEqual(mergeDeductionLines(jA.lines), JSON.parse(JSON.stringify(jP.lines)), 'ERP journal lines');
+        assert.deepEqual(mergeDeductionLines(jA.lines), JSON.parse(JSON.stringify(jP.lines)).map(({ account, ...l }) => l), 'ERP journal lines');
         assert.deepEqual(jA.employees, JSON.parse(JSON.stringify(jP.employees)), 'ERP journal employees');
         const dr = jA.lines.reduce((a, l) => a + l.debit, 0);
         const cr = jA.lines.reduce((a, l) => a + l.credit, 0);
