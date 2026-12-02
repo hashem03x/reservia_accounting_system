@@ -53,12 +53,16 @@ function assertBonusBelowHundred(next) {
   for (const [category, o] of Object.entries(next.categoryOverrides || {})) check(category, { ...next.levers, ...o });
 }
 
-/** Levers a NEW revision of `category` starts with. */
+/**
+ * Levers a NEW revision starts with: the configuration's levers (the project's own configuration
+ * when it has one - getEffectiveConfig). Config v13 (MD, 2 Dec 2026): per-category overrides are no
+ * longer taken - a category's levers (e.g. Agriculture Pumping) are set on each project's Pricing
+ * Config tab. `category` is kept in the signature for the callers.
+ */
+// eslint-disable-next-line no-unused-vars
 function leversFor(config, category) {
   const base = {};
   for (const k of LEVER_KEYS) base[k] = config.levers[k];
-  const override = config.categoryOverrides?.[category] || {};
-  for (const k of LEVER_KEYS) if (typeof override[k] === 'number') base[k] = override[k];
   return base;
 }
 
@@ -129,6 +133,10 @@ async function buildNextConfig(current, patch) {
     }
   }
   if (patch.categoryOverrides && typeof patch.categoryOverrides === 'object') {
+    // Config v13: category overrides are not taken any more - only clearing them is accepted.
+    if (Object.values(patch.categoryOverrides).some(v => v && typeof v === 'object' && Object.keys(v).length)) {
+      throw new ApiError('Per-category pricing overrides are no longer used - set the levers on the project\'s Pricing Config tab instead.', 400);
+    }
     const overrides = {};
     for (const [category, levers] of Object.entries(patch.categoryOverrides)) {
       if (!CATEGORIES.includes(category)) throw new ApiError(`Unknown category "${category}".`, 400);
@@ -330,7 +338,7 @@ const { AsyncLocalStorage } = require('async_hooks');
 const mongoose = require('mongoose');
 
 /** The settings a project can override - every editable field of the configuration. */
-const CONFIG_FIELDS = ['levers', 'vatPctByCountry', 'categoryOverrides', 'discountAuthorityPct', 'salesLimits', 'salesLimitsBySector', 'personalLimits', 'requireMdApprovalForPolicyChange', 'erpCostAccountCodes', 'engine', 'proposal'];
+const CONFIG_FIELDS = ['levers', 'vatPctByCountry', 'discountAuthorityPct', 'salesLimits', 'salesLimitsBySector', 'personalLimits', 'requireMdApprovalForPolicyChange', 'erpCostAccountCodes', 'engine', 'proposal'];
 const ProjectPricingConfig = () => require('../../models/commercial/projectPricingConfigModel'); // eslint-disable-line global-require
 
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;

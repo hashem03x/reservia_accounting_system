@@ -16,7 +16,10 @@
  * Usage:
  *   node server/scripts/migratePricingConfigV13.js --dry-run                 # show what would change
  *   node server/scripts/migratePricingConfigV13.js                           # apply with the document's levers
- *   node server/scripts/migratePricingConfigV13.js --keep-current-levers     # switch the method only
+ *   node server/scripts/migratePricingConfigV13.js --keep-current-levers     # switch the method only (keep the live levers)
+ *
+ * Per-category overrides are cleared in the same version (they are no longer used; a category's
+ * levers are set on each project's Pricing Config tab).
  */
 const mongoose = require('mongoose');
 const { loadEnv, assertDbUriConfigured, assertSafeDatabaseName, assertNotLeopardDatabase, SafetyError } = require('./lib/dbSafety');
@@ -45,12 +48,15 @@ async function migratePricingConfigV13({ dryRun = process.argv.includes('--dry-r
   const patch = {
     pricingMethod: 'gp',
     levers,
+    // Per-category overrides are not taken any more (MD, 2 Dec 2026): a category's levers are set on
+    // each project's Pricing Config tab. Cleared here, recorded in the audit history.
+    categoryOverrides: {},
     ...(keepCurrentLevers ? {} : { salesLimits: { categoryAdditionDefaultPct: 0 } }),
     note: 'Config v13 - GP, bonus and EBITDA pricing (Deal Engine Change, 2 Dec 2026): sales bonus and engineering incentive a % of GP; price solved so GP covers overhead, contingency, profit and the bonus.',
   };
   log(`New version v${current.version + 1}, method gp; levers ${show(levers)}; resulting GP % with no category addition or discount = ${pct(resultingGpPct(levers, 'gp'))}`);
   const overrides = Object.entries(current.categoryOverrides || {});
-  for (const [category, o] of overrides) log(`  ! Category override "${category}" stays as saved (${show(o)}) - its sales bonus / engineering incentive become a % of GP. Review it on the Pricing Configuration page.`);
+  for (const [category, o] of overrides) log(`  - Category override "${category}" (${show(o)}) is cleared - set those levers on each project's Pricing Config tab.`);
   if (dryRun) {
     log('Dry run: nothing was written.');
     return { changed: false, plannedVersion: current.version + 1, levers };

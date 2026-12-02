@@ -226,14 +226,12 @@ async function planPricing(parsed, user) {
   const diffs = Object.entries(levers)
     .filter(([k, v]) => !sameValue(current[k], v))
     .map(([k, v]) => ({ lever: k, before: current[k], after: v }));
-  let canApply = true;
-  let reason = null;
-  try {
-    pricingConfigService.assertCanSavePolicyChange(user, config);
-  } catch (e) {
-    canApply = false;
-    reason = e.message;
-  }
+  // Config v13 (MD, 2 Dec 2026): a category's levers are no longer a configuration override - they
+  // are set per project (project Pricing Config tab). The workbook's levers are shown for reference
+  // and never applied.
+  void user;
+  const canApply = false;
+  const reason = `The workbook's ${parsed.pricing.category} levers are shown for reference only - category overrides are no longer used. Set them on each project's Pricing Config tab.`;
   return { category: parsed.pricing.category, levers, current, diffs, canApply, reason, note };
 }
 
@@ -361,16 +359,8 @@ async function applyImport(file, options, { user, roles }) {
     result.rates = { created: false, status: rates.status };
   }
 
-  if (opts.pricing && pricing && pricing.diffs.length) {
-    const config = await pricingConfigService.getActiveConfig();
-    const overrides = { ...(config.categoryOverrides || {}) };
-    overrides[pricing.category] = { ...(overrides[pricing.category] || {}), ...pricing.levers };
-    await pricingConfigService.updateConfig(
-      { categoryOverrides: overrides, note: `${pricing.category} levers imported from ${parsed.fileName} (Cost Summary)` },
-      { userId: user._id, userName: user.name || null }
-    );
-    result.pricing = { applied: true, category: pricing.category, diffs: pricing.diffs };
-  } else if (pricing) {
+  if (pricing) {
+    // Never applied (category overrides are not used - see planPricing).
     result.pricing = { applied: false, diffs: pricing.diffs };
   }
 

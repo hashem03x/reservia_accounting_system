@@ -129,7 +129,8 @@ test('GP floor: tested against the new GP (net - COGS); a discount that takes it
 test('invalid configuration: SB + EI >= 100% is refused on save (levers and category overrides), in the preview and in the engine', async () => {
   await cfg.getActiveConfig();
   await assert.rejects(() => cfg.updateConfig({ note: 'x', levers: { salesBonusPct: 0.5, engineeringIncentivePct: 0.5 } }, {}), /must be below 100%/);
-  await assert.rejects(() => cfg.updateConfig({ note: 'x', categoryOverrides: { Hybrid: { salesBonusPct: 0.5, engineeringIncentivePct: 0.5 } } }, {}), /Hybrid: sales bonus % \+ engineering incentive % must be below 100%/);
+  // Category overrides are not taken any more (any value is refused, an invalid one included).
+  await assert.rejects(() => cfg.updateConfig({ note: 'x', categoryOverrides: { Hybrid: { salesBonusPct: 0.5, engineeringIncentivePct: 0.5 } } }, {}), /Per-category pricing overrides are no longer used/);
   assert.equal((await cfg.getActiveConfig()).version, 1, 'nothing saved');
   assert.match(cfg.previewLevers({ salesBonusPct: 0.6, engineeringIncentivePct: 0.4 }).error, /below 100%/);
   assert.throws(() => P.priceCommercialRevision({ cogs: 1, vatPct: 0.14, salesBonusPct: 0.7, engineeringIncentivePct: 0.3, pricingMethod: 'gp' }), err => err.statusCode === 400);
@@ -213,6 +214,31 @@ test('"apply the current configuration" on a v12 revision is the explicit way to
   const applied = await revisionService.recomputeCurrentRevision(rev._id, input, { applyCurrentConfig: true });
   assert.deepEqual([applied.pricing.pricingMethod, applied.pricing.overheadPct, applied.pricing.salesBonusPct], ['gp', 0.34, 0.08]);
   assert.ok(Math.abs(applied.pricing.netExclVat - applied.pricing.cogs * (1 + 0.46 / 0.9)) < 0.01);
+});
+
+test('the production activation as decided: live levers kept (OH 36%), GP method, the Agriculture Pumping override cleared; category overrides never applied; per-project levers via the project Pricing Config', async () => {
+  // Production as found: v14, pool method, OH 36 / C 2 / P 10 / SB 8 / EI 2, an Agriculture Pumping override.
+  await PricingConfig.create({ key: 'default', version: 14, levers: { overheadPct: 0.36, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.08, engineeringIncentivePct: 0.02, categoryAdditionPct: 0, discountPct: 0 }, categoryOverrides: { 'Agriculture Pumping': { overheadPct: 0.38, salesBonusPct: 0.055, engineeringIncentivePct: 0.05, categoryAdditionPct: 0.06 } }, salesLimits: { categoryAdditionDefaultPct: 0, gpFloorPct: 0.33 }, note: 'v14' });
+  const live = await cfg.getActiveConfig();
+  assert.equal(cfg.leversFor(live, 'Agriculture Pumping').overheadPct, 0.36, 'an override is not taken even before it is cleared');
+  const res = await migrateV13({ dryRun: false, keepCurrentLevers: true, connect: false, log: quiet });
+  assert.equal(res.version, 15);
+  const v = await cfg.getActiveConfig();
+  assert.deepEqual([v.pricingMethod, v.levers.overheadPct, v.levers.salesBonusPct, v.levers.engineeringIncentivePct, v.salesLimits.gpFloorPct], ['gp', 0.36, 0.08, 0.02, 0.33]);
+  assert.deepEqual(v.categoryOverrides, {}, 'Agriculture override cleared');
+  // m = 0.48 / 0.90 = 0.5333; resulting GP = m / (1 + m) = 34.8%.
+  assert.ok(Math.abs(v.resultingGpPct - (0.48 / 0.9) / (1 + 0.48 / 0.9)) < 1e-12);
+  assert.equal(Math.round(v.resultingGpPct * 1000) / 10, 34.8);
+  // Overhead stays editable at any time.
+  const edited = await cfg.updateConfig({ note: 'OH', levers: { overheadPct: 0.35 } }, {});
+  assert.deepEqual([edited.version, edited.levers.overheadPct, edited.pricingMethod], [16, 0.35, 'gp']);
+  // Agriculture levers per project: the project's own Pricing Config.
+  const customer = await User.create({ name: 'Farm', email: `f.${Date.now()}@reservia.test`, password: 'x', type: 'online' });
+  const farm = await CommercialProject.create({ projectCode: 'AGR-000001', name: 'Farm pump', customer: customer._id, country: 'Egypt', region: REGION, category: 'Agriculture Pumping', dealNumber: 'DEAL-2026-901' });
+  await cfg.updateProjectConfig(farm._id, { note: 'farm levers', levers: { overheadPct: 0.38 } }, {});
+  const eff = await cfg.getEffectiveConfig(farm._id);
+  assert.equal(cfg.leversFor(eff, 'Agriculture Pumping').overheadPct, 0.38);
+  assert.equal(eff.pricingMethod, 'gp');
 });
 
 test('ERP handover: budget = COGS + overhead + contingency + sales bonus + engineering incentive; planned margin = EBITDA; check row = 0', async () => {
