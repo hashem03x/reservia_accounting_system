@@ -41,7 +41,7 @@ export type Cfg = Record<string, unknown> & {
   insEmp: number; insEr: number; insMin: number; insMax: number; exemption: number; brackets: [number | null, number][]; siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   // HR Portal D4/D5/D6.
   insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
-  hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, string>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];
+  hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];
 };
 export type HrState = {
   month: string; today: string; role: HrRole; me: string | null; cfg: Cfg; cfgVersion: { effectiveMonth: string; at: string; byName: string } | null;

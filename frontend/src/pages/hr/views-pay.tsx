@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, daysIn, fmt, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
 import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, Sel, Top, useFormVals, useModal } from "./ui";
+import { GlMappingPanel } from "./gl-mapping";
+import { accountText, categoryText, useGlMapping } from "./gl-mapping-data";
 
 // Reservia HR Portal - Payroll (approval flow, register, payslip drawer with targets and
 // adjustments), ERP link and Reports: the reference prototype's vPay, payDrawer, vErp and vReports.
@@ -385,7 +387,8 @@ export function PayDrawer({ id }: { id: string }) {
 export function Erp() {
   const { state, month, call, toast, download } = useHr();
   const c = state?.cfg;
-  const f = useFormVals({ erpName: c?.erpName || "", erpCo: c?.erpCo || "", erpUrl: c?.erpUrl || "", erpAuto: !!c?.erpAuto, ...(c?.gl || {}) });
+  const f = useFormVals({ erpName: c?.erpName || "", erpCo: c?.erpCo || "", erpUrl: c?.erpUrl || "", erpAuto: !!c?.erpAuto });
+  const gl = useGlMapping(month);
   if (!state || !c) return null;
   if (!state.canSeePay)
     return (
@@ -395,32 +398,29 @@ export function Erp() {
       </>
     );
   const rows = state.payroll.rows;
-  const g = c.gl;
-  const lines: { account: string; memo: string; debit: number; credit: number }[] = [];
-  const add = (account: string, debit: number, credit: number, memo: string) => (Math.round(debit) || Math.round(credit)) && lines.push({ account, debit, credit, memo });
-  add(g.sal, sum(rows, (r) => r.basic), 0, "Basic salaries");
-  add(g.allow, sum(rows, (r) => r.transport + r.incentive + r.other + r.comm + r.addTx + r.addNo), 0, "Allowances, incentives, commission, adjustments");
-  add(g.ot, sum(rows, (r) => r.otPay), 0, "Overtime");
-  add(g.site, sum(rows, (r) => r.site), 0, "Site and travel allowances");
-  add(g.reimb, sum(rows, (r) => r.reimb), 0, "Travel reimbursements");
-  add(g.insEr, sum(rows, (r) => r.insEr), 0, "Employer social insurance");
+  // Each line names its mapping key; the account shown is the real Chart of Accounts record mapped
+  // on "Account mapping" below (mirrors payrollEngine.js#erpJournal line for line).
+  const rowOf = (key: string) => gl.data?.mapping.find((m) => m.key === key);
+  const lines: { key: string; memo: string; debit: number; credit: number }[] = [];
+  const add = (key: string, debit: number, credit: number, memo: string) => (Math.round(debit) || Math.round(credit)) && lines.push({ key, debit, credit, memo });
+  add("sal", sum(rows, (r) => r.basic), 0, "Basic salaries");
+  add("allow", sum(rows, (r) => r.transport + r.incentive + r.other + r.comm + r.addTx + r.addNo), 0, "Allowances, incentives, commission, adjustments");
+  add("ot", sum(rows, (r) => r.otPay), 0, "Overtime");
+  add("site", sum(rows, (r) => r.site), 0, "Site and travel allowances");
+  add("reimb", sum(rows, (r) => r.reimb), 0, "Travel reimbursements");
+  add("insEr", sum(rows, (r) => r.insEr), 0, "Employer social insurance");
   // HR Portal D9: itemized, mirrors payrollEngine.js#erpJournal exactly.
-  add(g.sal, 0, sum(rows, (r) => r.absDed), "Absence deduction");
-  add(g.sal, 0, sum(rows, (r) => r.lateDed), "Late arrival deduction");
-  add(g.sal, 0, sum(rows, (r) => r.ded), "Manual payroll adjustments (deductions)");
-  add(g.insPay, 0, sum(rows, (r) => r.insEmp + r.insEr), "Social insurance payable");
+  add("sal", 0, sum(rows, (r) => r.absDed), "Absence deduction");
+  add("sal", 0, sum(rows, (r) => r.lateDed), "Late arrival deduction");
+  add("sal", 0, sum(rows, (r) => r.ded), "Manual payroll adjustments (deductions)");
+  add("insPay", 0, sum(rows, (r) => r.insEmp + r.insEr), "Social insurance payable");
   // HR Portal D6: mirrors payrollEngine.js#erpJournal exactly - without this line the preview
   // below would not balance once a Martyrs Fund rate is set (net is already net of the levy).
-  add(g.martyrsPay, 0, sum(rows, (r) => r.martyrsAmt), "Martyrs Fund payable");
-  add(g.taxPay, 0, sum(rows, (r) => r.tax), "Income tax payable");
-  add(g.net, 0, sum(rows, (r) => r.net), "Net salaries payable");
-  const GL_LABEL: Record<string, string> = { sal: "Salaries and wages", allow: "Allowances, incentive, commission", ot: "Overtime", site: "Site and travel allowances", reimb: "Reimbursements", insEr: "Employer social insurance", insPay: "Social insurance payable", taxPay: "Income tax payable", martyrsPay: "Martyrs Fund payable", net: "Net salaries payable" };
+  add("martyrsPay", 0, sum(rows, (r) => r.martyrsAmt), "Martyrs Fund payable");
+  add("taxPay", 0, sum(rows, (r) => r.tax), "Income tax payable");
+  add("net", 0, sum(rows, (r) => r.net), "Net salaries payable");
   const canSet = state.role === "md" || state.role === "hr" || state.role === "finance";
-  const save = () => {
-    const gl: Record<string, string> = {};
-    Object.keys(g).forEach((k) => (gl[k] = f.v[k]));
-    return call("POST", "settings", { effectiveMonth: month, values: { erpName: f.v.erpName, erpCo: f.v.erpCo, erpUrl: f.v.erpUrl, erpAuto: !!f.v.erpAuto, gl } }).then(() => toast("ERP link saved"));
-  };
+  const save = () => call("POST", "settings", { effectiveMonth: month, values: { erpName: f.v.erpName, erpCo: f.v.erpCo, erpUrl: f.v.erpUrl, erpAuto: !!f.v.erpAuto } }).then(() => toast("ERP link saved"));
   const st = state.payroll.status;
   const erp = state.payroll.erp;
   return (
@@ -442,28 +442,22 @@ export function Erp() {
               external endpoint or bearer token is used any more. */}
           Posting creates a real Journal Entry in this platform&apos;s own Chart of Accounts, using the account mapping below - there is no external ERP endpoint to configure.
         </div>
-      </Panel>
-      <Panel title="Account mapping">
-        <div className="fg">
-          {Object.keys(g).map((k) => (
-            <Inp key={k} label={GL_LABEL[k] || k} k={k} f={f} />
-          ))}
-        </div>
         {canSet && (
           <div className="row2" style={{ marginTop: 8 }}>
-            <button className="btn primary" onClick={save}>
-              Save ERP link
+            <button className="btn" onClick={save}>
+              Save connection
             </button>
-            <span className="sub">Applies from {mLabel(month)}; earlier months keep the mapping of their time.</span>
           </div>
         )}
       </Panel>
+      <GlMappingPanel gl={gl} />
       <Panel title={`Journal for ${mLabel(month)}`} small={`${st}${erp ? (erp.ok ? ` · posted, journal entry #${erp.reference}` : ` · last attempt failed: ${erp.error || "unknown error"}`) : ""}`}>
         <div className="tablewrap">
           <table>
             <thead>
               <tr>
                 <th>Account</th>
+                <th>Expense category</th>
                 <th>Memo</th>
                 <th className="num">Debit</th>
                 <th className="num">Credit</th>
@@ -472,7 +466,8 @@ export function Erp() {
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i}>
-                  <td>{l.account}</td>
+                  <td className={rowOf(l.key)?.account && !rowOf(l.key)?.accountError ? undefined : "glmap-bad"}>{gl.loading && !gl.data ? "..." : accountText(rowOf(l.key))}</td>
+                  <td className="sub">{categoryText(rowOf(l.key))}</td>
                   <td className="sub">{l.memo}</td>
                   <td className="num">{l.debit ? fmt(l.debit) : ""}</td>
                   <td className="num">{l.credit ? fmt(l.credit) : ""}</td>
@@ -481,7 +476,7 @@ export function Erp() {
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={2}>
+                <td colSpan={3}>
                   <b>Total</b>
                 </td>
                 <td className="num">{fmt(sum(lines, (l) => l.debit))}</td>
@@ -495,7 +490,11 @@ export function Erp() {
             className="btn primary"
             disabled={st === "draft" || st === "review"}
             title={st === "draft" || st === "review" ? "Approve the month first" : ""}
-            onClick={() => call("POST", `payroll/${month}/erp`).then((r) => toast(r.data.ok ? `Posted - journal entry #${r.data.reference}` : `Could not post: ${r.data.error}`)).catch(() => undefined)}
+            onClick={() => call("POST", `payroll/${month}/erp`).then((r) => {
+                toast(r.data.ok ? `Posted - journal entry #${r.data.reference}` : `Could not post: ${r.data.error}`);
+                gl.reload();
+              })
+              .catch(() => undefined)}
           >
             {erp && !erp.ok ? "Retry post to ERP" : "Post to ERP"}
           </button>
@@ -507,7 +506,7 @@ export function Erp() {
           </button>
         </div>
         <div className="sub" style={{ marginTop: 8 }}>
-          Posting is allowed once the MD has approved the month, once per closed version. Debits and credits balance by construction; the accountant maps the accounts above to the ERP chart.
+          Posting is allowed once the MD has approved the month, once per closed version. Debits and credits balance by construction; every line posts to the Chart of Accounts account mapped above.
         </div>
       </Panel>
     </>

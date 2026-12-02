@@ -175,6 +175,9 @@ exports.approve = flow(pay.approve);
 exports.sendBack = flow(pay.sendBack);
 exports.close = flow(pay.close);
 exports.reopen = flow(pay.reopen);
+// HR > ERP link dropdowns: the month's mapping as real records + the live Chart of Accounts and
+// Expense Categories (HR roles reach this without ERP module permissions; PAY_ROLES only).
+exports.erpMapping = asyncHandler(async (req, res) => ok(res, 'ERP account mapping', await pay.erpMapping(month(req), ctx(req))));
 exports.postErp = asyncHandler(async (req, res) => ok(res, 'ERP post attempted', await pay.postToErp(month(req), ctx(req))));
 exports.email = asyncHandler(async (req, res) => ok(res, 'Payslip emails sent', await pay.emailPayslips(month(req), (req.body?.empIds || []).map(svc.oid), ctx(req))));
 exports.emailLog = asyncHandler(async (req, res) => ok(res, 'Email log', await pay.emailLog(month(req), ctx(req))));

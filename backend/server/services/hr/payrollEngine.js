@@ -88,14 +88,12 @@ const DEFAULTS = Object.freeze({
   siteTaxable: false, sickPaid: true, insBaseMode: 'all', commPro: true, reimbTaxable: false,
   // Signatory names print on payslips and the register; the real names are entered in Settings.
   hrName: 'HR Officer', mdName: 'Managing Director', erpName: '', erpUrl: '', erpCo: 'RIES', erpAuto: false,
-  gl: {
-    sal: '5100 Salaries and wages', allow: '5110 Allowances', ot: '5120 Overtime', site: '5130 Site and travel allowances',
-    reimb: '5140 Travel reimbursements', insEr: '5150 Social insurance, employer', insPay: '2310 Social insurance payable',
-    taxPay: '2320 Income tax payable', net: '2330 Salaries payable',
-    // HR Portal D6: the Martyrs Fund employee deduction needs its own payable account, same shape
-    // as insPay/taxPay above - without it the journal would not balance once a rate is set.
-    martyrsPay: '2340 Martyrs Fund payable',
-  },
+  // ERP account mapping (HR > ERP link): each key holds {account, category} database references
+  // chosen from the real Chart of Accounts / Expense Categories (services/hr/hrGlMapping.js). No
+  // account is assumed: every key starts unmapped. (The prototype's placeholder codes 5100-2340
+  // were never accounts of the platform's chart.) martyrsPay (HR Portal D6): the Martyrs Fund
+  // deduction's own payable - without it the journal would not balance once a rate is set.
+  gl: { sal: null, allow: null, ot: null, site: null, reimb: null, insEr: null, insPay: null, taxPay: null, net: null, martyrsPay: null },
   holidays: '2026-10-06\n2027-01-07\n2027-01-25\n2027-04-25\n2027-05-01\n2027-06-30\n2027-07-23',
   cities: [
     { n: 'Cairo', z: 'Greater Cairo' }, { n: 'Giza', z: 'Greater Cairo' }, { n: 'Qalyubia', z: 'Greater Cairo' },
@@ -489,25 +487,26 @@ function createEngine(data) {
     const g = c.gl;
     const co = c.erpCo;
     const J = [];
-    const add = (acct, dr, cr, memo) => {
-      if (Math.round(dr) || Math.round(cr)) J.push({ co, period: m, account: acct, debit: r2(dr), credit: r2(cr), memo });
+    // `key` names the mapping (cfg.gl) the line posts through - what the ERP posting resolves.
+    const add = (key, dr, cr, memo) => {
+      if (Math.round(dr) || Math.round(cr)) J.push({ co, period: m, key, account: g[key], debit: r2(dr), credit: r2(cr), memo });
     };
-    add(g.sal, sum(rows, 'basic'), 0, 'Basic salaries');
-    add(g.allow, sum(rows, 'transport') + sum(rows, 'incentive') + sum(rows, 'other') + sum(rows, 'comm') + sum(rows, 'addTx') + sum(rows, 'addNo'), 0, 'Allowances, incentives, commission, adjustments');
-    add(g.ot, sum(rows, 'otPay'), 0, 'Overtime');
-    add(g.site, sum(rows, 'site'), 0, 'Site and travel allowances');
-    add(g.reimb, sum(rows, 'reimb'), 0, 'Travel reimbursements');
-    add(g.insEr, sum(rows, 'insEr'), 0, 'Employer social insurance');
+    add('sal', sum(rows, 'basic'), 0, 'Basic salaries');
+    add('allow', sum(rows, 'transport') + sum(rows, 'incentive') + sum(rows, 'other') + sum(rows, 'comm') + sum(rows, 'addTx') + sum(rows, 'addNo'), 0, 'Allowances, incentives, commission, adjustments');
+    add('ot', sum(rows, 'otPay'), 0, 'Overtime');
+    add('site', sum(rows, 'site'), 0, 'Site and travel allowances');
+    add('reimb', sum(rows, 'reimb'), 0, 'Travel reimbursements');
+    add('insEr', sum(rows, 'insEr'), 0, 'Employer social insurance');
     // HR Portal D9: itemized (same credit account, g.sal - a deduction still reduces salary
     // expense) so a manual adjustment is never merged into, or mistaken for, absence/lateness.
-    add(g.sal, 0, sum(rows, 'absDed'), 'Absence deduction');
-    add(g.sal, 0, sum(rows, 'lateDed'), 'Late arrival deduction');
-    add(g.sal, 0, sum(rows, 'ded'), 'Manual payroll adjustments (deductions)');
-    add(g.insPay, 0, sum(rows, 'insEmp') + sum(rows, 'insEr'), 'Social insurance payable');
+    add('sal', 0, sum(rows, 'absDed'), 'Absence deduction');
+    add('sal', 0, sum(rows, 'lateDed'), 'Late arrival deduction');
+    add('sal', 0, sum(rows, 'ded'), 'Manual payroll adjustments (deductions)');
+    add('insPay', 0, sum(rows, 'insEmp') + sum(rows, 'insEr'), 'Social insurance payable');
     // HR Portal D6: only ever a nonzero line once Finance sets a rate - keeps the journal balanced
     // either way (net above is already net of this deduction).
-    add(g.martyrsPay, 0, sum(rows, 'martyrsAmt'), 'Martyrs Fund payable');
-    add(g.taxPay, 0, sum(rows, 'tax'), 'Income tax payable');
+    add('martyrsPay', 0, sum(rows, 'martyrsAmt'), 'Martyrs Fund payable');
+    add('taxPay', 0, sum(rows, 'tax'), 'Income tax payable');
     // Go-live F14: Net salaries payable is the BALANCING FIGURE, not an independent sum of every
     // employee's own (separately rounded) `net` - across dozens of employees, r2(sum(basic)) -
     // r2(sum(deductions)) etc. does not always land on exactly r2(sum(net)) (a classic "sum of
@@ -519,8 +518,8 @@ function createEngine(data) {
     const debitSoFar = J.reduce((s, l) => s + l.debit, 0);
     const creditSoFar = J.reduce((s, l) => s + l.credit, 0);
     const netPlug = r2(debitSoFar - creditSoFar);
-    if (netPlug >= 0) add(g.net, 0, netPlug, 'Net salaries payable');
-    else add(g.net, -netPlug, 0, 'Net salaries payable (negative - review payroll inputs)');
+    if (netPlug >= 0) add('net', 0, netPlug, 'Net salaries payable');
+    else add('net', -netPlug, 0, 'Net salaries payable (negative - review payroll inputs)');
     return {
       company: co,
       period: m,

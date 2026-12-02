@@ -47,6 +47,8 @@ maybeTest('Post to ERP: 0.05% Martyrs Fund is taken from Salaries payable and po
     ['5130', 'Site and travel allowances', 'expense'], ['5140', 'Travel reimbursements', 'expense'], ['5150', 'Social insurance, employer', 'expense'],
     ['2310', 'Social insurance payable', 'liability'], ['2320', 'Income tax payable', 'liability'], ['2330', 'Salaries payable', 'liability'], ['2340', 'Martyrs Fund payable', 'liability'],
   ].map(([code, name, type]) => ({ code, name, type })));
+  // HR > ERP link: the mapping is database references to those accounts.
+  await require('./glFixture').mapPayrollAccounts(month, { ctx });
 
   // Each employee: 0.05% of gross wages (fixed + overtime + commission + site + additions).
   const { rows } = await hrPayrollService.payRows(month);
