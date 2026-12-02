@@ -21,6 +21,7 @@ import ProposalTab from "./_components/proposal-tab";
 import OverviewTab from "./_components/overview-tab";
 import CreateProjectModal from "../_components/create-project-modal";
 import ProjectLifecycleActions, { ArchivedBanner } from "./_components/project-lifecycle-actions";
+import PricingTab from "./_components/pricing-tab";
 
 export type RevisionLoaded = CommercialRevision | null;
 
@@ -45,6 +46,9 @@ export default function CommercialProjectDetail() {
   const showFeasibility = canView(widestLevel(PROJECT_TAB_MATRIX.feasibility, roles));
   const showApprovals = canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage1, roles)) || canView(widestLevel(PROJECT_TAB_MATRIX.approvalsStage2, roles));
   const showProposal = canView(widestLevel(PROJECT_TAB_MATRIX.proposal, roles));
+  // 2 Dec 2026: the BOQ Pricing tab (full breakdown incl. markup, GP and margins) - the MD only; the API
+  // (revisions/:id/pricing-breakdown) refuses everyone else.
+  const showPricing = roles.includes("md");
 
   const { privateRequest, loading, setLoading, error, setError, data: project, setData: setProject } = useDataHandler<CommercialProject | null>({
     initialData: null,
@@ -130,6 +134,7 @@ export default function CommercialProjectDetail() {
           <Tabs.Tab value="overview">{translate("Overview", "نظرة عامة")}</Tabs.Tab>
           {showEngineering && <Tabs.Tab value="engineering">{translate("Engineering Input", "المدخلات الفنية")}</Tabs.Tab>}
           {showBoq && <Tabs.Tab value="boq" disabled={!revision}>{translate("BOQ", "جدول الكميات")}</Tabs.Tab>}
+          {showPricing && <Tabs.Tab value="pricing" disabled={!revision} data-testid="tab-pricing">{translate("Pricing", "التسعير")}</Tabs.Tab>}
           {showFeasibility && <Tabs.Tab value="feasibility" disabled={!revision}>{translate("Feasibility", "الجدوى المالية")}</Tabs.Tab>}
           {showApprovals && <Tabs.Tab value="approvals" disabled={!revision}>{translate("Approvals", "الموافقات")}</Tabs.Tab>}
           {showProposal && <Tabs.Tab value="proposal" disabled={!revision}>{translate("Proposal", "العرض")}</Tabs.Tab>}
@@ -138,6 +143,7 @@ export default function CommercialProjectDetail() {
         <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} onChanged={reload} onEdit={() => setEditOpen(true)} /></Tabs.Panel>
         {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} onSaved={reload} /></Tabs.Panel>}
         {showBoq && <Tabs.Panel value="boq" pt="md">{revision && <BoqTab project={project} revision={revision} onChanged={reload} />}</Tabs.Panel>}
+        {showPricing && <Tabs.Panel value="pricing" pt="md">{revision && <PricingTab project={project} revision={revision} />}</Tabs.Panel>}
         {showFeasibility && <Tabs.Panel value="feasibility" pt="md">{revision && <FeasibilityTab project={project} revision={revision} />}</Tabs.Panel>}
         {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision && <ApprovalsTab revision={revision} onChanged={reload} />}</Tabs.Panel>}
         {showProposal && <Tabs.Panel value="proposal" pt="md">{revision && <ProposalTab project={project} revision={revision} />}</Tabs.Panel>}

@@ -64,6 +64,13 @@ function withWaitingOn(revision) {
 // R12: pricing/feasibility/BOQ-cost fields are stripped from the response for roles the tab
 // matrix hides them from (Technical/Procurement/Member for Pricing and Feasibility; Procurement/
 // Member for BOQ costs) - see dealEnginePermissions.js#shapeRevisionForRole.
+// BOQ Pricing tab (2 Dec 2026): the full pricing breakdown - the MD only (route + service both check).
+exports.getPricingBreakdown = asyncHandler(async (req, res) => {
+  // eslint-disable-next-line global-require
+  const data = await require('../../services/commercial/pricingBreakdownService').pricingBreakdown(req.params.id, { roles: req.commercialRoles });
+  res.status(200).json(apiResponse('Pricing breakdown', true, data));
+});
+
 exports.getRevision = asyncHandler(async (req, res, next) => {
   const revision = await CommercialRevision.findById(req.params.id).populate(STAGE_POPULATE).populate({ path: 'boqLines.vendor', select: 'code legalName status' });
   if (!revision) return next(new ApiError('Revision not found.', 404));

@@ -1,6 +1,6 @@
 const express = require('express');
 const authController = require('../../controller/user/authController');
-const { requireCommercialAccess } = require('../../middleware/commercialAccess');
+const { requireCommercialAccess, requireCommercialRole } = require('../../middleware/commercialAccess');
 const revisionController = require('../../controller/commercial/revisionController');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
 
@@ -11,6 +11,8 @@ router.use(authController.protect, requireCommercialAccess);
 
 router.get('/:id', revisionController.getRevision);
 router.get('/:id/boq-export', revisionController.exportBoq);
+// MD only (2 Dec 2026): the BOQ Pricing tab's full breakdown - supplier prices, costs, markup, GP, margins.
+router.get('/:id/pricing-breakdown', requireCommercialRole('md'), revisionController.getPricingBreakdown);
 router.patch('/:id', requireActiveProject('revision'), revisionController.recomputeRevision);
 // Part A3: per-line category addition % and discount %.
 router.patch('/:id/line-pricing', requireActiveProject('revision'), revisionController.setLinePricing);
