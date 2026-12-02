@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 
 // Hybrid as a first-class system type (30 Nov 2026, A2): CRM lead -> Deal Engine project (HYB code,
-// category Hybrid) -> manual BOQ from the Price Book (no sizing, no feasibility, a missing price is
-// never 0) -> Won -> ERP project (sector Hybrid, systemType hybrid). Also the CRM pieces: lead filter
+// category Hybrid) -> BOQ from the engineer's Price Book picks (no Hybrid sizing rule, no feasibility, a
+// missing price is never 0) plus the balance of system derived with the On-Grid rules (2 Dec 2026 -
+// see hybridBoqExpansion.test.js) -> Won -> ERP project (sector Hybrid, systemType hybrid). Also the CRM pieces: lead filter
 // field, export column, dashboard breakdown and the edit timeline. LOCAL MongoDB replica set only
 // (the ERP handover runs in a transaction) - self-skips without TEST_DB_URI.
 
@@ -16,7 +17,7 @@ const sendEmailPath = require.resolve('../../utils/sendEmail');
 require.cache[sendEmailPath] = { id: sendEmailPath, filename: sendEmailPath, loaded: true, exports: async () => {} };
 
 let Lead, Activity, User, MaterialItem, CommercialProject, CommercialRevision, CommercialProposal, Project, Sector, ChartOfAccount;
-let handoff, revisionService, boqService, wonToErpService, leadService, reportService, leadExport;
+let handoff, revisionService, boqService, wonToErpService, leadService, reportService, leadExport, RatesConfig, ratesMatrix;
 
 before(async () => {
   if (!RUN) return;
@@ -35,6 +36,8 @@ before(async () => {
   require('../../models/inventory/productModel');
   require('../../models/categoryModel');
   require('../../models/commercial/supplierModel');
+  RatesConfig = require('../../models/commercial/ratesConfigModel');
+  ratesMatrix = require('../../services/commercial/ratesMatrix');
   handoff = require('../../services/crm/commercialHandoffService');
   revisionService = require('../../services/commercial/revisionService');
   boqService = require('../../services/commercial/boqService');
@@ -70,6 +73,8 @@ const material = (category, brand, model, unitPrice, attrs = {}, extra = {}) =>
   MaterialItem.create({ category, brand, model, spec: '', unit: 'pcs', unitPrice, attrs, sourceWorkbook: 'test', sourceSheet: 'test', key: `${brand} | ${model} | `, ...extra });
 
 async function priceBook() {
+  // The Hybrid balance of system uses the Egypt Rates matrix (installation / transport / structure rates).
+  await RatesConfig.create(ratesMatrix.referenceMatrix('Egypt'));
   return {
     inverter: await material('Hybrid Inverter', 'Deye', 'SUN-12K-SG04LP3', 85000, { ratedKw: 12 }),
     battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100 }),
@@ -108,7 +113,7 @@ test('A2: the Hybrid balance-of-system lines are a cost input - Sales cannot set
 
 // ------------------------------------------------------------------ BOQ rules
 
-maybeTest('A2: the Hybrid BOQ is built only from what the engineer picked - inverter + battery required, PV and balance-of-system optional, no sizing', async () => {
+maybeTest('A2: the Hybrid main equipment is what the engineer picked - inverter + battery required, PV and balance-of-system optional, no sizing of the picks', async () => {
   const pb = await priceBook();
   await assert.rejects(() => boqService.runHybrid({ engineeringInput: { batteryKey: pb.battery.key, batteryQty: 2 } }), /Select the hybrid inverter/);
   await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, hybridInverterQty: 1 } }), /Select the lithium battery/);
@@ -130,13 +135,16 @@ maybeTest('A2: the Hybrid BOQ is built only from what the engineer picked - inve
     },
     manualOverrides: {},
   });
-  assert.deepEqual(built.lines.map(l => [l.component, l.qty, l.unitPrice, l.total, l.source]), [
+  assert.deepEqual(built.lines.slice(0, 3).map(l => [l.component, l.qty, l.unitPrice, l.total, l.source]), [
     ['Hybrid Inverter', 1, 85000, 85000, 'auto'],
     ['Lithium Battery', 3, 42000, 126000, 'auto'],
     ['Solar PV Modules', 20, 6000, 120000, 'auto'],
-    ['Installation & Testing', 1, 15000, 15000, 'manual'],
   ]);
-  assert.equal(built.boqTotal, 346000);
+  // The engineer's line is kept and replaces the automatic "Installation" line (never both).
+  const typed = built.lines.find(l => l.component === 'Installation & Testing');
+  assert.deepEqual([typed.qty, typed.unitPrice, typed.total, typed.source], [1, 15000, 15000, 'manual']);
+  assert.ok(!built.lines.some(l => l.component === 'Installation'));
+  assert.equal(built.boqTotal, built.lines.reduce((s, l) => s + (l.total || 0), 0));
   assert.equal(built.kWp, 11.5); // 20 x 575 W - a plain product of what was picked, not a sizing
   assert.equal(built.lines[0].materialItemKey, pb.inverter.key);
   assert.equal(built.engineeringResult.method, 'manual-selection');
@@ -171,8 +179,12 @@ maybeTest('A2: Hybrid end to end - CRM lead -> HYB Deal Engine project -> manual
     hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2,
     balanceOfSystem: [{ component: 'Installation & Testing', unit: 'lot', qty: 1, unitPrice: 10000 }],
   }, { userId: user._id });
-  assert.equal(revision.boqLines.length, 3);
-  assert.equal(revision.boqLines.reduce((s, l) => s + l.total, 0), 85000 + 84000 + 10000);
+  // No PV and no AC inputs: the picks and the engineer's line are priced; the balance-of-system lines
+  // that need inputs (or have no rule) are listed for the engineer, unpriced - never guessed.
+  assert.deepEqual(revision.boqLines.slice(0, 2).map(l => l.component), ['Hybrid Inverter', 'Lithium Battery']);
+  assert.ok(revision.boqLines.some(l => l.component === 'Installation & Testing' && l.total === 10000));
+  assert.equal(revision.boqLines.reduce((s, l) => s + (l.total || 0), 0), 85000 + 84000 + 10000);
+  assert.ok(revision.boqLines.filter(l => l.total == null).every(l => l.flag), 'every unpriced line says what to do');
   assert.ok(revision.pricing.netExclVat > 179000, 'priced by the standard commercial stack');
   assert.equal(revision.feasibility ?? null, null);
   assert.equal(revision.engineeringResult.method, 'manual-selection');

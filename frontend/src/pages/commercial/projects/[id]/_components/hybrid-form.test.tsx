@@ -81,4 +81,17 @@ describe("Hybrid engineering form (manual Price Book selection)", () => {
     expect(sent()!.engineeringInput.balanceOfSystem).toBeUndefined();
     expect(sent()!.engineeringInput.batteryQty).toBe(2);
   });
+  it("sends the balance-of-system inputs that drive the derived BOQ lines (structure, strings, phases, AC route, crew)", async () => {
+    const input = {
+      hybridInverterKey: INV[0].key, hybridInverterQty: 1, batteryKey: BAT[0].key, batteryQty: 3, pvModuleKey: PV[0].key, pvModuleQty: 20,
+      structureType: "Rooftop", modulesPerString: 10, acPhases: 3, acLengthM: 25, siteCrew: 2, siteDays: 3,
+      balanceOfSystem: [],
+    };
+    wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
+    await materialsLoaded();
+    expect(screen.getByTestId("hybrid-bos-inputs")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
+    await waitFor(() => expect(sent()).toBeTruthy());
+    expect(sent()!.engineeringInput).toEqual(input);
+  });
 });

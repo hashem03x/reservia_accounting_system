@@ -48,7 +48,8 @@ function applyManualOverrides(lines, overridesByComponent = {}) {
     return {
       ...line,
       // The manual DC Circuit Breaker line loses its "manual entry required" flag once it is complete.
-      ...(line.component === onGrid.DC_BREAKER_COMPONENT && total != null ? { flag: null } : {}),
+      // Likewise every Hybrid line listed for the engineer (boqService.js#runHybrid) once completed.
+      ...((line.component === onGrid.DC_BREAKER_COMPONENT || line.placeholder) && total != null ? { flag: null } : {}),
       lineNo,
       qty, unitPrice,
       total,
@@ -439,13 +440,30 @@ function buildPumpingBoqLines({ pump, motor, module_, strings, dcCable, submersi
 }
 
 /**
- * Hybrid (30 Nov 2026): a first-class system type, but there are NO approved hybrid sizing rules yet.
- * So nothing is sized or estimated here: the engineer picks the hybrid inverter and the lithium battery
- * (and optionally the PV modules) from the Price Book and enters every quantity; any other line
- * (mounting, cables, installation...) is typed by the engineer as a balance-of-system line. Prices come
- * from the Price Book exactly like every other category (supplier comparison included). An item with
- * no usable price refuses the calculation - a missing price is never treated as zero. Feasibility is
- * not calculated for Hybrid (computeFeasibility returns null) and the result says so.
+ * Hybrid BOQ (30 Nov 2026, expanded 2 Dec 2026).
+ *
+ * There is still NO approved Hybrid SIZING rule (no Hybrid workbook exists; Off_Grid.xlsx and
+ * On_Grid.xlsx have none), so the main equipment is not sized: the engineer picks the hybrid inverter,
+ * the lithium battery and (optionally) the PV modules from the Price Book with their quantities.
+ *
+ * Everything that DOES have an approved rule is derived from those picks with the existing engines -
+ * never a default quantity:
+ *   PV side (when PV is picked): DC solar cable (module Isc + Rates-matrix route m/kWp), mounting
+ *     structure (structure type x kWp rate), MC4 connectors (Pricing Configuration rule: strings x 2 + 4
+ *     from the modules per string, or ceil(modules / 2)), DC circuit breaker (the On-Grid manual line),
+ *     earthing and accessories (per kWp), installation and transportation (Rates matrix, region + size band).
+ *   AC side (three-phase inverters): AC circuit breaker and AC cable per inverter circuit (On-Grid
+ *     sizing on the inverter's rated kW and the route length), cable tray, AC distribution board.
+ *     A single-phase inverter is NOT sized with the three-phase tables - its AC lines are listed for the
+ *     engineer instead.
+ *   Site: travel / accommodation and site personnel from crew x days (same as On-Grid).
+ * The battery / backup side has no approved rule anywhere, so its lines (battery DC cable, battery
+ * protection, battery rack, backup load board and changeover, energy meter / CT) are LISTED, without a
+ * quantity or price, for the engineer to complete on the BOQ tab (0 and 0 when not needed) - the same
+ * convention as the On-Grid DC circuit breaker; an unpriced line blocks Won until it is completed.
+ * Prices come from the Price Book (supplier comparison included); an item without a usable price is
+ * never taken as 0. Engineer-typed balance-of-system lines are kept; one named like an automatic line
+ * (same name, or starting with it) REPLACES it (never both). Feasibility is not calculated for Hybrid.
  */
 const HYBRID_PICKS = [
   { keyField: 'hybridInverterKey', qtyField: 'hybridInverterQty', component: 'Hybrid Inverter', categories: ['Hybrid Inverter'], label: 'hybrid inverter', required: true },
@@ -453,17 +471,27 @@ const HYBRID_PICKS = [
   { keyField: 'pvModuleKey', qtyField: 'pvModuleQty', component: 'Solar PV Modules', categories: ['PV Modules'], label: 'PV module', required: false },
 ];
 const MAX_HYBRID_BOS_LINES = 30;
+const HYBRID_STRUCTURE_TYPES = ['Rooftop', 'Ground Mounted', 'Hangar Roof'];
+const HYBRID_OPEN_FLAG = 'No approved Hybrid rule for this line - enter its quantity and unit price on the BOQ tab (0 and 0 if it is not needed).';
+// The battery / backup equipment of a hybrid system (no approved rule - listed, never priced automatically).
+const HYBRID_STORAGE_LINES = [
+  { component: 'Battery DC Cable & Lugs', description: 'Battery-to-inverter DC cable and lugs - size to the battery charge/discharge current', unit: 'set' },
+  { component: 'Battery DC Protection', description: 'Battery DC breaker / fuse and isolator between the battery and the hybrid inverter', unit: 'set' },
+  { component: 'Battery Rack / Cabinet', description: 'Rack or cabinet for the lithium battery modules', unit: 'pcs' },
+  { component: 'Backup Load Board & Changeover', description: 'Critical (backup / EPS) load distribution board and changeover between grid and backup supply', unit: 'set' },
+  { component: 'Energy Meter / CT', description: 'Grid-side energy meter / current transformers for the hybrid inverter (export limit and monitoring)', unit: 'set' },
+];
 
 function positiveQty(v) {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null;
 }
+const round2 = n => Math.round(n * 100) / 100;
 
-async function runHybrid({ engineeringInput = {}, manualOverrides }) {
+async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null }) {
   const ei = engineeringInput || {};
-  const lines = [];
+  const picks = [];
   const picked = {};
-  let no = 1;
   for (const pick of HYBRID_PICKS) {
     const key = ei[pick.keyField];
     if (!key) {
@@ -478,45 +506,183 @@ async function runHybrid({ engineeringInput = {}, manualOverrides }) {
       throw new ApiError(`Price Book item "${item.key}" (${pick.label}) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
     }
     picked[pick.component] = { item, qty };
-    lines.push({
-      no: no++, component: pick.component, unit: item.unit || 'pcs', qty, unitPrice: item.unitPrice, total: qty * item.unitPrice,
+    picks.push({
+      component: pick.component, unit: item.unit || 'pcs', qty, unitPrice: item.unitPrice, total: qty * item.unitPrice,
       ...linePriceFields(item.priceInfo, item.key),
       description: `${item.brand || ''} ${item.model || ''} - ${item.spec || ''}`.trim().slice(0, 200),
     });
   }
-
-  const bos = Array.isArray(ei.balanceOfSystem) ? ei.balanceOfSystem : [];
-  if (bos.length > MAX_HYBRID_BOS_LINES) throw new ApiError(`At most ${MAX_HYBRID_BOS_LINES} balance-of-system lines.`, 400);
-  const seen = new Set(lines.map(l => l.component));
-  for (const [i, raw] of bos.entries()) {
-    const component = String(raw?.component || '').trim().slice(0, 120);
-    if (!component) throw new ApiError(`Balance-of-system line ${i + 1}: enter a description.`, 400);
-    if (seen.has(component)) throw new ApiError(`Balance-of-system line "${component}" is listed twice - each line needs its own name.`, 400);
-    seen.add(component);
-    const qty = positiveQty(raw.qty);
-    if (qty == null) throw new ApiError(`Balance-of-system line "${component}": enter a quantity above 0.`, 400);
-    const unitPrice = typeof raw.unitPrice === 'string' && raw.unitPrice.trim() !== '' ? Number(raw.unitPrice) : raw.unitPrice;
-    if (!(typeof unitPrice === 'number' && Number.isFinite(unitPrice) && unitPrice > 0)) throw new ApiError(`Balance-of-system line "${component}": enter its unit price (above 0).`, 400);
-    lines.push({ no: no++, component, unit: String(raw.unit || 'lot').slice(0, 20), qty, unitPrice, total: qty * unitPrice, source: 'manual', description: 'Entered by the engineer (no Hybrid sizing rule yet)' });
-  }
-
-  const finalLines = applyManualOverrides(lines, manualOverrides);
-  const boqTotal = finalLines.reduce((s, l) => s + (l.total || 0), 0);
   const inv = picked['Hybrid Inverter'];
   const bat = picked['Lithium Battery'];
   const pv = picked['Solar PV Modules'];
   const pmaxW = pv ? pv.item.attrs?.pmaxW || pv.item.n1 || null : null;
   const pvKwp = pv && pmaxW > 0 ? Math.round(((pv.qty * pmaxW) / 1000) * 1000) / 1000 : null;
+  const invKw = inv.item.attrs?.ratedKw ?? inv.item.n1 ?? null;
+  const invQty = Math.round(inv.qty);
+
+  // Engineering inputs of the balance of system (all optional - a missing one lists its line instead).
+  const acPhases = [1, 3].includes(Number(ei.acPhases)) ? Number(ei.acPhases) : null;
+  const acLengthM = positiveQty(ei.acLengthM);
+  const structureType = HYBRID_STRUCTURE_TYPES.includes(ei.structureType) ? ei.structureType : null;
+  const modulesPerString = positiveQty(ei.modulesPerString) ? Math.round(Number(ei.modulesPerString)) : null;
+  const strings = pv && modulesPerString ? Math.ceil(pv.qty / modulesPerString) : null;
+
+  const catalog = await buildOnGridCatalog(country, region);
+  const auto = [];
+  const open = (component, description, unit, flag) => auto.push({ component, description, unit, qty: null, unitPrice: null, total: null, flag, placeholder: true });
+  const priced = (src) => (src && src.priceInfo ? linePriceFields(src.priceInfo, src.key) : {});
+
+  // ---- PV side
+  let dcLengthM = null;
+  if (pv) {
+    const moduleShape = priceBook.toPvModuleShape([pv.item])[0];
+    const routeMPerKwp = catalog.DC_CABLE_ROUTE_M_PER_KWP > 0 ? catalog.DC_CABLE_ROUTE_M_PER_KWP : 8;
+    if (!(moduleShape.isc > 0)) {
+      open('DC Solar Cable', 'PV DC solar cable', 'm', `The PV module "${pv.item.key}" has no short-circuit current (Isc) in the Price Book - complete its technical data, or enter the cable on the BOQ tab.`);
+    } else {
+      try {
+        const dc = onGrid.sizeDcCable({ module: moduleShape, finalModules: pv.qty, cables: catalog.DC_CABLES, designKwp: pvKwp, routeMPerKwp, brand: ei.dcCableBrand || null });
+        dcLengthM = dc.lengthM;
+        auto.push({ component: 'DC Solar Cable', description: `${dc.brand} ${dc.cableSizeMm2} mm2 - ${routeMPerKwp} m per kWp`, unit: 'm', qty: dc.lengthM, unitPrice: dc.pricePerM, total: dc.totalCost, ...priced(catalog.DC_CABLES.find(c => c.brand === dc.brand && c.sizeMm2 === dc.cableSizeMm2)) });
+      } catch (err) {
+        open('DC Solar Cable', 'PV DC solar cable', 'm', `${err.message} - add it to the Price Book or enter the cable on the BOQ tab.`);
+      }
+    }
+    if (!structureType) {
+      open('Mounting Structure', 'PV mounting structure', 'kWp', 'Choose the mounting structure type on the Engineering Input tab.');
+    } else {
+      try {
+        const s = onGrid.sizeMountingStructure({ finalModules: pv.qty, module: moduleShape, structureType, structureRates: catalog.MOUNTING_STRUCTURE_RATES, capacityKwp: pvKwp });
+        auto.push({ component: 'Mounting Structure', description: structureType, unit: 'kWp', qty: s.capacityKwp, unitPrice: s.ratePerKwp, total: s.totalCost });
+      } catch (err) {
+        open('Mounting Structure', `PV mounting structure - ${structureType}`, 'kWp', `${err.message} - set the rate in the Rates matrix or enter it on the BOQ tab.`);
+      }
+    }
+    const mc4Rule = engineSettings?.mc4?.rule || 'strings';
+    const mc4Price = engineSettings?.mc4?.unitPriceEgp ?? catalog.MC4_CONNECTOR_PRICE_PER_PIECE;
+    if (mc4Rule !== 'modulePairs' && !strings) {
+      open('MC4 Connectors', 'MC4 PV Connector', 'pcs', 'Enter the modules per string on the Engineering Input tab (MC4 = strings x 2 + 4).');
+    } else {
+      const mc4 = onGrid.sizeMc4({ totalStrings: strings || 0, modules: pv.qty, rule: mc4Rule, pricePerPiece: mc4Price });
+      auto.push({ component: 'MC4 Connectors', description: mc4.rule === 'modulePairs' ? 'MC4 PV Connector pairs - ceil(modules / 2)' : `MC4 PV Connector - ${strings} strings x 2 + 4`, unit: mc4.unit, qty: mc4.quantity, unitPrice: mc4.unitPrice, total: mc4.totalCost });
+    }
+    auto.push({ component: onGrid.DC_BREAKER_COMPONENT, description: 'DC circuit breaker', matchText: 'DC circuit breaker', unit: 'pcs', qty: null, unitPrice: null, total: null, flag: onGrid.DC_BREAKER_FLAG, placeholder: true });
+  }
+
+  // ---- AC side (each inverter on its own breaker-protected circuit, as On-Grid)
+  let acRouteM = null;
+  const acNote = !(invKw > 0)
+    ? `The hybrid inverter "${inv.item.key}" has no rated AC power (kW) in the Price Book - complete its technical data, or enter the line on the BOQ tab.`
+    : acPhases == null
+      ? 'Choose single- or three-phase for the inverter output on the Engineering Input tab.'
+      : acPhases === 1
+        ? 'Single-phase inverter: the AC cable and breaker tables cover three-phase 400 V circuits only - enter this line on the BOQ tab.'
+        : null;
+  if (acNote) {
+    open('AC Circuit Breaker', 'Inverter AC output circuit breaker', 'pcs', acNote);
+    open('AC Cable', 'Inverter AC output / grid connection cable', 'm', acNote);
+  } else {
+    let breaker = null;
+    try {
+      breaker = onGrid.selectAcBreaker({ inverterRatedKw: invKw, inverterQty: invQty, breakers: catalog.AC_BREAKERS });
+      auto.push({ component: 'AC Circuit Breaker', description: `${breaker.ratingA} A ${breaker.type}`, unit: 'pcs', qty: invQty, unitPrice: breaker.unitPrice, total: breaker.totalCost, ...priced(catalog.AC_BREAKERS.find(b => b.ratingA === breaker.ratingA && b.type === breaker.type)) });
+    } catch (err) {
+      open('AC Circuit Breaker', 'Inverter AC output circuit breaker', 'pcs', `${err.message} - add one to the Price Book or enter it on the BOQ tab.`);
+    }
+    if (!acLengthM) {
+      open('AC Cable', 'Inverter AC output / grid connection cable', 'm', 'Enter the AC cable route length (m) on the Engineering Input tab.');
+    } else {
+      const unit = onGrid.sizeAcCable({ inverterRatedKw: invKw, acLengthM, catalog, breakerRatingA: breaker?.ratingA ?? null });
+      acRouteM = acLengthM * invQty;
+      const lengthM = unit.lengthM != null ? unit.lengthM * invQty : null;
+      const totalCost = unit.totalCost != null ? round2(unit.totalCost * invQty) : null;
+      auto.push({
+        component: 'AC Cable', description: unit.cableSize ? `${unit.cableSize} - ${acLengthM} m${invQty > 1 ? ` x ${invQty} inverter circuits` : ''}` : 'Inverter AC output cable', matchText: unit.cableSize || undefined,
+        unit: 'm', qty: lengthM, unitPrice: unit.pricePerM, total: totalCost, flag: unit.flag || null, ...(unit.cableKey ? priced(catalog.AC_CABLES.find(c => c.key === unit.cableKey)) : {}),
+      });
+    }
+  }
+  if (acRouteM != null || dcLengthM != null) {
+    const tray = onGrid.sizeCableTray({ dcCableLengthM: dcLengthM || 0, acCableLengthM: acRouteM || 0, rolls: catalog.CABLE_TRAY_ROLLS });
+    if (tray.totalRolls > 0) auto.push({ component: 'Cable Tray', description: tray.description, unit: 'roll', qty: tray.totalRolls, unitPrice: round2(tray.totalCost / tray.totalRolls), total: tray.totalCost });
+  }
+  if (pvKwp > 0) {
+    const adb = onGrid.selectAcDistributionBoard({ selectedCapacityKwp: pvKwp, boards: catalog.AC_DISTRIBUTION_BOARDS });
+    if (adb.unitPrice != null) auto.push({ component: 'AC Distribution Board', description: adb.dimensionsCm, unit: 'pcs', qty: adb.quantity ?? 1, unitPrice: adb.unitPrice, total: adb.totalCost, ...priced(catalog.AC_DISTRIBUTION_BOARDS.find(b => b.dimensionsCm === adb.dimensionsCm)) });
+    else open('AC Distribution Board', 'AC distribution board', 'pcs', `No AC distribution board for ${pvKwp} kWp in the Price Book - add one or enter it on the BOQ tab.`);
+  } else {
+    open('AC Distribution Board', 'AC distribution board', 'pcs', 'No PV array: the board is chosen by PV kWp - enter it on the BOQ tab.');
+  }
+
+  // ---- Battery / backup side (no approved rule - listed for the engineer)
+  for (const l of HYBRID_STORAGE_LINES) open(l.component, l.description, l.unit, HYBRID_OPEN_FLAG);
+
+  // ---- Per-kWp works, installation and transport (PV kWp, as On-Grid)
+  const isEgypt = country === 'Egypt';
+  if (pvKwp > 0) {
+    const earthingRate = catalog.EARTHING_RATE_EGP_PER_KWP > 0 ? catalog.EARTHING_RATE_EGP_PER_KWP : 100;
+    const accessoriesRate = engineSettings?.accessoriesRateEgpPerKwp > 0 ? engineSettings.accessoriesRateEgpPerKwp : catalog.ACCESSORIES_RATE_EGP_PER_KWP > 0 ? catalog.ACCESSORIES_RATE_EGP_PER_KWP : 85;
+    auto.push({ component: 'Earthing', description: `Earthing works - ${earthingRate} EGP per kWp`, unit: 'kWp', qty: pvKwp, unitPrice: earthingRate, total: round2(pvKwp * earthingRate) });
+    auto.push({ component: 'Accessories', description: `PV system accessories - ${accessoriesRate} EGP per kWp`, unit: 'kWp', qty: pvKwp, unitPrice: accessoriesRate, total: round2(pvKwp * accessoriesRate) });
+    if (isEgypt) {
+      const iBand = onGrid.installationBand(pvKwp);
+      const iRate = catalog.INSTALL_RATES_BY_REGION[region]?.[iBand - 1];
+      if (iRate == null) open('Installation', 'Installation labor', 'kWp', `Region "${region}" is not in the installation Rates matrix - enter the rate on the BOQ tab.`);
+      else auto.push({ component: 'Installation', description: `Installation labor - Rates matrix: ${region}, band ${iBand}`, unit: 'kWp', qty: pvKwp, unitPrice: iRate, total: round2(pvKwp * iRate) });
+      const tBand = onGrid.transportBand(pvKwp);
+      const tRate = catalog.TRANSPORT_RATES_BY_REGION[region]?.[tBand - 1];
+      if (tRate == null) open('Transportation', 'Transportation', 'lot', `Region "${region}" is not in the transport Rates matrix - enter it on the BOQ tab.`);
+      else auto.push({ component: 'Transportation', description: `${region} - Rates matrix band ${tBand}`, unit: 'lot', qty: 1, unitPrice: tRate, total: round2(tRate) });
+    } else {
+      open('Installation', 'Installation labor', 'kWp', 'Outside Egypt there is no Rates matrix - enter the installation rate on the BOQ tab.');
+      open('Transportation', 'Transportation - quote required outside Egypt', 'lot', 'Outside Egypt there is no Rates matrix - enter the transport cost on the BOQ tab.');
+    }
+  } else {
+    open('Installation', 'Installation labor', 'lot', 'No PV array: there is no kWp basis for the Rates matrix - enter the installation on the BOQ tab.');
+    open('Transportation', 'Transportation', 'lot', 'No PV array: there is no kWp basis for the Rates matrix - enter the transport on the BOQ tab.');
+  }
+  const site = ei.siteCrew > 0 && ei.siteDays > 0 ? onGrid.computeSiteCosts({ region, crew: ei.siteCrew, days: ei.siteDays }) : null;
+  if (site && site.travel > 0) auto.push({ component: 'Travel & Accommodation', description: `Fares ${site.fares} + hotels ${site.roomNights} room-nights + per diem (crew ${site.crew}, ${site.days} days)`, unit: 'lot', qty: 1, unitPrice: round2(site.travel), total: round2(site.travel), costGroup: 'Site' });
+  if (site && site.personnel > 0) auto.push({ component: 'Site Personnel Allowance', description: `${site.crew} crew x ${site.days} days x ${site.rates.allowanceEgpPerPersonDay} EGP`, unit: 'person-day', qty: site.crew * site.days, unitPrice: site.rates.allowanceEgpPerPersonDay, total: round2(site.personnel), costGroup: 'Site' });
+
+  // ---- Engineer-typed balance-of-system lines: kept; one named like an automatic line replaces it.
+  const bos = Array.isArray(ei.balanceOfSystem) ? ei.balanceOfSystem : [];
+  if (bos.length > MAX_HYBRID_BOS_LINES) throw new ApiError(`At most ${MAX_HYBRID_BOS_LINES} balance-of-system lines.`, 400);
+  const pickedNames = new Set(picks.map(l => l.component.toLowerCase()));
+  const seen = new Set();
+  const manual = [];
+  for (const [i, raw] of bos.entries()) {
+    const component = String(raw?.component || '').trim().slice(0, 120);
+    if (!component) throw new ApiError(`Balance-of-system line ${i + 1}: enter a description.`, 400);
+    const k = component.toLowerCase();
+    if (seen.has(k) || pickedNames.has(k)) throw new ApiError(`Balance-of-system line "${component}" is listed twice - each line needs its own name.`, 400);
+    seen.add(k);
+    const qty = positiveQty(raw.qty);
+    if (qty == null) throw new ApiError(`Balance-of-system line "${component}": enter a quantity above 0.`, 400);
+    const unitPrice = typeof raw.unitPrice === 'string' && raw.unitPrice.trim() !== '' ? Number(raw.unitPrice) : raw.unitPrice;
+    if (!(typeof unitPrice === 'number' && Number.isFinite(unitPrice) && unitPrice > 0)) throw new ApiError(`Balance-of-system line "${component}": enter its unit price (above 0).`, 400);
+    manual.push({ component, unit: String(raw.unit || 'lot').slice(0, 20), qty, unitPrice, total: qty * unitPrice, source: 'manual', description: 'Entered by the engineer' });
+  }
+  // An engineer line whose name starts with an automatic line's name ("Installation & Testing" ->
+  // "Installation", "AC Cable 4x16 mm2" -> "AC Cable") is that line, priced by the engineer: the
+  // automatic one is dropped so the BOQ never carries both.
+  const isReplaced = l => manual.some(m => m.component.toLowerCase().startsWith(l.component.toLowerCase()));
+  const replacedByEngineer = auto.filter(isReplaced).map(l => l.component);
+  const ordered = [...picks, ...auto.filter(l => !isReplaced(l)), ...manual].map((l, i) => ({ no: i + 1, ...l }));
+
+  const finalLines = applyManualOverrides(ordered, manualOverrides);
+  const boqTotal = finalLines.reduce((s, l) => s + (l.total || 0), 0);
   const batteryV = bat.item.attrs?.voltageV ?? bat.item.n1 ?? null;
   const batteryAh = bat.item.attrs?.capacityAh ?? bat.item.n2 ?? null;
   return {
     engineeringResult: {
       method: 'manual-selection',
-      sizingNote: 'No approved Hybrid sizing rules yet - the hybrid inverter, lithium battery and quantities were selected manually by the engineer. Nothing was calculated or estimated.',
+      sizingNote: 'The hybrid inverter, lithium battery and PV modules are selected manually (no approved Hybrid sizing rule). The PV-side and AC-side balance of system, installation and transport are derived from those selections with the On-Grid rules (Price Book, Rates matrix, Pricing Configuration); battery and backup lines have no approved rule and are listed for the engineer to complete on the BOQ tab.',
       feasibilityNote: 'Feasibility (payback / savings) is not calculated for Hybrid systems until the Hybrid rules are approved.',
-      inverter: { key: inv.item.key, qty: inv.qty, ratedKw: inv.item.attrs?.ratedKw ?? null, totalKw: inv.item.attrs?.ratedKw > 0 ? inv.item.attrs.ratedKw * inv.qty : null },
+      inverter: { key: inv.item.key, qty: inv.qty, ratedKw: invKw, totalKw: invKw > 0 ? invKw * inv.qty : null, acPhases },
       battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null },
-      pv: pv ? { key: pv.item.key, qty: pv.qty, pmaxW, kWp: pvKwp } : null,
+      pv: pv ? { key: pv.item.key, qty: pv.qty, pmaxW, kWp: pvKwp, modulesPerString, strings } : null,
+      balanceOfSystem: { structureType, acLengthM, acPhases, dcLengthM, acRouteM, openLines: finalLines.filter(l => l.total == null).map(l => l.component), replacedByEngineer },
       batteryLineTotal: finalLines.find(l => l.component === 'Lithium Battery')?.total || 0,
     },
     lines: finalLines,
@@ -543,7 +709,7 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));
   if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region }));
   if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
-  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides }));
+  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, engineSettings }));
   // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
   // workbooks (see the implementation plan) - flagged rather than faked.
   throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);

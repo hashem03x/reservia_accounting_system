@@ -271,12 +271,14 @@ async function syncProjectNameFromLead(lead) {
 
 // Brief 3.5 - ERP budget = BOQ cost groups + site costs + overhead + contingency + incentives.
 // Profit is excluded; the check (budget - (COGS + overhead + contingency + incentives)) must be 0.
+// Hybrid (2 Dec 2026): its inverter and battery are equipment; battery rack, battery cable, battery
+// protection, backup board/changeover and energy meter fall in the existing groups.
 const COST_GROUP_BY_COMPONENT = [
-  [/^(pv modules|solar pv modules|solar inverters|off-grid inverter|battery bank|submersible water pump|pump motor|pump inverter)/i, ['EQ-01', 'Equipment']],
-  [/mounting structure/i, ['ST-01', 'Mounting structures']],
-  [/(dc solar cable|dc cables|ac cable|cable tray|mc4|drop cable|rising main)/i, ['CB-01', 'Cabling']],
-  [/(breaker|distribution board|dc protection|combiner)/i, ['PR-01', 'Protection']],
-  [/(earthing|accessories|miscellaneous)/i, ['BS-01', 'Balance of system']],
+  [/^(pv modules|solar pv modules|solar inverters|off-grid inverter|battery bank|hybrid inverter|lithium batter|submersible water pump|pump motor|pump inverter)/i, ['EQ-01', 'Equipment']],
+  [/(mounting structure|battery rack)/i, ['ST-01', 'Mounting structures']],
+  [/(dc solar cable|dc cables|battery dc cable|ac cable|cable tray|mc4|drop cable|rising main)/i, ['CB-01', 'Cabling']],
+  [/(breaker|distribution board|load board|changeover|dc protection|combiner)/i, ['PR-01', 'Protection']],
+  [/(earthing|accessories|miscellaneous|energy meter)/i, ['BS-01', 'Balance of system']],
   [/^installation/i, ['SV-01', 'Installation, testing and commissioning']],
   [/^transportation/i, ['SV-02', 'Transportation']],
   [/^travel/i, ['SV-03', 'Travel, hotels and accommodation']],
