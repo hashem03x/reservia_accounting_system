@@ -60,8 +60,8 @@ export default function PricingTab({ project, revision }: { project: CommercialP
     <div className="flex flex-col gap-4" data-testid="pricing-tab">
       <Alert color="gray" variant="light">
         {translate(
-          "MD only. Category addition and discount are calculated on the line cost (before markup); Final Line Total = line cost + category addition - discount; selling = Final Line Total + markup (Pricing Configuration). Line gross profit = selling - cost - the line's share of the sales bonus and engineering incentive.",
-          "للعضو المنتدب فقط. تُحسب إضافة الفئة والخصم على تكلفة البند (قبل الهامش)؛ الإجمالي النهائي للبند = التكلفة + إضافة الفئة - الخصم؛ سعر البيع = الإجمالي النهائي + الهامش (إعدادات التسعير). إجمالي ربح البند = سعر البيع - التكلفة - نصيب البند من عمولة المبيعات وحافز الهندسة."
+          "MD only. Category addition and discount are calculated on the line cost (before markup); Final Line Total = line cost + category addition - discount; selling = Final Line Total + markup (Pricing Configuration). Gross profit = selling price - COGS (line: selling - line cost); gross margin = gross profit / selling price. The sales bonus and engineering incentive are not deducted - they reduce operating profit only.",
+          "للعضو المنتدب فقط. تُحسب إضافة الفئة والخصم على تكلفة البند (قبل الهامش)؛ الإجمالي النهائي للبند = التكلفة + إضافة الفئة - الخصم؛ سعر البيع = الإجمالي النهائي + الهامش (إعدادات التسعير). إجمالي الربح = سعر البيع - التكلفة (للبند: سعر البيع - تكلفة البند)؛ هامش الربح الإجمالي = إجمالي الربح / سعر البيع. لا تُخصم عمولة المبيعات وحافز الهندسة - تؤثر على الربح التشغيلي فقط."
         )}
       </Alert>
       {data.totals.unpricedLines.length > 0 && (
@@ -174,7 +174,7 @@ export default function PricingTab({ project, revision }: { project: CommercialP
           <Row label={`${translate("VAT", "ضريبة القيمة المضافة")} (${pct(p.vatPct)})`} value={money(p.vatAmt)} />
           <Row label={translate("Final price incl. VAT", "السعر النهائي شامل الضريبة")} value={money(p.grossInclVat)} strong />
           <Row label={translate("Price per kWp excl. VAT", "السعر لكل كيلووات بدون ضريبة")} value={money(p.perKwpExclVat)} />
-          <Row label={`${translate("Gross profit", "إجمالي الربح")} (${pct(p.grossProfitPct)})`} value={money(p.grossProfit)} strong />
+          <Row label={`${translate("Gross profit (net - COGS)", "إجمالي الربح (الصافي - التكلفة)")} (${pct(p.grossProfitPct)})`} value={money(p.grossProfit)} strong />
           <Row label={`${translate("Operating profit", "الربح التشغيلي")} (${pct(p.operatingProfitPct)})`} value={money(p.operatingProfit)} />
         </div>
       </div>

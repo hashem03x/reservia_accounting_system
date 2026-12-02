@@ -41,7 +41,7 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
         <div>
           <Row label={translate("Price per kWp excl. VAT", "السعر لكل كيلووات بدون ضريبة")} value={money(pricing.perKwpExclVat, currency)} />
           <Row label={translate("Price per kWp incl. VAT", "السعر لكل كيلووات شامل الضريبة")} value={money(pricing.perKwpInclVat, currency)} />
-          <Row label={translate("Gross profit", "إجمالي الربح")} value={`${money(pricing.grossProfit, currency)} (${pct(pricing.grossProfitPct)})`} />
+          <Row label={translate("Gross profit (net - COGS)", "إجمالي الربح (الصافي - التكلفة)")} value={`${money(pricing.grossProfit, currency)} (${pct(pricing.grossProfitPct)})`} />
           <Row label={translate("Operating profit", "الربح التشغيلي")} value={`${money(pricing.operatingProfit, currency)} (${pct(pricing.operatingProfitPct)})`} />
           <p className="mt-2 text-[11px] text-gray-500">
             {translate(

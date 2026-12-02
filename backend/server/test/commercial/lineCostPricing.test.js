@@ -85,7 +85,8 @@ test('multiple lines with their own percentages: the revision totals are the sum
   assert.equal(r2(rev.categoryAdditionPct), r2(2400 / cogs), 'effective % of COGS');
   assert.equal(r2(rev.discountPct), r2(650 / cogs));
   // GP is unchanged in shape: net - COGS - sales bonus - engineering incentive.
-  assert.equal(r2(rev.grossProfit), r2(rev.netExclVat - cogs - rev.salesBonusAmt - rev.engineeringIncentiveAmt));
+  // 2 Dec 2026 (MD): gross profit = net - COGS (the sales bonus and the engineering incentive are no longer deducted): the reference deal 28.61% -> 30.22%; operating profit unchanged.
+  assert.equal(r2(rev.grossProfit), r2(rev.netExclVat - cogs));
 });
 
 test('revision level without lines: addition and discount on COGS (before markup), not compounded', () => {

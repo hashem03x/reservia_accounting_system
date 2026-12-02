@@ -21,12 +21,17 @@ exports.getDashboard = asyncHandler(async (req, res) => {
   ]);
 
   const currentRevisions = await CommercialRevision.find({ isCurrent: true }).select('project pricing boqTotal');
+  // Gross profit = net price - COGS (commercialPricingService.js#withGrossProfit), also for revisions
+  // priced before the definition changed.
+  // eslint-disable-next-line global-require
+  const { withGrossProfit } = require('../../services/commercial/commercialPricingService');
   const totals = currentRevisions.reduce(
     (acc, r) => {
-      acc.estimatedProjectValue += r.pricing?.grossInclVat || 0;
+      const p = withGrossProfit(r.pricing) || {};
+      acc.estimatedProjectValue += p.grossInclVat || 0;
       acc.estimatedMaterialCost += r.boqTotal || 0;
-      acc.expectedGrossProfit += r.pricing?.grossProfit || 0;
-      if (r.pricing?.grossProfitPct != null) { acc.marginSum += r.pricing.grossProfitPct; acc.marginCount += 1; }
+      acc.expectedGrossProfit += p.grossProfit || 0;
+      if (p.grossProfitPct != null) { acc.marginSum += p.grossProfitPct; acc.marginCount += 1; }
       return acc;
     },
     { estimatedProjectValue: 0, estimatedMaterialCost: 0, expectedGrossProfit: 0, marginSum: 0, marginCount: 0 }

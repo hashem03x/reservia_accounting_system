@@ -3,7 +3,7 @@
 const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
-const { lineAfterCategoryAddition, finalLineTotalOf } = require('./commercialPricingService');
+const { lineAfterCategoryAddition, finalLineTotalOf, withGrossProfit } = require('./commercialPricingService');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
@@ -267,7 +267,7 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
     t.eachCell(c => { c.font = { bold: true }; c.fill = SOFT_FILL; });
   }
   if (pricing && revision.pricing) {
-    const p = revision.pricing;
+    const p = withGrossProfit(revision.pricing);
     ss.addRow([]);
     ss.addRow(['Pricing', `Amount (${currency})`]).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = HEAD_FILL; });
     for (const [label, v] of [
@@ -279,7 +279,8 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
       [`VAT (${p.vatPct != null ? Math.round(p.vatPct * 1000) / 10 : '-'}%)`, p.vatAmt],
       ['Final price (incl. VAT)', p.grossInclVat],
       [`Price per kWp (excl. VAT)${p.designKwp ? ` - ${p.designKwp} kWp` : ''}`, p.perKwpExclVat],
-      ['Gross profit', p.grossProfit],
+      ['Gross profit (net price - COGS)', p.grossProfit],
+      ['Gross margin %', p.grossProfitPct != null ? Math.round(p.grossProfitPct * 10000) / 100 : null],
     ]) {
       const r = ss.addRow([label, v ?? null]);
       r.getCell(2).numFmt = '#,##0.00';

@@ -7,7 +7,7 @@ const offGrid = require('../../services/commercial/offGridEngine');
 // addition and the discount are now taken on COGS (the original cost, BEFORE markup), additive - the
 // brief's "category addition = base x %" figures (reference net 1,762,669 / QA net 1,760,185.82) are
 // superseded. The same inputs now give: reference COGS 1,191,565 -> net 1,707,631.80, final 1,946,700.25,
-// EGP 21,345.40 per kWp, GP 28.61%, operating 20.24%; QA COGS 1,189,886.37 -> net 1,705,226.16. The QA
+// EGP 21,345.40 per kWp, GP 30.22% (net - COGS), operating 20.24%; QA COGS 1,189,886.37 -> net 1,705,226.16. The QA
 // finding itself (profit on COGS, not on COGS + overhead + contingency) still holds and is checked.
 
 const STANDARD = { ...pricing.BRIEF_DEFAULT_LEVERS, vatPct: 0.14 };
@@ -18,14 +18,15 @@ test('brief 3.3 defaults: overhead 10%, contingency 2%, profit 10%, sales bonus 
   });
 });
 
-test('reference COGS 1,191,565 with the category addition on COGS -> net 1,707,631.80, final 1,946,700.25, 21,345.40/kWp on 80 design kWp, GP 28.61%, operating 20.24%', () => {
+test('reference COGS 1,191,565 with the category addition on COGS -> net 1,707,631.80, final 1,946,700.25, 21,345.40/kWp on 80 design kWp, GP 30.22% (net - COGS), operating 20.24%', () => {
   const r = pricing.priceCommercialRevision({ cogs: 1191565, kWp: 80, ...STANDARD });
   assert.ok(Math.abs(r.categoryAdditionAmt - 1191565 * 0.19) < 1e-6, 'category addition = 19% of COGS, not of the marked-up base');
   assert.ok(Math.abs(r.netExclVat - 1707631.8) <= 0.01, `net ${r.netExclVat}`);
   assert.ok(Math.abs(r.grossInclVat - 1946700.25) <= 0.01, `gross ${r.grossInclVat}`);
   assert.ok(Math.abs(r.perKwpExclVat - 21345.4) <= 0.01, `per kWp ${r.perKwpExclVat}`);
   assert.equal(r.designKwp, 80);
-  assert.ok(Math.abs(r.grossProfitPct - 0.2861) < 0.0001, `GP ${r.grossProfitPct}`);
+  // 2 Dec 2026 (MD): gross profit = net - COGS (the sales bonus and the engineering incentive are no longer deducted): the reference deal 28.61% -> 30.22%; operating profit unchanged.
+  assert.ok(Math.abs(r.grossProfitPct - 0.3022) < 0.0001, `GP ${r.grossProfitPct}`);
   assert.ok(Math.abs(r.operatingProfitPct - 0.2024) < 0.0001, `OP ${r.operatingProfitPct}`);
   assert.ok(Math.abs(r.netExclVat - 1762669) > 50000, 'the superseded "addition on the marked-up base" figure must not come back');
 });
@@ -37,7 +38,8 @@ test('QA finding: profit is taken on COGS (118,989), not on COGS + overhead + co
   assert.notEqual(Math.round(r.profitAmt), 133267);
   assert.ok(Math.abs(r.netExclVat - 1705226.16) < 0.01, `net ${r.netExclVat}`);
   assert.ok(Math.abs(r.netExclVat - 1778961.51) > 18000, 'the old compounded figure must not come back');
-  assert.ok(Math.abs(r.grossProfitPct - 0.2861) < 0.001);
+  // 2 Dec 2026 (MD): gross profit = net - COGS (the sales bonus and the engineering incentive are no longer deducted): the reference deal 28.61% -> 30.22%; operating profit unchanged.
+  assert.ok(Math.abs(r.grossProfitPct - 0.3022) < 0.001);
 });
 
 test('every step of the stack, in order (pool -> bonus/incentive -> base; category and discount on COGS -> VAT)', () => {
@@ -55,7 +57,9 @@ test('every step of the stack, in order (pool -> bonus/incentive -> base; catego
   assert.ok(Math.abs(r.netExclVat - (1243100 + 190000 - 50000)) < 1e-6);
   assert.ok(Math.abs(r.finalLinesTotal - (1000000 + 190000 - 50000)) < 1e-6);
   assert.ok(Math.abs(r.vatAmt - r.netExclVat * 0.14) < 1e-6);
-  assert.ok(Math.abs(r.grossProfit - (r.netExclVat - 1000000 - r.salesBonusAmt - r.engineeringIncentiveAmt)) < 1e-6);
+  // 2 Dec 2026 (MD): gross profit = net - COGS (the sales bonus and the engineering incentive are no longer deducted): the reference deal 28.61% -> 30.22%; operating profit unchanged.
+  assert.ok(Math.abs(r.grossProfit - (r.netExclVat - 1000000)) < 1e-6);
+  assert.ok(Math.abs(r.operatingProfit - (r.netExclVat - 1000000 - r.salesBonusAmt - r.engineeringIncentiveAmt - r.overheadAmt - r.contingencyAmt)) < 1e-6);
   assert.ok(Math.abs(r.perKwpInclVat - r.grossInclVat / 100) < 1e-9);
 });
 

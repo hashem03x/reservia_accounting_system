@@ -151,9 +151,11 @@ function priceCommercialRevision({
   const netExclVat = preDiscount - discountAmt;
   const vatAmt = netExclVat * vatPct;
   const grossInclVat = netExclVat + vatAmt;
-  const grossProfit = netExclVat - cogs - salesBonusAmt - engineeringIncentiveAmt;
-  const grossProfitPct = netExclVat ? grossProfit / netExclVat : null;
-  const operatingProfit = grossProfit - overheadAmt - contingencyAmt;
+  // Gross profit = selling price (net, excl. VAT) - COGS (MD, 2 Dec 2026). The sales bonus and the
+  // engineering incentive are incentives paid out of the margin, NOT cost of delivery: they never
+  // reduce gross profit or gross margin. They still reduce operating profit, exactly as before.
+  const { grossProfit, grossProfitPct } = grossProfitOf({ netExclVat, cogs });
+  const operatingProfit = netExclVat - cogs - salesBonusAmt - engineeringIncentiveAmt - overheadAmt - contingencyAmt;
   const operatingProfitPct = netExclVat ? operatingProfit / netExclVat : null;
   const perKwpExclVat = kWp ? netExclVat / kWp : null;
   const perKwpInclVat = kWp ? grossInclVat / kWp : null;
@@ -167,6 +169,31 @@ function priceCommercialRevision({
     netExclVat, vatPct, vatAmt, grossInclVat, perKwpExclVat, perKwpInclVat, designKwp: kWp,
     grossProfit, grossProfitPct, operatingProfit, operatingProfitPct,
   };
+}
+
+/**
+ * THE gross profit definition (one implementation for every screen, export, report and check):
+ *   Gross Profit   = Selling Price (net, excl. VAT) - COGS
+ *   Gross Margin % = Gross Profit / Selling Price      (null when the selling price is 0 - no division by zero)
+ * The sales bonus is not part of it (nor the engineering incentive): both are incentives, not COGS.
+ */
+function grossProfitOf({ netExclVat, cogs } = {}) {
+  if (typeof netExclVat !== 'number' || !Number.isFinite(netExclVat) || typeof cogs !== 'number' || !Number.isFinite(cogs)) return { grossProfit: null, grossProfitPct: null };
+  const grossProfit = netExclVat - cogs;
+  return { grossProfit, grossProfitPct: netExclVat ? grossProfit / netExclVat : null };
+}
+
+/**
+ * A stored revision pricing with gross profit / margin under the definition above. Revisions priced
+ * before 2 Dec 2026 stored a gross profit net of the sales bonus and the engineering incentive: it is
+ * derived again from their own stored selling price and COGS on read - the stored record is never
+ * rewritten, and nothing else (prices, operating profit) changes.
+ */
+function withGrossProfit(pricing) {
+  if (!pricing) return pricing;
+  const plain = typeof pricing.toObject === 'function' ? pricing.toObject() : pricing;
+  if (plain.netExclVat == null || plain.cogs == null) return plain;
+  return { ...plain, ...grossProfitOf(plain) };
 }
 
 /** Picks just the lever percentages out of an object (pricing doc, config, request body). */
@@ -200,4 +227,4 @@ function finalLineTotalOf(line) {
   return line.total * (1 + (line.categoryAdditionPct || 0) - (line.discountPct || 0));
 }
 
-module.exports = { finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };
+module.exports = { grossProfitOf, withGrossProfit, finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };

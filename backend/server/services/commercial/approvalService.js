@@ -78,6 +78,12 @@ function computeMdRequired(netExclVat, mdThreshold = MD_THRESHOLD_EGP_DEFAULT) {
  * (Part C), a BOQ line discounted below its cost (Part A3; lines flagged `belowCost` by the pricing),
  * or gross profit below the GP floor (decision D-7: an explicit MD override instead of a dead end).
  */
+/** The revision's gross margin under the current definition (net - COGS) / net - never net of the sales bonus. */
+function gpPctOf(revision) {
+  // eslint-disable-next-line global-require
+  return revision?.pricing ? require('./commercialPricingService').withGrossProfit(revision.pricing).grossProfitPct ?? null : null;
+}
+
 function mdSignoffReasons(revision) {
   const reasons = [];
   const net = revision.pricing?.netExclVat ?? 0;
@@ -85,7 +91,7 @@ function mdSignoffReasons(revision) {
   if (computeMdRequired(net, threshold)) reasons.push(`Net price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
   const below = (revision.boqLines || []).filter(l => l && l.belowCost === true);
   if (below.length) reasons.push(`Discount below cost on: ${below.map(l => l.component).join(', ')}`);
-  if (revision.pricing && revision.pricing.grossProfitPct != null && revision.pricing.grossProfitPct < GP_FLOOR_DEFAULT) {
+  if (revision.pricing && gpPctOf(revision) != null && gpPctOf(revision) < GP_FLOOR_DEFAULT) {
     reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
   }
   // D10: a Stage 1 / Stage 2 signature given above the signer's own net approval limit.
@@ -111,7 +117,7 @@ function computeReleaseStatus(revision) {
     const md = !mdSignoffReasons(revision).length || revision.md?.status === 'Approved';
     return s1 && s2 && md ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
   }
-  const gpOk = (revision.pricing?.grossProfitPct ?? 0) >= GP_FLOOR_DEFAULT;
+  const gpOk = (gpPctOf(revision) ?? 0) >= GP_FLOOR_DEFAULT;
   if (isV2(revision)) {
     return STAGE_ORDER.every(s => revision[STAGE_FIELD[s]]?.status === 'Approved') && gpOk ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
   }
@@ -276,7 +282,7 @@ async function audit(revision, { stage, action, status, userId, userName, role, 
     basis: revision.approvalBasis || null,
     workflowBefore, workflowAfter,
     workflowVersion: revision.approvalWorkflow || 1,
-    valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: revision.pricing?.grossProfitPct ?? null },
+    valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: gpPctOf(revision) },
   });
 }
 
@@ -316,7 +322,7 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   if (expectedCalculatedAt && revision.lastCalculatedAt && new Date(expectedCalculatedAt).getTime() !== new Date(revision.lastCalculatedAt).getTime()) {
     throw new ApiError('This revision was recalculated after you opened it - refresh and review the new figures before deciding.', 409);
   }
-  if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved' && (revision.pricing?.grossProfitPct ?? 0) < GP_FLOOR_DEFAULT) {
+  if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved' && (gpPctOf(revision) ?? 0) < GP_FLOOR_DEFAULT) {
     throw new ApiError(`Gross profit is below the ${GP_FLOOR_DEFAULT * 100}% floor - the deal cannot be finally approved. Return it for revisions.`, 400);
   }
 
@@ -334,7 +340,7 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   if (status === 'Approved' && (stage === 'STAGE1' || stage === 'STAGE2')) {
     // eslint-disable-next-line global-require
     const pricingConfigService = require('./pricingConfigService');
-    const mine = pricingConfigService.personalLimitsFor(await pricingConfigService.getActiveConfig(), userId);
+    const mine = pricingConfigService.personalLimitsFor(await pricingConfigService.getEffectiveConfig(revision.project?._id || revision.project), userId);
     if (mine && mine.netApprovalLimitEgp != null && (revision.pricing?.netExclVat ?? 0) > mine.netApprovalLimitEgp) aboveOwnLimitEgp = mine.netApprovalLimitEgp;
   }
 
@@ -525,7 +531,7 @@ async function listApprovalTasks({ userId, roles = [] }) {
   if (!projects.length) return [];
   const byRevision = new Map(projects.map(p => [String(p.currentRevision), p]));
   const revisions = await CommercialRevision.find({ _id: { $in: [...byRevision.keys()] }, isCurrent: true, status: { $ne: 'Draft' } })
-    .select('project revisionNumber status isCurrent approvalWorkflow stage1 stage2 md mdRequired mdThresholdOverride pricing.netExclVat pricing.grossProfitPct boqLines.component boqLines.belowCost lastCalculatedAt releaseStatus')
+    .select('project revisionNumber status isCurrent approvalWorkflow stage1 stage2 md mdRequired mdThresholdOverride pricing.netExclVat pricing.cogs pricing.grossProfitPct boqLines.component boqLines.belowCost lastCalculatedAt releaseStatus')
     .lean();
   const tasks = [];
   for (const revision of revisions) {

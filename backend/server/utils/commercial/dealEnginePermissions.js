@@ -457,6 +457,10 @@ function costRecalcSummary(summary) {
 function shapeRevisionForRole(revisionObj, roles) {
   if (!revisionObj) return revisionObj;
   const out = { ...(typeof revisionObj.toObject === 'function' ? revisionObj.toObject() : revisionObj) };
+  // Gross profit / margin = net price - COGS on every revision served (a revision priced before 2 Dec
+  // 2026 stored it net of the sales bonus and incentive) - commercialPricingService.js#withGrossProfit.
+  // eslint-disable-next-line global-require
+  if (out.pricing) out.pricing = require('../../services/commercial/commercialPricingService').withGrossProfit(out.pricing);
   // Pricing confidentiality: a non-pricing role gets the revision with NO money anywhere - the
   // pricing stack (incl. sales bonus = commission), levers, policy override, deal value checks,
   // the engineering result's prices/costs, the price inputs, the BOQ's prices and supplier sources.

@@ -2,7 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
-const { priceLines, pickLevers } = require('./commercialPricingService');
+const { priceLines, pickLevers, grossProfitOf, withGrossProfit } = require('./commercialPricingService');
 
 // Deal Engine BOQ "Pricing" tab (2 Dec 2026) - the MD ONLY. The full pricing breakdown of a revision:
 // per line the supplier offers, the selected supplier, unit cost, line cost, markup, category
@@ -19,8 +19,8 @@ const { priceLines, pickLevers } = require('./commercialPricingService');
 //   Final Line Total  = line cost + category addition - discount
 //   markup            = line cost x (markup factor - 1)     (overhead, contingency, profit, bonus, incentive)
 //   selling           = Final Line Total + markup
-//   line GP           = selling - line cost - the line's share of the sales bonus and engineering
-//                       incentive (the revision GP = net - COGS - bonus - incentive, summed per line)
+//   line GP           = selling - line cost (2 Dec 2026: the sales bonus and the engineering
+//                       incentive are not deducted - commercialPricingService.js#grossProfitOf)
 
 const r2 = n => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null);
 
@@ -32,10 +32,8 @@ async function pricingBreakdown(revisionId, { roles }) {
   assertMdOnly(roles);
   const revision = await CommercialRevision.findById(revisionId).lean();
   if (!revision) throw new ApiError('Revision not found.', 404);
-  const pricing = revision.pricing || {};
+  const pricing = withGrossProfit(revision.pricing || {}) || {};
   const levers = pickLevers(pricing);
-  const pool = (levers.overheadPct || 0) + (levers.contingencyPct || 0) + (levers.profitPct || 0);
-  const bonusShare = pool * ((levers.salesBonusPct || 0) + (levers.engineeringIncentivePct || 0));
   const lines = revision.boqLines || [];
   const priced = priceLines(lines, levers);
 
@@ -43,7 +41,7 @@ async function pricingBreakdown(revisionId, { roles }) {
     const p = priced[i];
     const costed = typeof l.total === 'number' && Number.isFinite(l.total);
     const cmp = l.supplierComparison || null;
-    const grossProfit = costed ? p.lineSellingTotal - p.cost - p.cost * bonusShare : null;
+    const gp = costed ? grossProfitOf({ netExclVat: p.lineSellingTotal, cogs: p.cost }) : { grossProfit: null, grossProfitPct: null };
     return {
       lineNo: l.lineNo ?? null,
       component: l.component,
@@ -65,8 +63,8 @@ async function pricingBreakdown(revisionId, { roles }) {
       discountAmt: costed ? r2(p.discountAmt) : null,
       finalLineTotal: costed ? r2(p.finalLineTotal) : null,
       sellingTotal: costed ? r2(p.lineSellingTotal) : null,
-      grossProfit: costed ? r2(grossProfit) : null,
-      grossProfitPct: costed && p.lineSellingTotal ? grossProfit / p.lineSellingTotal : null,
+      grossProfit: costed ? r2(gp.grossProfit) : null,
+      grossProfitPct: costed ? gp.grossProfitPct : null,
       belowCost: costed ? p.belowCost : false,
     };
   });
