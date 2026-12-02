@@ -4,7 +4,7 @@ import { Modal as MModal } from "@mantine/core";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { useLanguage } from "@/context/LanguageContext";
 import { useHr } from "./hr-context";
-import { ACCEPT, MAX_FILE_MB, canPreview, checkFile, kindOf, sizeLabel, stageFile } from "./upload-client";
+import { MAX_FILE_MB, acceptFor, canPreview, checkFile, kindOf, sizeLabel, stageFile, typeLabel, typesLabel } from "./upload-client";
 
 // HR document management - the ONE reusable document component of the HR dashboard, used inside the
 // records themselves (employee documents, personnel file, exit documents, site visits, expense
@@ -21,7 +21,7 @@ type Pending = { key: string; name: string; progress: number; error?: string };
 /** A document type. `listOnly`: shown as a group of existing files, never offered for new uploads. */
 type Category = { value: string; label: string; listOnly?: boolean };
 
-const ICON_LABEL: Record<string, string> = { pdf: "PDF", img: "IMG", doc: "DOC", xls: "XLS", file: "FILE" };
+const ICON_LABEL: Record<string, string> = { pdf: "PDF", img: "IMG", doc: "DOC", xls: "XLS", csv: "CSV", file: "FILE" };
 
 export default function RecordFiles({
   listUrl,
@@ -36,6 +36,7 @@ export default function RecordFiles({
   categories,
   legacyNote,
   hint,
+  allowCsv = false,
 }: {
   /** e.g. "files/expense/<id>" or "attendance/<empId>/<month>/files" (relative to /hr). */
   listUrl: string;
@@ -55,6 +56,8 @@ export default function RecordFiles({
   /** A storage location typed before uploads existed - kept and shown, never turned into a fake file. */
   legacyNote?: string;
   hint?: string;
+  /** Site visits and expense claims also take CSV (the server allows it for those records only). */
+  allowCsv?: boolean;
 }) {
   const privateRequest = usePrivateRequest();
   const { translate, language } = useLanguage();
@@ -97,9 +100,9 @@ export default function RecordFiles({
   /** Validates, stages each file in chunks (with progress), then attaches them in one request. */
   async function upload(list: File[]) {
     if (!list.length || !uploadUrl) return;
-    const bad = list.map((f) => checkFile(f, translate)).filter((x): x is string => !!x);
+    const bad = list.map((f) => checkFile(f, translate, { csv: allowCsv })).filter((x): x is string => !!x);
     setProblems(bad);
-    const good = list.filter((f) => !checkFile(f, translate));
+    const good = list.filter((f) => !checkFile(f, translate, { csv: allowCsv }));
     if (!good.length) return;
     const keys = good.map((f, i) => `${Date.now()}-${i}-${f.name}`);
     setPending(good.map((f, i) => ({ key: keys[i], name: f.name, progress: 0 })));
@@ -140,7 +143,7 @@ export default function RecordFiles({
   }
 
   async function replace(row: FileRow, file: File) {
-    const bad = checkFile(file, translate);
+    const bad = checkFile(file, translate, { csv: allowCsv });
     if (bad) return setProblems([bad]);
     setProblems([]);
     setBusyRow(row._id);
@@ -200,7 +203,7 @@ export default function RecordFiles({
             {f.originalName}
           </b>
           <span className="sub">
-            {sizeLabel(f.size)} · {dayjs(f.createdAt).format("DD MMM YYYY HH:mm")}
+            <span data-testid="hr-file-type">{typeLabel(f.originalName, f.contentType)}</span> · {sizeLabel(f.size)} · {dayjs(f.createdAt).format("DD MMM YYYY HH:mm")}
             {f.uploadedBy?.name ? ` · ${f.uploadedBy.name}` : ""}
           </span>
         </span>
@@ -329,8 +332,8 @@ export default function RecordFiles({
             <b>{uploading ? translate("Uploading...", "جارٍ الرفع...") : translate("Drop files here or click to choose", "اسحب الملفات هنا أو اضغط للاختيار")}</b>
             <span className="sub">
               {translate(
-                `PDF, JPG, PNG, WebP, Word (.docx) or Excel (.xlsx), up to ${MAX_FILE_MB} MB each. Stored privately.`,
-                `PDF أو JPG أو PNG أو WebP أو Word (.docx) أو Excel (.xlsx)، حتى ${MAX_FILE_MB} ميجابايت لكل ملف. تُحفظ بشكل خاص.`
+                `${typesLabel(allowCsv)}, up to ${MAX_FILE_MB} MB each. Stored privately.`,
+                `${allowCsv ? "PDF أو JPG أو PNG أو WebP أو CSV أو Word (.docx) أو Excel (.xlsx)" : "PDF أو JPG أو PNG أو WebP أو Word (.docx) أو Excel (.xlsx)"}، حتى ${MAX_FILE_MB} ميجابايت لكل ملف. تُحفظ بشكل خاص.`
               )}
               {catLabel(chosenCategory) ? ` ${translate("Filed as:", "تُحفظ كـ:")} ${catLabel(chosenCategory)}` : ""}
             </span>
@@ -339,7 +342,7 @@ export default function RecordFiles({
             ref={input}
             type="file"
             multiple
-            accept={ACCEPT}
+            accept={acceptFor(allowCsv)}
             hidden
             onChange={(e) => {
               const list = Array.from(e.target.files || []);
@@ -353,7 +356,7 @@ export default function RecordFiles({
       <input
         ref={replaceInput}
         type="file"
-        accept={ACCEPT}
+        accept={acceptFor(allowCsv)}
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];

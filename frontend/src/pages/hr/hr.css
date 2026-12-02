@@ -279,3 +279,4 @@
   .hr-app .glmap-row, .hr-app .glmap-fields { grid-template-columns: minmax(0, 1fr); }
   .hr-app .glmap-label { padding-top: 0; }
 }
+.hr-app .docicon.csv { background: var(--warn-soft); color: var(--warn); }

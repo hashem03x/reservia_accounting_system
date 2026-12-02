@@ -57,11 +57,13 @@ const OWNERS = {
   // Go-live Developer Pack F10: HR expense claim receipts - a photo of a paper receipt is the
   // normal case (allowImages: true), gated by middleware/hrAccess.js, not the ERP's resource:
   // action list (resource: null, same reasoning as crm-leads/commercial-projects above).
-  'hr-expenses': { ownerType: 'HrExpense', model: 'HrExpense', resource: null, allowImages: true, allowOffice: true },
+  // allowCsv (2 Dec 2026): expense claims and site visits also take CSV (e.g. a mileage or receipts
+  // export) - those two owners only; every other owner keeps exactly its earlier types.
+  'hr-expenses': { ownerType: 'HrExpense', model: 'HrExpense', resource: null, allowImages: true, allowOffice: true, allowCsv: true },
   // HR attendance supporting documents (sick notes, signed timesheets) and site-visit documents
   // (reports, photos) - same HR gate (services/hr/hrService.js#listRecordFiles / fileForDownload).
   'hr-attendance': { ownerType: 'HrAttendance', model: 'HrAttendance', resource: null, allowImages: true, allowOffice: true },
-  'hr-visits': { ownerType: 'HrVisit', model: 'HrVisit', resource: null, allowImages: true, allowOffice: true },
+  'hr-visits': { ownerType: 'HrVisit', model: 'HrVisit', resource: null, allowImages: true, allowOffice: true, allowCsv: true },
   // HR document management (29 Nov 2026): the employee's own documents (the checklist - ID copy,
   // contract, medical certificate... - the personnel file and exit documents), request forms (e.g.
   // a sick-leave medical certificate), training certificates and candidates' CVs. Same HR gate
@@ -129,13 +131,28 @@ function officeCheck(file, label) {
   return { name: safeFileName(file.originalname, kind.contentType, `document${ext}`), contentType: kind.contentType };
 }
 
+// CSV (owners with allowCsv only): a .csv name, a CSV/text (or generic) declared type, and content
+// that is plain text - no NUL or other binary control bytes anywhere (a renamed binary is refused).
+// Encoding is not forced (Excel writes UTF-8 or the Windows code page); the file is stored as is and
+// always downloaded as an attachment (utils/contentDisposition.js, nosniff).
+const CSV_TYPES = ['text/csv', 'application/csv', 'text/comma-separated-values', 'text/x-csv', 'application/vnd.ms-excel', 'text/plain', '', 'application/octet-stream'];
+function csvCheck(file, label) {
+  const name = String(file.originalname || '').trim();
+  if (!/\.csv$/i.test(name)) return null;
+  const mimetype = String(file.mimetype || '').toLowerCase().split(';')[0].trim();
+  if (!CSV_TYPES.includes(mimetype)) throw new ApiError(`${label}'s file extension does not match its type (${file.mimetype}).`, 400);
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(file.buffer.toString('latin1'))) throw new ApiError(`${label} is not a valid CSV file (its content is not plain text).`, 400);
+  return { name: safeFileName(file.originalname, 'text/csv', 'attachment.csv'), contentType: 'text/csv' };
+}
+
 /**
  * Checks one uploaded file ({ originalname, mimetype, buffer }); returns its cleaned display name
  * and resolved content type. PDF is always accepted; images (jpeg/png/webp) only when `allowImages`
  * is true for this owner (CRM leads - Feature 7: "PDF AND images supported"; purchase orders/sales
  * orders/journal entries stay PDF-only).
  */
-function validateFile(file, { allowImages = false, allowOffice = false } = {}) {
+function validateFile(file, { allowImages = false, allowOffice = false, allowCsv = false } = {}) {
   const label = `"${String(file?.originalname || 'file').slice(0, 120)}"`;
   if (!file || !Buffer.isBuffer(file.buffer) || !file.buffer.length) throw new ApiError(`${label} is empty.`, 400);
   if (file.buffer.length > maxBytes()) throw new ApiError(`${label} is larger than the ${Math.round((maxBytes() / 1048576) * 10) / 10} MB limit.`, 413);
@@ -153,6 +170,11 @@ function validateFile(file, { allowImages = false, allowOffice = false } = {}) {
   const head = file.buffer.subarray(0, 1024);
   if (FORBIDDEN_MAGIC.some(magic => head.subarray(0, magic.length).equals(magic))) {
     throw new ApiError(`${label} is not a supported file (its content is a different format).`, 400);
+  }
+
+  if (allowCsv) {
+    const csv = csvCheck(file, label);
+    if (csv) return csv;
   }
 
   const mimetype = String(file.mimetype || '').toLowerCase();
@@ -175,7 +197,7 @@ function validateFile(file, { allowImages = false, allowOffice = false } = {}) {
 
   throw new ApiError(
     allowOffice
-      ? `${label} is not a supported file (PDF, JPEG, PNG, WEBP, Word .docx or Excel .xlsx can be attached).`
+      ? `${label} is not a supported file (PDF, JPEG, PNG, WEBP, ${allowCsv ? 'CSV, ' : ''}Word .docx or Excel .xlsx can be attached).`
       : allowImages
         ? `${label} is not a supported file (only PDF, JPEG, PNG or WEBP can be attached).`
         : `${label} is not a PDF file (only .pdf files can be attached).`,
@@ -246,7 +268,7 @@ async function uploadAttachments({ ownerKey, ownerId, files, userId, category })
   if (!Array.isArray(files) || !files.length) throw new ApiError('Choose at least one file to attach.', 400);
   const ownerObjectId = await loadOwner(owner, ownerId);
   const checked = files.map(file => {
-    const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
+    const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice, allowCsv: owner.allowCsv });
     return { name, contentType, buffer: file.buffer, sha256: crypto.createHash('sha256').update(file.buffer).digest('hex') };
   });
 
@@ -300,7 +322,7 @@ async function uploadAttachments({ ownerKey, ownerId, files, userId, category })
 async function replaceAttachment(attachment, file, { userId } = {}) {
   const owner = OWNER_BY_TYPE[attachment.ownerType];
   if (!owner) throw new ApiError('Attachments are not supported for this kind of record.', 400);
-  const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
+  const { name, contentType } = validateFile(file, { allowImages: owner.allowImages, allowOffice: owner.allowOffice, allowCsv: owner.allowCsv });
   const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
   if (sha256 === attachment.sha256) throw new ApiError('That is the same file that is already attached - nothing to replace.', 400);
   const clash = await Attachment.findOne({ ownerType: attachment.ownerType, owner: attachment.owner, sha256 }).select('originalName').lean();
@@ -336,7 +358,7 @@ async function removeOwnerFiles(ownerKey, ownerId) {
 async function storeGeneratedFile({ ownerKey, ownerId, buffer, name, contentType, userId = null }) {
   const owner = ownerOf(ownerKey);
   const ownerObjectId = await loadOwner(owner, ownerId);
-  const checked = validateFile({ buffer, originalname: name, mimetype: contentType }, { allowImages: owner.allowImages, allowOffice: owner.allowOffice });
+  const checked = validateFile({ buffer, originalname: name, mimetype: contentType }, { allowImages: owner.allowImages, allowOffice: owner.allowOffice, allowCsv: owner.allowCsv });
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
   const fileId = await writeFile(buffer, { ownerType: owner.ownerType, owner: ownerObjectId, name: checked.name, contentType: checked.contentType });
   try {

@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { ATT, ATTN, canDecideHr, canEdit, DayRec, DN, dAdd, fmt, mLabel, pad, r1, sum, useHr, canActOn } from "./hr-context";
+import usePrivateRequest from "@/hooks/usePrivateRequest";
+import PendingFiles from "./pending-files";
 import RecordFiles from "./record-files";
+import { attachFiles } from "./upload-client";
 import { ArmedButton, Chk, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, statusPill, Top, Txt, useFormVals, useModal } from "./ui";
 import { useEmp } from "./views-people";
 
@@ -736,18 +739,37 @@ export function Visits() {
 }
 
 export function VisitModal({ id, empId }: { id?: string; empId?: string }) {
-  const { state, call, toast, openPdf } = useHr();
-  const { translate } = useLanguage();
+  const { state, call, toast, openPdf, reload } = useHr();
+  const { translate, language } = useLanguage();
+  const privateRequest = usePrivateRequest();
   const { close } = useModal();
   const v = id ? state?.visits.find((x) => x._id === id) : null;
   const f = useFormVals(v ? { ...v, empId: v.employee } : { date: state?.today, city: "Cairo", days: 1, nights: 0, status: "Planned", purpose: "Site survey", empId: empId || "" });
+  // Documents chosen while logging a NEW visit - attached as soon as the visit is saved.
+  const [newFiles, setNewFiles] = useState<File[]>([]);
+  const [newCategory, setNewCategory] = useState("report");
+  const [attaching, setAttaching] = useState<{ done: number; total: number } | null>(null);
   if (!state || (id && !v)) return null;
+  const visitCategories = [
+    { value: "report", label: translate("Visit report", "تقرير الزيارة") },
+    { value: "photo", label: translate("Site photos", "صور الموقع") },
+    { value: "other", label: translate("Supporting documents", "مستندات داعمة") },
+  ];
   // MD/HR for anyone; any other role for their own visits only (the API enforces the same).
   const edit = canActOn(state, v ? v.employee : f.v.empId || state.me);
   const emps = state.employees.filter((e) => e.status !== "Left" && (canEdit(state.role) || e._id === state.me)).map((e) => [e._id, e.name] as [string, string]);
   const save = () =>
-    call(id ? "PATCH" : "POST", id ? `visits/${id}` : "visits", { ...f.v, empId: canEdit(state.role) ? f.v.empId : state.me }).then((r) => {
+    call(id ? "PATCH" : "POST", id ? `visits/${id}` : "visits", { ...f.v, empId: canEdit(state.role) ? f.v.empId : state.me }).then(async (r) => {
+      const newId: string | undefined = !id ? r.data?.visit?._id : undefined;
+      let failed: string[] = [];
+      if (newId && newFiles.length) {
+        setAttaching({ done: 0, total: newFiles.length });
+        failed = await attachFiles(privateRequest, `files/visit/${newId}`, newFiles, language, { category: newCategory, onProgress: (done, total) => setAttaching({ done, total }) });
+        setAttaching(null);
+        await reload();
+      }
       toast(r.data.attendanceDays ? translate(`Saved. ${r.data.attendanceDays} days recorded as Site visit in Attendance`, `تم الحفظ. تم تسجيل ${r.data.attendanceDays} يوم كزيارة ميدانية في الحضور`) : translate("Saved", "تم الحفظ"));
+      if (failed.length) toast(translate(`The visit is saved, but some documents were not attached: ${failed.join(" ")} Open the visit to add them.`, `تم حفظ الزيارة، لكن لم تُرفق بعض المستندات: ${failed.join(" ")} افتح الزيارة لإضافتها.`));
       close();
     });
   return (
@@ -794,14 +816,26 @@ export function VisitModal({ id, empId }: { id?: string; empId?: string }) {
           title={translate("Documents and photos", "المستندات والصور")}
           emptyText={translate("No report, photos or documents on this visit yet.", "لا يوجد تقرير أو صور أو مستندات لهذه الزيارة بعد.")}
           testId="visit-files"
+          allowCsv
         />
       ) : (
-        <div className="sub">{translate("Save the visit, then open it to upload the report and site photos.", "احفظ الزيارة، ثم افتحها لرفع التقرير وصور الموقع.")}</div>
+        <PendingFiles
+          files={newFiles}
+          onChange={setNewFiles}
+          category={newCategory}
+          onCategory={setNewCategory}
+          categories={visitCategories}
+          allowCsv
+          progress={attaching}
+          title={translate("Documents and photos", "المستندات والصور")}
+          hint={translate("The visit report, site photos or supporting documents - attached to this visit when you save it.", "تقرير الزيارة أو صور الموقع أو المستندات الداعمة - تُرفق بهذه الزيارة عند الحفظ.")}
+          testId="visit-new-files"
+        />
       )}
       <div className="row2">
         {edit && (
-          <button className="btn primary" data-testid="hr-save-visit" onClick={save}>
-            {translate("Save", "حفظ")}
+          <button className="btn primary" data-testid="hr-save-visit" onClick={save} disabled={!!attaching}>
+            {attaching ? translate(`Uploading ${Math.min(attaching.total, Math.floor(attaching.done) + 1)} of ${attaching.total}...`, `جارٍ رفع ${Math.min(attaching.total, Math.floor(attaching.done) + 1)} من ${attaching.total}...`) : translate("Save", "حفظ")}
           </button>
         )}
         {id && (
@@ -906,10 +940,14 @@ export function Expenses() {
 
 export function ExpenseModal({ id, empId }: { id?: string; empId?: string }) {
   const { state, call, toast, reload } = useHr();
-  const { translate } = useLanguage();
+  const { translate, language } = useLanguage();
+  const privateRequest = usePrivateRequest();
   const { close } = useModal();
   const x = id ? state?.expenses.find((e) => e._id === id) : null;
   const f = useFormVals(x ? { ...x, empId: x.employee, receiptOverride: !!x.receiptOverride } : { date: state?.today, type: state?.lists.EXPENSE_TYPES[0], status: "Pending", receipt: true, payMonth: state?.month, empId: empId || "" });
+  // Receipts chosen while submitting a NEW claim - attached as soon as the claim is saved.
+  const [newFiles, setNewFiles] = useState<File[]>([]);
+  const [attaching, setAttaching] = useState<{ done: number; total: number } | null>(null);
   if (!state || (id && !x)) return null;
   // MD/HR for anyone; any other role for their own claims only (the API enforces the same).
   const edit = canActOn(state, x ? x.employee : f.v.empId || state.me);
@@ -919,9 +957,19 @@ export function ExpenseModal({ id, empId }: { id?: string; empId?: string }) {
     // `receipt` is set by the server only when a file is uploaded - never sent from the form.
     const { receipt: _r, ...body } = f.v;
     void _r;
-    if (edit && (!id || x?.status === "Pending" || state.role === "md")) await call(id ? "PATCH" : "POST", id ? `expenses/${id}` : "expenses", { ...body, empId: canEdit(state.role) ? body.empId : state.me });
+    let saved: { data?: { _id?: string } } | null = null;
+    if (edit && (!id || x?.status === "Pending" || state.role === "md")) saved = await call(id ? "PATCH" : "POST", id ? `expenses/${id}` : "expenses", { ...body, empId: canEdit(state.role) ? body.empId : state.me });
     if (id && canDecide && f.v.status !== x?.status) await call("POST", `expenses/${id}/decide`, { status: f.v.status, note: f.v.note, payMonth: f.v.payMonth, receiptOverride: !!f.v.receiptOverride });
+    const newId = !id ? saved?.data?._id : undefined;
+    let failed: string[] = [];
+    if (newId && newFiles.length) {
+      setAttaching({ done: 0, total: newFiles.length });
+      failed = await attachFiles(privateRequest, `files/expense/${newId}`, newFiles, language, { onProgress: (done, total) => setAttaching({ done, total }) });
+      setAttaching(null);
+      await reload();
+    }
     toast(translate("Saved", "تم الحفظ"));
+    if (failed.length) toast(translate(`The claim is saved, but some receipts were not attached: ${failed.join(" ")} Open the claim to add them.`, `تم حفظ المطالبة، لكن لم تُرفق بعض الإيصالات: ${failed.join(" ")} افتح المطالبة لإضافتها.`));
     close();
   };
   return (
@@ -945,9 +993,18 @@ export function ExpenseModal({ id, empId }: { id?: string; empId?: string }) {
           onUploaded={reload}
           onChanged={reload}
           testId="expense-receipts"
+          allowCsv
         />
       ) : (
-        <div className="sub">{translate("Submit the claim, then open it to upload the receipt (PDF or photo).", "أرسل المطالبة، ثم افتحها لرفع الإيصال (PDF أو صورة).")}</div>
+        <PendingFiles
+          files={newFiles}
+          onChange={setNewFiles}
+          allowCsv
+          progress={attaching}
+          title={translate("Receipts", "الإيصالات")}
+          hint={translate("The receipt (PDF, photo or CSV) and any supporting documents - attached to this claim when you submit it. A claim needs its receipt to be approved.", "الإيصال (PDF أو صورة أو CSV) وأي مستندات داعمة - تُرفق بهذه المطالبة عند إرسالها. تحتاج المطالبة إلى إيصالها لاعتمادها.")}
+          testId="expense-new-files"
+        />
       )}
       {id && canDecide && (
         <div className="sect">
@@ -975,8 +1032,12 @@ export function ExpenseModal({ id, empId }: { id?: string; empId?: string }) {
       )}
       <div className="row2">
         {(edit || canDecide) && (
-          <button className="btn primary" data-testid="hr-save-exp" onClick={() => save().catch(() => undefined)}>
-            {id ? translate("Save", "حفظ") : translate("Submit claim", "إرسال المطالبة")}
+          <button className="btn primary" data-testid="hr-save-exp" onClick={() => save().catch(() => undefined)} disabled={!!attaching}>
+            {attaching
+              ? translate(`Uploading ${Math.min(attaching.total, Math.floor(attaching.done) + 1)} of ${attaching.total}...`, `جارٍ رفع ${Math.min(attaching.total, Math.floor(attaching.done) + 1)} من ${attaching.total}...`)
+              : id
+                ? translate("Save", "حفظ")
+                : translate("Submit claim", "إرسال المطالبة")}
           </button>
         )}
         {id && edit && (
