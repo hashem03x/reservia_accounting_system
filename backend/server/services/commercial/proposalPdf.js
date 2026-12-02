@@ -1,6 +1,6 @@
 'use strict';
 
-const { lineAfterCategoryAddition } = require('./commercialPricingService');
+const { lineAfterCategoryAddition, finalLineTotalOf } = require('./commercialPricingService');
 
 const path = require('path');
 const PDFDocument = require('pdfkit');
@@ -510,14 +510,14 @@ function writeBody(w, d, internal) {
     const lineSelling = (d.boqLines || []).some(l => typeof l.lineSellingTotal === 'number');
     w.table(
       lineSelling
-        ? [{ header: '#', width: 0.05 }, { header: 'Component', width: 0.17 }, { header: 'Description', width: 0.2 }, { header: 'Qty', width: 0.08, align: 'right' }, { header: 'Unit cost', width: 0.1, align: 'right' }, { header: 'Line cost', width: 0.12, align: 'right' }, { header: 'After cat. addition', width: 0.13, align: 'right' }, { header: 'After discount', width: 0.15, align: 'right' }]
+        ? [{ header: '#', width: 0.04 }, { header: 'Component', width: 0.15 }, { header: 'Description', width: 0.16 }, { header: 'Qty', width: 0.07, align: 'right' }, { header: 'Unit cost', width: 0.09, align: 'right' }, { header: 'Line cost', width: 0.11, align: 'right' }, { header: 'Final line total', width: 0.12, align: 'right' }, { header: 'After cat. addition', width: 0.12, align: 'right' }, { header: 'After discount', width: 0.14, align: 'right' }]
         : [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit cost', width: 0.14, align: 'right' }, { header: 'Line cost', width: 0.16, align: 'right' }],
       (d.boqLines || [])
         .map(l => {
           const row = [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
-          return lineSelling ? [...row, egp2(lineAfterCategoryAddition(l)), egp2(l.lineSellingTotal)] : row;
+          return lineSelling ? [...row, egp2(finalLineTotalOf(l)), egp2(lineAfterCategoryAddition(l)), egp2(l.lineSellingTotal)] : row;
         })
-        .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), egp2((d.boqLines || []).reduce((t, l) => t + (lineAfterCategoryAddition(l) || 0), 0)), egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
+        .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), egp2((d.boqLines || []).reduce((t, l) => t + (finalLineTotalOf(l) || 0), 0)), egp2((d.boqLines || []).reduce((t, l) => t + (lineAfterCategoryAddition(l) || 0), 0)), egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
       { boldRows: [(d.boqLines || []).length], size: lineSelling ? 7 : 8 }
     );
     w.heading('Internal: pricing stack');

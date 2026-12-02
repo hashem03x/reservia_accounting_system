@@ -3,7 +3,7 @@
 const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
-const { lineAfterCategoryAddition } = require('./commercialPricingService');
+const { lineAfterCategoryAddition, finalLineTotalOf } = require('./commercialPricingService');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
@@ -36,6 +36,8 @@ const COLUMNS = [
   // the selling figures they produce (selling roles only - never in the Technical Engineer's export).
   { key: 'categoryAdditionPct', header: 'Category Addition %', width: 12, num: '0.0%', cost: true },
   { key: 'discountPct', header: 'Discount %', width: 11, num: '0.0%', cost: true },
+  // 2 Dec 2026: Total Price + category addition - discount, both on the line cost (no markup).
+  { key: 'finalLineTotal', header: 'Final Line Total', width: 17, num: '#,##0.00', cost: true },
   // Selling prices in the order they are built: after the line's category addition, then after its
   // discount (= the FINAL selling price - the stored values the BOQ tab, the price summary and the
   // proposal use; the "Price after Discount" column adds up to the net price).
@@ -68,7 +70,7 @@ const SPEC_ATTRS = [
 ];
 
 const date = d => (d ? new Date(d).toISOString().slice(0, 10) : '');
-
+/** The stored Final Line Total; for a line priced before it existed, the same rule on its stored cost and percentages. */
 function specText(item) {
   if (!item) return '';
   const a = item.attrs || {};
@@ -116,6 +118,7 @@ function toRow(line, item, currency, costs, selling = false) {
       autoUnitPrice: line.source === 'override' ? line.autoUnitPrice ?? null : null,
       categoryAdditionPct: line.categoryAdditionPct ?? null,
       discountPct: line.discountPct ?? null,
+      finalLineTotal: finalLineTotalOf(line),
       priceNotes: [...(line.priceFlags || []), line.priceStaleReason, line.priceNote, line.total == null ? 'NO PRICE - quotation required' : null].filter(Boolean).join(' | '),
     });
   }
@@ -224,6 +227,11 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
     tr.getCell(1).value = 'BOQ TOTAL';
     tr.getCell(totalCol).value = revision.boqTotal ?? rows.reduce((s, r) => s + (r.total || 0), 0);
     tr.getCell(totalCol).numFmt = '#,##0.00';
+    const fltCol = columns.findIndex(c => c.key === 'finalLineTotal') + 1;
+    if (fltCol > 0) {
+      tr.getCell(fltCol).value = rows.reduce((s, r) => s + (r.finalLineTotal || 0), 0);
+      tr.getCell(fltCol).numFmt = '#,##0.00';
+    }
     const sellingCol = columns.findIndex(c => c.key === 'lineSellingTotal') + 1;
     if (sellingCol > 0 && revision.pricing && revision.pricing.netExclVat != null) {
       tr.getCell(sellingCol).value = revision.pricing.netExclVat;
@@ -298,6 +306,8 @@ async function buildCsv(revisionId, { roles } = {}) {
     const t = columns.map(() => '');
     t[0] = 'BOQ TOTAL';
     t[totalIdx] = csvField(revision.boqTotal ?? rows.reduce((s, r) => s + (r.total || 0), 0));
+    const fltIdx = columns.findIndex(c => c.key === 'finalLineTotal');
+    if (fltIdx >= 0) t[fltIdx] = csvField(rows.reduce((s, r) => s + (r.finalLineTotal || 0), 0));
     const sellingIdx = columns.findIndex(c => c.key === 'lineSellingTotal');
     if (sellingIdx >= 0 && revision.pricing && revision.pricing.netExclVat != null) {
       t[sellingIdx] = csvField(revision.pricing.netExclVat);

@@ -29,16 +29,19 @@ function run(input, cat = catalog, overrides = {}) {
   return { lines, boqTotal, pricing, feasibility, design };
 }
 
-test('acceptance (live R74 prices): 169 modules, price per kWp = net / 80, GP 30.8%, feasibility capex = final price incl VAT', () => {
+// 2 Dec 2026 (MD instruction): the category addition (19%) is now taken on COGS, before markup, so the
+// standard-lever multiplier is net = COGS x (1.2431 markup + 0.19) = 1.4331 (it was 1.479290 when the
+// addition was on the marked-up base) and GP 28.61% (was 30.84%). Quantities and costs are unchanged.
+test('acceptance (live R74 prices): 169 modules, price per kWp = net / 80, GP 28.61%, feasibility capex = final price incl VAT', () => {
   const r = run({ ...BASE, module: JINKO });
   const pv = r.lines.find(l => l.component === 'PV Modules');
   assert.equal(pv.qty, 169);
   assert.equal(r.pricing.designKwp, 80);
   assert.ok(Math.abs(r.pricing.perKwpExclVat - r.pricing.netExclVat / 80) < 1e-9);
-  assert.ok(Math.abs(r.pricing.grossProfitPct - 0.3084) < 0.0005, `GP ${r.pricing.grossProfitPct}`);
+  assert.ok(Math.abs(r.pricing.grossProfitPct - 0.2861) < 0.0005, `GP ${r.pricing.grossProfitPct}`);
   assert.equal(r.feasibility.priceBasis.capex, r.pricing.grossInclVat);
-  // Net = COGS x 1.479290... (the stack's fixed multiplier at standard levers)
-  assert.ok(Math.abs(r.pricing.netExclVat / r.boqTotal - 1762668.9972850003 / 1191565) < 1e-12);
+  // Net = COGS x 1.4331 (the stack's fixed multiplier at standard levers: 1.2431 markup + 19% of COGS)
+  assert.ok(Math.abs(r.pricing.netExclVat / r.boqTotal - 1.4331) < 1e-12);
 });
 
 // 2026 engineering review correction (see onGridEngine.test.js's cable-breaker coordination
@@ -52,7 +55,7 @@ test('acceptance (live R74 prices): 169 modules, price per kWp = net / 80, GP 30
 // is a contractually-cited document anywhere, its own AC cable figure should be re-reviewed by
 // Engineering/Finance; this test was not re-derived from a corrected reference document, only from
 // the corrected engine run.
-test('acceptance (reference BOQ lines): materials 1,130,365, COGS 1,167,665 -> net 1,727,314, GP 30.8%, 21,591/kWp, payback 4.2073 y at 10% (AC Cable now unpriced - see comment above)', () => {
+test('acceptance (reference BOQ lines): materials 1,130,365, COGS 1,167,665 -> net 1,673,380.71, GP 28.61%, 20,917.26/kWp, payback 4.1002 y at 10% (category addition on COGS; AC Cable now unpriced - see comment above)', () => {
   const refModule = { ...JINKO, pricePerWatt: 4085 / 475 }; // reference Price Book: 4,085 EGP per module
   const refCatalog = { ...catalog, ACCESSORIES_RATE_EGP_PER_KWP: 150 }; // brief 3.1 / reference Rates: 150 EGP/kWp
   const r = run(
@@ -70,10 +73,10 @@ test('acceptance (reference BOQ lines): materials 1,130,365, COGS 1,167,665 -> n
   const materials = r.lines.filter(l => !['Installation', 'Transportation', 'Travel & Accommodation', 'Site Personnel Allowance'].includes(l.component)).reduce((s, l) => s + (l.total || 0), 0);
   assert.equal(Math.round(materials), 1130365);
   assert.equal(Math.round(r.boqTotal), 1167665);
-  assert.ok(Math.abs(r.pricing.netExclVat - 1727314) <= 1, `net ${r.pricing.netExclVat}`);
-  assert.ok(Math.abs(r.pricing.perKwpExclVat - 21591.42) <= 1);
-  assert.ok(Math.abs(r.pricing.grossProfitPct - 0.3084) < 0.0001);
-  assert.ok(Math.abs(r.feasibility.headline.paybackYears - 4.2073) < 0.0001, `payback ${r.feasibility.headline.paybackYears}`);
+  assert.ok(Math.abs(r.pricing.netExclVat - 1673380.71) <= 0.01, `net ${r.pricing.netExclVat}`);
+  assert.ok(Math.abs(r.pricing.perKwpExclVat - 20917.26) <= 0.01);
+  assert.ok(Math.abs(r.pricing.grossProfitPct - 0.2861) < 0.0001);
+  assert.ok(Math.abs(r.feasibility.headline.paybackYears - 4.1002) < 0.0001, `payback ${r.feasibility.headline.paybackYears}`);
   assert.equal(r.lines.find(l => l.component === 'DC Solar Cable').total, 32640); // 640 m x 51
   assert.equal(r.lines.find(l => l.component === 'Site Personnel Allowance').total, 6000);
   assert.equal(r.lines.find(l => l.component === 'Travel & Accommodation'), undefined, 'Greater Cairo has no travel, hotel or per diem (brief 3.2)');

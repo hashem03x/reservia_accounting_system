@@ -187,6 +187,8 @@ export type BoqLine = {
   // 1 Dec 2026: price after the category addition (before the discount).
   unitAfterCategoryAddition?: number | null;
   lineAfterCategoryAddition?: number | null;
+  /** 2 Dec 2026: line total + category addition - discount (both % of the line total, no markup). */
+  finalLineTotal?: number | null;
   unitSellingPrice?: number | null;
   lineSellingTotal?: number | null;
   lineMargin?: number | null;

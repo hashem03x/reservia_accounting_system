@@ -221,7 +221,8 @@ const SELLING_INPUT_KEYS = ['contingencyRate', 'profitMarginRate', 'vatRate'];
 const COST_INPUT_KEYS = PRICE_INPUT_KEYS.filter(k => !SELLING_INPUT_KEYS.includes(k));
 
 /** BOQ line fields that carry a COST or its supplier source. */
-const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote'];
+// finalLineTotal (2 Dec 2026) = line cost + category addition - discount: cost-derived, no markup.
+const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'finalLineTotal', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote'];
 /** BOQ line fields that carry SELLING information (per-line pricing, Part A3). */
 const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategoryAddition', 'unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
 

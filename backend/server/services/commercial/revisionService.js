@@ -111,6 +111,8 @@ function withLineSelling(lines, levers) {
       ...l,
       categoryAdditionPct: p.categoryAdditionPct,
       discountPct: p.discountPct,
+      // 2 Dec 2026: line cost + category addition - discount, both on the cost (no markup).
+      finalLineTotal: priceable ? p.finalLineTotal : null,
       unitAfterCategoryAddition: priceable ? p.unitAfterCategoryAddition : null,
       lineAfterCategoryAddition: priceable ? p.lineAfterCategoryAddition : null,
       unitSellingPrice: priceable ? p.unitSellingPrice : null,

@@ -29,13 +29,14 @@ test('A3: the same percentages on every line give exactly the revision-level pri
   assert.ok(Math.abs(perLine.discountPct - 0.03) < 1e-12);
 });
 
-test('A3: unit selling price = unit cost x markup build x (1 + category addition) x (1 - discount); line total = qty x unit selling price', () => {
+test('A3 (2 Dec 2026): selling = cost x markup build + cost x (category addition - discount), both % of the line cost; line total = qty x unit selling price', () => {
   const [a, b] = priceLines([{ component: 'A', qty: 10, unitPrice: 1000, total: 10000, categoryAdditionPct: 0.1, discountPct: 0.05 }, { component: 'B', qty: 4, unitPrice: 500, total: 2000, categoryAdditionPct: 0, discountPct: 0.5 }], LEVERS);
   const markup = 1 + (0.1 + 0.02 + 0.1) * (1 + 0.055 + 0.05);
-  assert.ok(Math.abs(a.unitSellingPrice - 1000 * markup * 1.1 * 0.95) < 1e-9);
+  assert.ok(Math.abs(a.unitSellingPrice - (1000 * markup + 1000 * (0.1 - 0.05))) < 1e-9);
+  assert.equal(a.finalLineTotal, 10000 * (1 + 0.1 - 0.05));
   assert.ok(Math.abs(a.lineSellingTotal - 10 * a.unitSellingPrice) < 1e-9);
   assert.equal(a.belowCost, false);
-  // 2000 x 1.2431 x 0.5 = 1243.1 < 2000: below cost
+  // 2000 x 1.2431 - 50% x 2000 = 1486.2 < 2000: below cost
   assert.equal(b.belowCost, true);
   assert.ok(b.lineMargin < 0);
 });

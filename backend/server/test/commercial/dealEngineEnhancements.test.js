@@ -124,18 +124,20 @@ const setLines = (user, id, lines) => api('PATCH', `/api/v1/commercial/revisions
 const stored = id => CommercialRevision.findById(id).lean();
 const priced = rev => rev.boqLines.filter(l => typeof l.total === 'number');
 
-/** Every priced line's selling figures follow from its own cost, category addition and discount; the lines sum to the net price. */
+/** Every priced line's selling figures follow from its own cost, category addition and discount (2 Dec 2026: both % of the line cost, before markup, additive); the lines sum to the net price. */
 function assertSellingConsistent(rev, label) {
   const p = rev.pricing;
   const pool = p.overheadPct + p.contingencyPct + p.profitPct;
   const markup = 1 + pool * (1 + p.salesBonusPct + p.engineeringIncentivePct);
   let sum = 0;
   for (const l of priced(rev)) {
-    const expected = l.total * markup * (1 + l.categoryAdditionPct) * (1 - l.discountPct);
+    const expected = l.total * markup + l.total * (l.categoryAdditionPct - l.discountPct);
     assert.ok(Math.abs(l.lineSellingTotal - expected) < 0.011, `${label}: ${l.component} line selling ${l.lineSellingTotal} vs ${expected}`);
-    // the price after the category addition (before the discount) is stored too; the discount is applied once
-    assert.ok(Math.abs(l.lineAfterCategoryAddition - l.total * markup * (1 + l.categoryAdditionPct)) < 0.011, `${label}: ${l.component} after category addition`);
-    assert.ok(Math.abs(l.lineAfterCategoryAddition * (1 - l.discountPct) - l.lineSellingTotal) < 0.011, `${label}: ${l.component} discount applied once`);
+    // the price after the category addition (before the discount) is stored too; the discount (on the cost) is applied once
+    assert.ok(Math.abs(l.lineAfterCategoryAddition - (l.total * markup + l.total * l.categoryAdditionPct)) < 0.011, `${label}: ${l.component} after category addition`);
+    assert.ok(Math.abs(l.lineAfterCategoryAddition - l.total * l.discountPct - l.lineSellingTotal) < 0.011, `${label}: ${l.component} discount applied once`);
+    // Final Line Total = line total + category addition - discount (no markup)
+    assert.ok(Math.abs(l.finalLineTotal - l.total * (1 + l.categoryAdditionPct - l.discountPct)) < 0.011, `${label}: ${l.component} final line total`);
     if (l.qty) assert.ok(Math.abs(l.unitSellingPrice * l.qty - l.lineSellingTotal) < 0.011, `${label}: ${l.component} unit x qty`);
     sum += l.lineSellingTotal;
   }

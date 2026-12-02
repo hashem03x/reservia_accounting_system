@@ -339,6 +339,10 @@ test('shapeRevisionForRole keeps engineeringResult for md and technical (designC
 // policy v1: overhead 10%, contingency 2%, profit 10%, sales bonus 5.5%, engineering incentive 5%,
 // policy default category addition 19%) - the pricing object is the REAL priceCommercialRevision()
 // output for each scenario, not a hand-built fixture, so this is exercising the actual formula.
+// 2 Dec 2026: the category addition and discount are now % of COGS (before markup). The PDF's figures
+// (net 6,195,121 / 5,803,588, concession 6.26% / 12.18%) were computed on the marked-up base and are
+// superseded - the same inputs now give 6,089,784 (4.88%) and 5,777,052 (9.77%), and the OUTCOMES the
+// PDF tests (A6 accepted inside the 8% ceiling, A7 refused above it) are unchanged.
 
 const WORKED_EXAMPLE_LEVERS = { cogs: 4467599, overheadPct: 0.1, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.055, engineeringIncentivePct: 0.05, vatPct: 0.14 };
 const EXAMPLE_LIMITS = { categoryAdditionDefaultPct: 0.19, categoryAdditionMinPct: 0.1, categoryAdditionMaxPct: 0.19, discountMaxPct: 0.05, concessionCeilingPct: 0.08, gpFloorPct: 0.15 };
@@ -347,17 +351,17 @@ function priced(categoryAdditionPct, discountPct) {
   return priceCommercialRevision({ ...WORKED_EXAMPLE_LEVERS, categoryAdditionPct, discountPct });
 }
 
-test('A6: category 15%/discount 3% -> concession 6.26%, inside the 8% ceiling -> accepted', () => {
+test('A6: category 15%/discount 3% -> concession 4.88% (addition/discount on COGS), inside the 8% ceiling -> accepted', () => {
   const pricing = priced(0.15, 0.03);
-  assert.equal(Math.round(pricing.netExclVat), 6195121); // matches the PDF's own figure exactly
+  assert.equal(Math.round(pricing.netExclVat), 6089784);
   assert.doesNotThrow(() => assertSalesPricingWithinLimits(['bdm'], pricing, EXAMPLE_LIMITS));
 });
 
-test('A7: category 10%/discount 5% -> each value is within its own range, but the COMBINED concession (12.18%) breaks the 8% ceiling -> refused', () => {
+test('A7: category 10%/discount 5% -> each value is within its own range, but the COMBINED concession (9.77%) breaks the 8% ceiling -> refused', () => {
   const pricing = priced(0.1, 0.05);
-  assert.equal(Math.round(pricing.netExclVat), 5803588); // matches the PDF's own figure exactly
+  assert.equal(Math.round(pricing.netExclVat), 5777052);
   assert.throws(() => assertSalesPricingWithinLimits(['bdm'], pricing, EXAMPLE_LIMITS), err => {
-    assert.match(err.message, /Concession 12\.2% .* above the 8% ceiling/);
+    assert.match(err.message, /Concession 9\.8% .* above the 8% ceiling/);
     assert.equal(err.statusCode, 400);
     return true;
   });

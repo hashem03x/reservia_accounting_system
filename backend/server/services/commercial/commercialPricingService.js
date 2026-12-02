@@ -9,8 +9,17 @@
 //   Sales bonus            = pool x sales bonus %
 //   Engineering incentive  = pool x engineering incentive %
 //   Base price             = COGS + pool + sales bonus + engineering incentive
-//   Category addition      = base x category addition %
-//   Net price excl VAT     = (base + category addition) less discount
+//   Category addition      = COGS x category addition %   (on the original cost, before markup)
+//   Discount               = COGS x discount %            (on the original cost, before markup)
+//   Net price excl VAT     = base + category addition - discount
+//
+// 2 Dec 2026 (MD instruction, supersedes the Rev03 workbook's "category addition = base x %" and the
+// earlier per-line "x (1 + addition) x (1 - discount)"): the category addition and the discount are
+// both calculated on the ORIGINAL line total (quantity x unit cost), never on a price that already
+// includes the markup, and never compounded. Per line:
+//   Final Line Total = line cost + line cost x category addition % - line cost x discount %
+//   Selling price    = Final Line Total + markup (line cost x the Pricing Configuration markup factor - line cost)
+// The markup itself (overhead, contingency, profit, sales bonus, engineering incentive) is unchanged.
 //   Final price incl VAT   = net x (1 + VAT)
 //   Price per kWp          = net / DESIGN kWp (excl VAT); also reported incl VAT
 //   Gross profit           = net - COGS - sales bonus - engineering incentive
@@ -40,12 +49,16 @@ const BRIEF_DEFAULT_LEVERS = Object.freeze({
 const LEVER_KEYS = Object.keys(BRIEF_DEFAULT_LEVERS);
 
 /**
- * Part A3 (30 Nov 2026) - per-line selling prices. The markup build (overhead, contingency, profit
- * on cost, then sales bonus and engineering incentive on that pool) comes from the Pricing
- * Configuration only and is the same factor for every line; each line then carries its OWN category
- * addition % and discount %:
- *   unit selling price = unit cost x markup factor x (1 + category addition %) x (1 - discount %)
- *   line selling total = quantity x unit selling price (= line cost total x the same factors)
+ * Part A3 (30 Nov 2026) - per-line selling prices; 2 Dec 2026 - addition and discount on the line cost.
+ * The markup build (overhead, contingency, profit on cost, then sales bonus and engineering incentive
+ * on that pool) comes from the Pricing Configuration only and is the same factor for every line; each
+ * line then carries its OWN category addition % and discount %, both taken on the line's ORIGINAL cost
+ * (quantity x unit cost), additive:
+ *   category addition  = line cost x category addition %
+ *   discount           = line cost x discount %
+ *   Final Line Total   = line cost + category addition - discount
+ *   markup             = line cost x (markup factor - 1)
+ *   line selling total = Final Line Total + markup     (unit selling price = line selling total / qty)
  * A line with a discount whose selling total falls below its cost is `belowCost` (MD sign-off).
  * Summed over the lines this is exactly priceCommercialRevision's stack, so with the same two
  * percentages on every line the result equals the revision-level calculation.
@@ -61,10 +74,12 @@ function priceLines(lines, levers = {}) {
     const ca = typeof l.categoryAdditionPct === 'number' ? l.categoryAdditionPct : levers.categoryAdditionPct || 0;
     const d = typeof l.discountPct === 'number' ? l.discountPct : levers.discountPct || 0;
     const base = cost * markupFactor;
-    const categoryAdditionAmt = base * ca;
+    const markupAmt = base - cost;
+    const categoryAdditionAmt = cost * ca;
+    const discountAmt = cost * d;
+    const finalLineTotal = cost + categoryAdditionAmt - discountAmt;
     const preDiscount = base + categoryAdditionAmt;
-    const discountAmt = preDiscount * d;
-    const lineSellingTotal = preDiscount - discountAmt;
+    const lineSellingTotal = finalLineTotal + markupAmt;
     const qty = typeof l.qty === 'number' && l.qty ? l.qty : null;
     const lineMargin = lineSellingTotal - cost;
     return {
@@ -75,6 +90,9 @@ function priceLines(lines, levers = {}) {
       base,
       categoryAdditionAmt,
       discountAmt,
+      markupAmt,
+      // 2 Dec 2026: line cost + category addition - discount (no markup) - the BOQ "Final Line Total".
+      finalLineTotal,
       // 1 Dec 2026: the two BOQ selling columns - the price after the category addition (before the
       // discount) and the price after the discount (the final selling price, = lineSellingTotal).
       lineAfterCategoryAddition: preDiscount,
@@ -118,14 +136,16 @@ function priceCommercialRevision({
     categoryAdditionAmt = priced.reduce((s, l) => s + l.categoryAdditionAmt, 0);
     discountAmt = priced.reduce((s, l) => s + l.discountAmt, 0);
     // Effective percentages over the whole BOQ (reporting, Sales-limit and concession checks): the
-    // exact value when every costed line has the same one (no floating-point noise), else weighted.
+    // exact value when every costed line has the same one (no floating-point noise), else weighted by
+    // line cost - both percentages are percentages OF COST.
     const costed = priced.filter(l => l.cost);
     const uniform = key => (costed.length && costed.every(l => l[key] === costed[0][key]) ? costed[0][key] : null);
-    categoryAdditionPct = uniform('categoryAdditionPct') ?? (basePrice ? categoryAdditionAmt / basePrice : categoryAdditionPct);
-    discountPct = uniform('discountPct') ?? (basePrice + categoryAdditionAmt ? discountAmt / (basePrice + categoryAdditionAmt) : 0);
+    categoryAdditionPct = uniform('categoryAdditionPct') ?? (cogs ? categoryAdditionAmt / cogs : categoryAdditionPct);
+    discountPct = uniform('discountPct') ?? (cogs ? discountAmt / cogs : 0);
   } else {
-    categoryAdditionAmt = basePrice * categoryAdditionPct;
-    discountAmt = (basePrice + categoryAdditionAmt) * discountPct;
+    // Both on the original cost (COGS), before markup - never compounded.
+    categoryAdditionAmt = cogs * categoryAdditionPct;
+    discountAmt = cogs * discountPct;
   }
   const preDiscount = basePrice + categoryAdditionAmt;
   const netExclVat = preDiscount - discountAmt;
@@ -142,6 +162,8 @@ function priceCommercialRevision({
     cogs, overheadPct, overheadAmt, contingencyPct, contingencyAmt, profitPct, profitAmt, poolAmt,
     salesBonusPct, salesBonusAmt, engineeringIncentivePct, engineeringIncentiveAmt, basePrice,
     categoryAdditionPct, categoryAdditionAmt, discountPct, discountAmt,
+    // Sum of the BOQ Final Line Totals (cost + category addition - discount), before markup.
+    finalLinesTotal: cogs + categoryAdditionAmt - discountAmt,
     netExclVat, vatPct, vatAmt, grossInclVat, perKwpExclVat, perKwpInclVat, designKwp: kWp,
     grossProfit, grossProfitPct, operatingProfit, operatingProfitPct,
   };
@@ -167,4 +189,15 @@ function lineAfterCategoryAddition(line) {
   return d < 1 ? line.lineSellingTotal / (1 - d) : null;
 }
 
-module.exports = { lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };
+/**
+ * Final Line Total = line cost + category addition - discount, both on the line cost (MD rule, 2 Dec
+ * 2026). Stored on every line priced since; a line stored before it is derived from its cost and %s.
+ */
+function finalLineTotalOf(line) {
+  if (!line) return null;
+  if (typeof line.finalLineTotal === 'number') return line.finalLineTotal;
+  if (typeof line.total !== 'number') return null;
+  return line.total * (1 + (line.categoryAdditionPct || 0) - (line.discountPct || 0));
+}
+
+module.exports = { finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };

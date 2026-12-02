@@ -67,6 +67,8 @@ const boqLineSchema = new Schema(
     missingItem: { type: Boolean, default: false },
     cheaperQuote: { type: Schema.Types.Mixed, default: null },
     // 1 Dec 2026: price after the category addition (before the discount) - the BOQ's first selling column.
+    // 2 Dec 2026: line cost + category addition - discount (both % of the line cost, no markup).
+    finalLineTotal: { type: Number, default: null },
     unitAfterCategoryAddition: { type: Number, default: null },
     lineAfterCategoryAddition: { type: Number, default: null },
     unitSellingPrice: { type: Number, default: null },

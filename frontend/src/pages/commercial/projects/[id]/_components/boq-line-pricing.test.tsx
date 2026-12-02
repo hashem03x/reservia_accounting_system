@@ -81,10 +81,15 @@ describe("BOQ per-line pricing (Part A3)", () => {
     expect(screen.getByTestId("boq-after-category-addition-total").textContent).toContain("15,792.9");
   });
 
-  it("1 Dec 2026: an unsaved discount shows a marked preview in both columns and Recalculate waits until it is saved or discarded", () => {
+  it("2 Dec 2026: an unsaved discount is previewed on the LINE COST (not the marked-up price), in the selling and Final Line Total columns; Recalculate waits until it is saved or discarded", () => {
     renderTab(revision([line({ lineAfterCategoryAddition: 14792.9 })]), "md");
+    // Final Line Total = line total + category addition - discount = 10,000 + 19% x 10,000 - 0
+    expect(screen.getByTestId("boq-line-final-total").textContent).toContain("11,900");
     fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "10" } });
-    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("13,313.61");
+    // 10% of the 10,000 line cost comes off: 14,792.9 - 1,000 (never 10% of the marked-up 14,792.9)
+    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("13,792.9");
+    expect(screen.getByTestId("boq-line-final-total").textContent).toContain("10,900");
+    expect(screen.getByTestId("boq-final-lines-total").textContent).toContain("10,900");
     expect(screen.getByTestId("boq-line-after-category-addition").textContent).toContain("14,792.9");
     expect(screen.getByTestId("boq-line-selling-unsaved")).toBeTruthy();
     expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(true);

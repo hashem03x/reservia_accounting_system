@@ -32,8 +32,8 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
         <div>
           <Row label={translate("BOQ cost (COGS)", "تكلفة جدول الكميات")} value={money(pricing.cogs, currency)} />
           <Row label={translate("Base price (cost + markup)", "السعر الأساسي (التكلفة + الهامش)")} value={money(pricing.basePrice, currency)} />
-          <Row label={translate("Category addition", "إضافة الفئة")} value={`${money(pricing.categoryAdditionAmt, currency)} (${pct(pricing.categoryAdditionPct)})`} />
-          <Row label={translate("Discount", "الخصم")} value={`${money(pricing.discountAmt, currency)} (${pct(pricing.discountPct)})`} />
+          <Row label={translate("Category addition (% of line cost)", "إضافة الفئة (% من تكلفة البند)")} value={`${money(pricing.categoryAdditionAmt, currency)} (${pct(pricing.categoryAdditionPct)})`} />
+          <Row label={translate("Discount (% of line cost)", "الخصم (% من تكلفة البند)")} value={`${money(pricing.discountAmt, currency)} (${pct(pricing.discountPct)})`} />
           <Row label={translate("Net price excl. VAT (= total of the Price after discount column)", "السعر الصافي بدون ضريبة (= مجموع عمود السعر بعد الخصم)")} value={money(pricing.netExclVat, currency)} strong />
           <Row label={`${translate("VAT", "ضريبة القيمة المضافة")} (${pct(pricing.vatPct)})`} value={money(pricing.vatAmt, currency)} />
           <Row label={translate("Final price incl. VAT", "السعر النهائي شامل الضريبة")} value={money(pricing.grossInclVat, currency)} strong />
@@ -45,7 +45,7 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
           <Row label={translate("Operating profit", "الربح التشغيلي")} value={`${money(pricing.operatingProfit, currency)} (${pct(pricing.operatingProfitPct)})`} />
           <p className="mt-2 text-[11px] text-gray-500">
             {translate(
-              "Overhead, contingency, profit, sales bonus and engineering incentive come from Pricing Configuration only. Category addition and discount are set on each BOQ line above.",
+              "Overhead, contingency, profit, sales bonus and engineering incentive come from Pricing Configuration only. Category addition and discount are set on each BOQ line above and are calculated on the line cost, before markup (Final Line Total = line total + addition - discount).",
               "المصاريف العامة والطوارئ والربح وعمولة المبيعات وحافز الهندسة من إعدادات التسعير فقط. إضافة الفئة والخصم تُحدد لكل بند أعلاه."
             )}
           </p>
