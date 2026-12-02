@@ -2,12 +2,12 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 
-// Hybrid BOQ expansion (2 Dec 2026, services/commercial/boqService.js#runHybrid): the engineer still
-// picks the hybrid inverter, lithium battery and PV modules (no approved Hybrid sizing rule), and the
-// rest of the BOQ is derived from those picks with the existing On-Grid rules - DC cable, mounting,
-// MC4, AC breaker / cable / tray / distribution board, earthing, accessories, installation, transport,
-// site personnel - priced from the Price Book with the supplier comparison; battery / backup lines with
-// no rule are listed for the engineer. Quantities follow the inputs, nothing is duplicated, an engineer
+// Hybrid BOQ (2 Dec 2026, services/commercial/boqService.js#runHybrid): the engineer picks the hybrid
+// inverter, lithium battery and PV modules (no approved Hybrid sizing rule); the BOQ is the UNION of the
+// existing On-Grid and Off-Grid BOQ item definitions (common items once), the balance of system derived
+// with the existing rules - DC cable, mounting, MC4, DC breaker, Off-Grid DC protection / combiner, AC
+// breaker / cable / tray / distribution board, earthing, accessories, installation, transport, site
+// personnel - priced from the Price Book with the supplier comparison. Quantities follow the inputs, nothing is duplicated, an engineer
 // line replaces the matching automatic one, overrides complete the open lines, and the revision prices,
 // exports and maps to the ERP budget like any other. Local database only.
 
@@ -73,21 +73,19 @@ async function seed() {
 
 const fullInput = pb => ({
   hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 3, pvModuleKey: pb.module.key, pvModuleQty: 20,
-  structureType: 'Rooftop', modulesPerString: 10, acPhases: 3, acLengthM: 20, siteCrew: 2, siteDays: 3,
+  structureType: 'Rooftop', modulesPerString: 10, acPhases: 3, acLengthM: 20, siteCrew: 2, siteDays: 3, dcProtectionPrice: 2500,
 });
 const build = (pb, input, extra = {}) => boqService.buildBoq({ category: 'Hybrid', engineeringInput: input, country: 'Egypt', region: REGION, ...extra });
 const byName = lines => Object.fromEntries(lines.map(l => [l.component, l]));
-const STORAGE = ['Battery DC Cable & Lugs', 'Battery DC Protection', 'Battery Rack / Cabinet', 'Backup Load Board & Changeover', 'Energy Meter / CT'];
 
-test('the Hybrid BOQ is complete: picks + PV side + AC side + storage/backup + works, quantities derived from the inputs, priced from the Price Book', async () => {
+test('the Hybrid BOQ is complete: picks + PV side (On-Grid and Off-Grid items) + AC side + works, quantities derived from the inputs, priced from the Price Book', async () => {
   const pb = await seed();
   const built = await build(pb, fullInput(pb));
   const names = built.lines.map(l => l.component);
   assert.deepEqual(names, [
     'Hybrid Inverter', 'Lithium Battery', 'Solar PV Modules',
-    'DC Solar Cable', 'Mounting Structure', 'MC4 Connectors', 'DC Circuit Breaker',
+    'DC Solar Cable', 'Mounting Structure', 'MC4 Connectors', 'DC Circuit Breaker', 'DC Protection / Combiner',
     'AC Circuit Breaker', 'AC Cable', 'Cable Tray', 'AC Distribution Board',
-    ...STORAGE,
     'Earthing', 'Accessories', 'Installation', 'Transportation', 'Site Personnel Allowance',
   ]);
   assert.equal(new Set(names).size, names.length, 'no duplicate lines');
@@ -118,13 +116,15 @@ test('the Hybrid BOQ is complete: picks + PV side + AC side + storage/backup + w
   assert.equal(L.Transportation.qty, 1);
   assert.ok(L.Transportation.total > 0);
   assert.equal(L['Site Personnel Allowance'].qty, 6);
-  // Battery / backup: listed for the engineer, never a made-up quantity or price.
-  for (const c of [...STORAGE, 'DC Circuit Breaker']) {
-    assert.equal(L[c].qty, null, c);
-    assert.equal(L[c].unitPrice, null, c);
-    assert.match(L[c].flag, /enter (its|the) quantity and unit price on the BOQ tab/, c);
-  }
-  assert.deepEqual(built.engineeringResult.balanceOfSystem.openLines.sort(), [...STORAGE, 'DC Circuit Breaker'].sort());
+  // Off-Grid BOQ item: DC protection / combiner, one set at the DC protection price (as Off-Grid prices it).
+  assert.deepEqual([L['DC Protection / Combiner'].qty, L['DC Protection / Combiner'].unitPrice, L['DC Protection / Combiner'].total], [1, 2500, 2500]);
+  // On-Grid's manual DC breaker line stays listed for the engineer, never a made-up quantity or price.
+  assert.equal(L['DC Circuit Breaker'].qty, null);
+  assert.match(L['DC Circuit Breaker'].flag, /enter the quantity and unit price on the BOQ tab/);
+  assert.deepEqual(built.engineeringResult.balanceOfSystem.openLines, ['DC Circuit Breaker']);
+  // Every line says where it comes from.
+  assert.deepEqual(built.engineeringResult.structure['Lithium Battery'], { offGrid: 'Battery Bank' });
+  assert.deepEqual(built.engineeringResult.structure.Accessories, { onGrid: 'Accessories', offGrid: 'Miscellaneous' });
   assert.equal(built.boqTotal, built.lines.reduce((s, l) => s + (l.total || 0), 0));
 });
 
@@ -146,7 +146,8 @@ test('quantities follow the engineering inputs (no default quantities): PV count
 
 test('a missing input lists its line (never guessed): no structure type, no strings, no AC length, single-phase, no PV', async () => {
   const pb = await seed();
-  const missing = byName((await build(pb, { ...fullInput(pb), structureType: undefined, modulesPerString: undefined, acLengthM: undefined })).lines);
+  const missing = byName((await build(pb, { ...fullInput(pb), structureType: undefined, modulesPerString: undefined, acLengthM: undefined, dcProtectionPrice: undefined })).lines);
+  assert.match(missing['DC Protection / Combiner'].flag, /DC protection \/ combiner price/);
   assert.match(missing['Mounting Structure'].flag, /Choose the mounting structure type/);
   assert.equal(missing['Mounting Structure'].total, null);
   assert.match(missing['MC4 Connectors'].flag, /modules per string/);
@@ -156,7 +157,7 @@ test('a missing input lists its line (never guessed): no structure type, no stri
   for (const c of ['AC Cable', 'AC Circuit Breaker']) assert.match(single[c].flag, /Single-phase inverter: the AC cable and breaker tables cover three-phase 400 V circuits only/, c);
   const noPv = await build(pb, { ...fullInput(pb), pvModuleKey: null, pvModuleQty: null });
   const names = noPv.lines.map(l => l.component);
-  for (const c of ['Solar PV Modules', 'DC Solar Cable', 'Mounting Structure', 'MC4 Connectors', 'DC Circuit Breaker', 'Earthing', 'Accessories']) assert.ok(!names.includes(c), `${c} is not relevant without PV`);
+  for (const c of ['Solar PV Modules', 'DC Solar Cable', 'Mounting Structure', 'MC4 Connectors', 'DC Circuit Breaker', 'DC Protection / Combiner', 'Earthing', 'Accessories']) assert.ok(!names.includes(c), `${c} is not relevant without PV`);
   const N = byName(noPv.lines);
   assert.match(N.Installation.flag, /No PV array/);
   assert.ok(N['AC Circuit Breaker'].total > 0, 'the inverter AC side is still sized');
@@ -188,7 +189,7 @@ test('engineer lines: a line named like an automatic one replaces it (no duplica
       { component: 'Civil works', unit: 'lot', qty: 1, unitPrice: 4000 },
     ],
   }, {
-    manualOverrides: { 'Battery Rack / Cabinet': { qty: 1, unitPrice: 3500 }, 'Energy Meter / CT': { qty: 0, unitPrice: 0 } },
+    manualOverrides: { 'DC Circuit Breaker': { qty: 2, unitPrice: 1750 } },
   });
   const names = built.lines.map(l => l.component);
   assert.ok(!names.includes('Installation') && names.includes('Installation & Testing'));
@@ -196,10 +197,9 @@ test('engineer lines: a line named like an automatic one replaces it (no duplica
   assert.ok(names.includes('Civil works'));
   assert.deepEqual(built.engineeringResult.balanceOfSystem.replacedByEngineer.sort(), ['Installation', 'Mounting Structure']);
   const L = byName(built.lines);
-  assert.equal(L['Battery Rack / Cabinet'].total, 3500);
-  assert.equal(L['Battery Rack / Cabinet'].flag, null, 'a completed open line loses its flag');
-  assert.equal(L['Energy Meter / CT'].total, 0, '0 and 0 = not needed');
-  assert.ok(!built.engineeringResult.balanceOfSystem.openLines.includes('Battery Rack / Cabinet'));
+  assert.equal(L['DC Circuit Breaker'].total, 3500);
+  assert.equal(L['DC Circuit Breaker'].flag, null, 'a completed open line loses its flag');
+  assert.deepEqual(built.engineeringResult.balanceOfSystem.openLines, []);
   await assert.rejects(() => build(pb, { ...fullInput(pb), balanceOfSystem: [{ component: 'Lithium Battery', unit: 'pcs', qty: 1, unitPrice: 1 }] }), /listed twice/);
 });
 
@@ -208,14 +208,14 @@ test('revision: priced by the standard stack, exported (XLSX/CSV) with every lin
   const customer = await User.create({ name: 'Hybrid Villa', email: `hv.${Date.now()}@reservia.test`, password: 'x', type: 'online' });
   const project = await CommercialProject.create({ projectCode: 'HYB-000777', name: 'Hybrid Villa', customer: customer._id, country: 'Egypt', region: REGION, category: 'Hybrid', dealNumber: 'DEAL-2026-777' });
   const revision = await revisionService.createRevision(project._id, fullInput(pb), {});
-  assert.equal(revision.boqLines.length, 21, "21 lines (the previous Hybrid BOQ had 2-3 plus typed lines)");
+  assert.equal(revision.boqLines.length, 17, '17 lines: the On-Grid and Off-Grid items of this configuration (21 before, minus 5 placeholders, plus DC protection / combiner)');
   const costed = revision.boqLines.reduce((s, l) => s + (l.total || 0), 0);
   assert.ok(revision.pricing.netExclVat > costed, 'markup and category addition on top of the cost');
   assert.equal(Math.round(revision.pricing.cogs), Math.round(costed));
   // Exports carry every line.
   const csv = await boqExport.buildCsv(revision._id, { roles: ['md'] });
   const text = typeof csv === 'string' ? csv : csv.body || csv.csv || String(csv.buffer || '');
-  for (const c of ['Battery Rack / Cabinet', 'DC Solar Cable', 'AC Distribution Board', 'Installation']) assert.ok(text.includes(c), `CSV has ${c}`);
+  for (const c of ['DC Protection / Combiner', 'DC Solar Cable', 'AC Distribution Board', 'Installation', 'Lithium Battery']) assert.ok(text.includes(c), `CSV has ${c}`);
   const xlsx = await boqExport.buildXlsx(revision._id, { roles: ['md'] });
   assert.ok((xlsx.buffer || xlsx).length > 1000);
   // ERP budget groups for the Hybrid components.
@@ -225,4 +225,36 @@ test('revision: priced by the standard stack, exported (XLSX/CSV) with every lin
   assert.ok(codes['CB-01'] > 0 && codes['PR-01'] > 0 && codes['ST-01'] > 0 && codes['BS-01'] > 0);
   // Won readiness: an unpriced (open) line blocks it.
   assert.ok(revision.boqLines.some(l => l.total == null));
+});
+
+test('Hybrid covers BOTH existing structures: every On-Grid and every Off-Grid BOQ line (from the real engines) has its Hybrid counterpart; every Hybrid line maps back', async () => {
+  const onGridEngine = require('../../services/commercial/onGridEngine');
+  const offGridEngine = require('../../services/commercial/offGridEngine');
+  const onCatalog = require('../../services/commercial/catalogData/onGridCatalog');
+  const onGrid = onGridEngine.runOnGridDesign({
+    kWp: 80, module: onCatalog.PV_MODULES.find(m => m.model === 'JKM475M-7RL3'), inverterCandidates: onCatalog.GRID_INVERTERS, structureType: 'Hangar Roof',
+    acLengthM: 20, acPricePerMOverride: 1195, country: 'Egypt', region: REGION, siteCosts: { crew: 4, days: 5, region: 'Minya - Sohag - Assiut' },
+  }, onCatalog).boq.lines.map(l => l.component);
+  const offGrid = offGridEngine.runOffGridDesign({
+    appliances: [{ qty: 10, watts: 15, hoursPerDay: 6, daytimeHours: 0 }, { qty: 1, watts: 400, hoursPerDay: 24, daytimeHours: 6 }],
+    peakSunHours: 5.5, performanceFactor: 0.8, moduleWattage: 625, moduleUnitPrice: 5375, autonomyNights: 1, depthOfDischarge: 1, systemEfficiency: 0.9,
+    batteryUnitVoltage: 51.2, batteryUnitAh: 314, batteryUnitPrice: 105000, simultaneityFactor: 1, safetyMargin: 0.25, inverterAcRatingW: 10000, maxPvInputW: 12000,
+    inverterUnitPrice: 92000, dcCablePricePerM: 51, acLengthM: 20, acCablePricePerM: 110, mc4Pairs: 4, mc4PricePerPair: 90, dcProtectionPrice: 2500,
+    mountingStructureRatePerKwp: 2200, earthingRatePerKwp: 100, miscRatePerKwp: { cableTrayPerM: 70, accessoriesPerKwp: 150 }, installationRatePerKwp: 650, transportationRatePerKwp: 500,
+    contingencyRate: 0.02, profitMarginRate: 0.1, vatRate: 0.14,
+  }).lineItems.map(l => l.component);
+  const S = boqService.HYBRID_BOQ_STRUCTURE;
+  const fromOn = new Set(Object.values(S).map(x => x.onGrid).filter(Boolean));
+  const fromOff = new Set(Object.values(S).map(x => x.offGrid).filter(Boolean));
+  for (const c of onGrid) assert.ok(fromOn.has(c), `On-Grid line "${c}" has a Hybrid counterpart`);
+  for (const c of offGrid) assert.ok(fromOff.has(c), `Off-Grid line "${c}" has a Hybrid counterpart`);
+  // A generated Hybrid BOQ contains each of them once (no duplicates of common items).
+  const pb = await seed();
+  const built = await build(pb, fullInput(pb));
+  const hybridNames = built.lines.map(l => l.component);
+  assert.equal(new Set(hybridNames).size, hybridNames.length);
+  for (const c of hybridNames) assert.ok(S[c], `Hybrid line "${c}" comes from the On-Grid or Off-Grid structure`);
+  const covered = new Set(hybridNames.flatMap(c => [S[c].onGrid, S[c].offGrid]).filter(Boolean));
+  for (const c of offGrid) assert.ok(covered.has(c), `this Hybrid BOQ includes the Off-Grid item "${c}"`);
+  for (const c of onGrid.filter(x => !['Travel & Accommodation', 'AC Cable Lugs'].includes(x))) assert.ok(covered.has(c), `this Hybrid BOQ includes the On-Grid item "${c}"`);
 });

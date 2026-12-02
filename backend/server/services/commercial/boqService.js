@@ -457,10 +457,17 @@ function buildPumpingBoqLines({ pump, motor, module_, strings, dcCable, submersi
  *     A single-phase inverter is NOT sized with the three-phase tables - its AC lines are listed for the
  *     engineer instead.
  *   Site: travel / accommodation and site personnel from crew x days (same as On-Grid).
- * The battery / backup side has no approved rule anywhere, so its lines (battery DC cable, battery
- * protection, battery rack, backup load board and changeover, energy meter / CT) are LISTED, without a
- * quantity or price, for the engineer to complete on the BOQ tab (0 and 0 when not needed) - the same
- * convention as the On-Grid DC circuit breaker; an unpriced line blocks Won until it is completed.
+ * 2 Dec 2026 (rebuild): the Hybrid BOQ is the UNION of the existing On-Grid BOQ (On_Grid.xlsx "BOQ
+ * On-Grid Design", onGridEngine.js) and Off-Grid BOQ (Off_Grid.xlsx "BOQ", offGridEngine.js) item
+ * definitions, each common item once (HYBRID_BOQ_STRUCTURE below says where every line comes from):
+ *   both     - PV modules, inverter (-> hybrid inverter), mounting, DC cable, AC cable, MC4, cable tray,
+ *              earthing, accessories (Off-Grid "Miscellaneous"), installation, transportation
+ *   Off-Grid - battery bank (-> lithium battery), DC protection / combiner (one set at the rate input,
+ *              exactly as Off-Grid prices it)
+ *   On-Grid  - AC circuit breaker, DC circuit breaker (manual line), AC distribution board, travel and
+ *              site personnel
+ * Items in neither workbook are not added automatically; the engineer adds them with "Add BOQ line"
+ * (Price Book item with supplier comparison, or a typed cost) or as a balance-of-system line.
  * Prices come from the Price Book (supplier comparison included); an item without a usable price is
  * never taken as 0. Engineer-typed balance-of-system lines are kept; one named like an automatic line
  * (same name, or starting with it) REPLACES it (never both). Feasibility is not calculated for Hybrid.
@@ -472,15 +479,27 @@ const HYBRID_PICKS = [
 ];
 const MAX_HYBRID_BOS_LINES = 30;
 const HYBRID_STRUCTURE_TYPES = ['Rooftop', 'Ground Mounted', 'Hangar Roof'];
-const HYBRID_OPEN_FLAG = 'No approved Hybrid rule for this line - enter its quantity and unit price on the BOQ tab (0 and 0 if it is not needed).';
-// The battery / backup equipment of a hybrid system (no approved rule - listed, never priced automatically).
-const HYBRID_STORAGE_LINES = [
-  { component: 'Battery DC Cable & Lugs', description: 'Battery-to-inverter DC cable and lugs - size to the battery charge/discharge current', unit: 'set' },
-  { component: 'Battery DC Protection', description: 'Battery DC breaker / fuse and isolator between the battery and the hybrid inverter', unit: 'set' },
-  { component: 'Battery Rack / Cabinet', description: 'Rack or cabinet for the lithium battery modules', unit: 'pcs' },
-  { component: 'Backup Load Board & Changeover', description: 'Critical (backup / EPS) load distribution board and changeover between grid and backup supply', unit: 'set' },
-  { component: 'Energy Meter / CT', description: 'Grid-side energy meter / current transformers for the hybrid inverter (export limit and monitoring)', unit: 'set' },
-];
+/** Where each Hybrid BOQ line comes from (reported on engineeringResult.structure; tested against both engines). */
+const HYBRID_BOQ_STRUCTURE = {
+  'Solar PV Modules': { onGrid: 'PV Modules', offGrid: 'Solar PV Modules' },
+  'Hybrid Inverter': { onGrid: 'Solar Inverters', offGrid: 'Off-Grid Inverter' },
+  'Lithium Battery': { offGrid: 'Battery Bank' },
+  'DC Solar Cable': { onGrid: 'DC Solar Cable', offGrid: 'DC Cables' },
+  'Mounting Structure': { onGrid: 'Mounting Structure', offGrid: 'Mounting Structure' },
+  'MC4 Connectors': { onGrid: 'MC4 Connectors', offGrid: 'MC4 Connectors' },
+  'DC Circuit Breaker': { onGrid: 'DC Circuit Breaker' },
+  'DC Protection / Combiner': { offGrid: 'DC Protection / Combiner' },
+  'AC Circuit Breaker': { onGrid: 'AC Circuit Breaker' },
+  'AC Cable': { onGrid: 'AC Cable', offGrid: 'AC Cables' },
+  'Cable Tray': { onGrid: 'Cable Tray', offGrid: 'Cable Trays' },
+  'AC Distribution Board': { onGrid: 'AC Distribution Board' },
+  Earthing: { onGrid: 'Earthing', offGrid: 'Earthing System' },
+  Accessories: { onGrid: 'Accessories', offGrid: 'Miscellaneous' },
+  Installation: { onGrid: 'Installation', offGrid: 'Installation & Testing' },
+  Transportation: { onGrid: 'Transportation', offGrid: 'Transportation' },
+  'Travel & Accommodation': { onGrid: 'Travel & Accommodation' },
+  'Site Personnel Allowance': { onGrid: 'Site Personnel Allowance' },
+};
 
 function positiveQty(v) {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
@@ -567,6 +586,11 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
       auto.push({ component: 'MC4 Connectors', description: mc4.rule === 'modulePairs' ? 'MC4 PV Connector pairs - ceil(modules / 2)' : `MC4 PV Connector - ${strings} strings x 2 + 4`, unit: mc4.unit, qty: mc4.quantity, unitPrice: mc4.unitPrice, total: mc4.totalCost });
     }
     auto.push({ component: onGrid.DC_BREAKER_COMPONENT, description: 'DC circuit breaker', matchText: 'DC circuit breaker', unit: 'pcs', qty: null, unitPrice: null, total: null, flag: onGrid.DC_BREAKER_FLAG, placeholder: true });
+    // Off-Grid BOQ line 8 (Off_Grid.xlsx BOQ, offGridEngine.js): DC protection / combiner, one set at the
+    // DC protection price input - the same definition Off-Grid uses.
+    const dcProtectionPrice = positiveQty(ei.dcProtectionPrice);
+    if (dcProtectionPrice) auto.push({ component: 'DC Protection / Combiner', description: 'DC protection and combiner (Off-Grid BOQ item) - one set', unit: 'set', qty: 1, unitPrice: dcProtectionPrice, total: dcProtectionPrice });
+    else open('DC Protection / Combiner', 'DC protection and combiner (Off-Grid BOQ item) - one set', 'set', 'Enter the DC protection / combiner price on the Engineering Input tab (Off-Grid BOQ item, one set), or 0 and 0 on the BOQ tab if not needed.');
   }
 
   // ---- AC side (each inverter on its own breaker-protected circuit, as On-Grid)
@@ -614,8 +638,6 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
     open('AC Distribution Board', 'AC distribution board', 'pcs', 'No PV array: the board is chosen by PV kWp - enter it on the BOQ tab.');
   }
 
-  // ---- Battery / backup side (no approved rule - listed for the engineer)
-  for (const l of HYBRID_STORAGE_LINES) open(l.component, l.description, l.unit, HYBRID_OPEN_FLAG);
 
   // ---- Per-kWp works, installation and transport (PV kWp, as On-Grid)
   const isEgypt = country === 'Egypt';
@@ -677,7 +699,8 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   return {
     engineeringResult: {
       method: 'manual-selection',
-      sizingNote: 'The hybrid inverter, lithium battery and PV modules are selected manually (no approved Hybrid sizing rule). The PV-side and AC-side balance of system, installation and transport are derived from those selections with the On-Grid rules (Price Book, Rates matrix, Pricing Configuration); battery and backup lines have no approved rule and are listed for the engineer to complete on the BOQ tab.',
+      sizingNote: 'The hybrid inverter, lithium battery and PV modules are selected manually (no approved Hybrid sizing rule). The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once); the balance of system is derived from the selections with the existing rules (Price Book, Rates matrix, Pricing Configuration, Off-Grid DC protection rate).',
+      structure: Object.fromEntries(finalLines.map(l => [l.component, HYBRID_BOQ_STRUCTURE[l.component] || { engineer: true }])),
       feasibilityNote: 'Feasibility (payback / savings) is not calculated for Hybrid systems until the Hybrid rules are approved.',
       inverter: { key: inv.item.key, qty: inv.qty, ratedKw: invKw, totalKw: invKw > 0 ? invKw * inv.qty : null, acPhases },
       battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null },
@@ -785,4 +808,4 @@ async function verifyAcCableSizing(revision, project) {
   return { applicable: true, ok: !problems.length, problems };
 }
 
-module.exports = { buildBoq, runHybrid, priceBoq,computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };
+module.exports = { HYBRID_BOQ_STRUCTURE, buildBoq, runHybrid, priceBoq,computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };

@@ -46,6 +46,9 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
   const [acLengthM, setAcLengthM] = useState<number | "">((input.acLengthM as number) || "");
   const [siteCrew, setSiteCrew] = useState<number | "">((input.siteCrew as number) || "");
   const [siteDays, setSiteDays] = useState<number | "">((input.siteDays as number) || "");
+  // Off-Grid BOQ item "DC Protection / Combiner" (one set at this price, as Off-Grid prices it). A new
+  // revision starts at the Off-Grid default 2,500; a stored one keeps its value (blank = listed on the BOQ tab).
+  const [dcProtectionPrice, setDcProtectionPrice] = useState<number | "">(revision ? ((input.dcProtectionPrice as number) || "") : ((input.dcProtectionPrice as number) || 2500));
   const [bos, setBos] = useState<BosLine[]>(((input.balanceOfSystem as BosLine[]) || []).map((l) => ({ component: l.component || "", unit: l.unit || "lot", qty: l.qty ?? "", unitPrice: l.unitPrice ?? "" })));
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
@@ -73,6 +76,7 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
         ...(acPhases ? { acPhases: Number(acPhases) } : {}),
         ...(Number(acLengthM) > 0 ? { acLengthM: Number(acLengthM) } : {}),
         ...(Number(siteCrew) > 0 && Number(siteDays) > 0 ? { siteCrew: Number(siteCrew), siteDays: Number(siteDays) } : {}),
+        ...(Number(dcProtectionPrice) > 0 ? { dcProtectionPrice: Number(dcProtectionPrice) } : {}),
         balanceOfSystem: bos.filter((l) => l.component.trim()).map((l) => ({ component: l.component.trim(), unit: l.unit || "lot", qty: Number(l.qty), unitPrice: Number(l.unitPrice) })),
       };
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
@@ -87,8 +91,8 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
     <div className="flex flex-col gap-4" data-testid="hybrid-form">
       <Alert color="blue" variant="light">
         {translate(
-          "Hybrid sizing rules are not approved yet. Select the hybrid inverter, lithium battery and PV modules manually from the Price Book and enter their quantities. The rest of the BOQ (PV cable, mounting, MC4, AC breaker and cable, cable tray, distribution board, earthing, accessories, installation, transport) is derived from them with the On-Grid rules; battery and backup lines with no rule are listed on the BOQ tab for you to complete. Feasibility is not calculated.",
-          "لم يتم اعتماد قواعد تصميم الأنظمة الهجينة بعد. اختر العاكس الهجين وبطارية الليثيوم والألواح يدوياً من قائمة الأسعار وأدخل الكميات. يُحسب باقي جدول الكميات (كابل الألواح والهياكل وموصلات MC4 وقاطع وكابل التيار المتردد ومجرى الكابلات ولوحة التوزيع والتأريض والملحقات والتركيب والنقل) منها بقواعد الأنظمة المتصلة بالشبكة؛ وتُدرج بنود البطاريات والطاقة الاحتياطية التي ليس لها قاعدة في تبويب جدول الكميات لتكملها. لا يتم حساب الجدوى."
+          "Hybrid sizing rules are not approved yet. Select the hybrid inverter, lithium battery and PV modules manually from the Price Book and enter their quantities. The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once): PV cable, mounting, MC4, DC breaker, DC protection / combiner, AC breaker and cable, cable tray, distribution board, earthing, accessories, installation, transport and site personnel are derived from your selections with the existing rules. Add any other item with 'Add BOQ line' on the BOQ tab. Feasibility is not calculated.",
+          "لم يتم اعتماد قواعد تصميم الأنظمة الهجينة بعد. اختر العاكس الهجين وبطارية الليثيوم والألواح يدوياً من قائمة الأسعار وأدخل الكميات. يجمع جدول الكميات بنود الأنظمة المتصلة بالشبكة والمنفصلة عنها (كل بند مشترك مرة واحدة): تُحسب كابلات الألواح والهياكل وموصلات MC4 وقاطع التيار المستمر والحماية / المجمّع وقاطع وكابل التيار المتردد ومجرى الكابلات ولوحة التوزيع والتأريض والملحقات والتركيب والنقل وبدل الطاقم من اختياراتك بالقواعد الحالية. أضف أي بند آخر من 'إضافة بند' في تبويب جدول الكميات. لا يتم حساب الجدوى."
         )}
       </Alert>
 
@@ -121,6 +125,17 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
           <NumberInput label={translate("AC cable route length (m)", "طول مسار كابل التيار المتردد (م)")} value={acLengthM} onChange={(v) => setAcLengthM(v === "" ? "" : Number(v))} min={1} />
           <NumberInput label={translate("Crew size", "عدد الطاقم")} value={siteCrew} onChange={(v) => setSiteCrew(v === "" ? "" : Number(v))} min={0} allowDecimal={false} />
           <NumberInput label={translate("Days on site", "أيام العمل بالموقع")} value={siteDays} onChange={(v) => setSiteDays(v === "" ? "" : Number(v))} min={0} allowDecimal={false} />
+          {showMoney && (
+            <NumberInput
+              label={translate("DC protection / combiner price (one set)", "سعر الحماية / المجمّع للتيار المستمر (مجموعة واحدة)")}
+              description={translate("Off-Grid BOQ item", "بند من جدول كميات الأنظمة المنفصلة")}
+              value={dcProtectionPrice}
+              onChange={(v) => setDcProtectionPrice(v === "" ? "" : Number(v))}
+              min={0}
+              disabled={!canEditCosts}
+              data-testid="hybrid-dc-protection-price"
+            />
+          )}
         </div>
         <p className="mt-2 text-xs text-gray-500">
           {translate(

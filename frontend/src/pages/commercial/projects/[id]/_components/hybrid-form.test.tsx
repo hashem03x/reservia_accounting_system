@@ -94,4 +94,30 @@ describe("Hybrid engineering form (manual Price Book selection)", () => {
     await waitFor(() => expect(sent()).toBeTruthy());
     expect(sent()!.engineeringInput).toEqual(input);
   });
+
+  it("Off-Grid BOQ item DC protection / combiner: a cost editor sends its price (new revision starts at 2,500); a selling-only role neither sees nor sends it", async () => {
+    const input = { hybridInverterKey: INV[0].key, hybridInverterQty: 1, batteryKey: BAT[0].key, batteryQty: 2, dcProtectionPrice: 3200, balanceOfSystem: [] };
+    wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
+    await materialsLoaded();
+    expect((screen.getByTestId("hybrid-dc-protection-price") as HTMLInputElement).value).toMatch(/3,?200/);
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
+    await waitFor(() => expect(sent()).toBeTruthy());
+    expect(sent()!.engineeringInput.dcProtectionPrice).toBe(3200);
+    cleanup();
+    privateRequestMock.mockClear();
+
+    wrap(<HybridForm project={project} revision={null} onSaved={() => {}} />);
+    await materialsLoaded();
+    expect((screen.getByTestId("hybrid-dc-protection-price") as HTMLInputElement).value).toMatch(/2,?500/);
+    cleanup();
+    privateRequestMock.mockClear();
+
+    Object.assign(access, { canSeeCosts: false, canEditCosts: false, canSeePricing: true });
+    wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
+    await materialsLoaded();
+    expect(screen.queryByTestId("hybrid-dc-protection-price")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
+    await waitFor(() => expect(sent()).toBeTruthy());
+    expect(sent()!.engineeringInput.dcProtectionPrice).toBeUndefined();
+  });
 });
