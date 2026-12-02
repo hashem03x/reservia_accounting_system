@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useState } from "react";
 import dayjs from "dayjs";
 import errorMessage from "@/utils/helpers/error-message";
+import { notifyError, notifySuccess } from "@/utils/helpers/notifiers";
 import { Alert, Badge, Button, Modal, NumberInput, Select, Switch, Table, Textarea } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
@@ -221,12 +222,18 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
     setSaveError("");
     setSaved("");
     try {
-      await privateRequest({ url: `commercial/revisions/${project.revision._id}`, method: "PATCH", data: { engineeringInput: project.revision.engineeringInput || {}, applyCurrentConfig: true }, language });
-      setSaved(translate("The current revision was re-priced with this project's configuration.", "أُعيد تسعير النسخة الحالية بإعدادات هذا المشروع."));
+      // Re-prices the STORED BOQ (costs as they are) with this project's configuration - works for every
+      // revision, also one whose Price Book items have since been removed (no engineering recalculation).
+      await privateRequest({ url: `commercial/revisions/${project.revision._id}/apply-pricing-config`, method: "POST", data: {}, language });
+      const msg = translate("The current revision was re-priced with this project's configuration.", "أُعيد تسعير النسخة الحالية بإعدادات هذا المشروع.");
+      setSaved(msg);
+      // A notification too: the project page reloads after a re-price, which remounts this tab.
+      notifySuccess({ language, message: msg });
       setRepriceOpen(false);
       project.onRepriced?.();
     } catch (e) {
       setSaveError(errorMessage(e));
+      notifyError({ language, message: errorMessage(e) });
     } finally {
       setRepricing(false);
     }
@@ -302,7 +309,7 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
           <Modal opened={repriceOpen} onClose={() => setRepriceOpen(false)} title={translate("Re-price the current revision?", "إعادة تسعير النسخة الحالية؟")}>
             <p className="text-sm text-gray-600">
               {translate(
-                "The current revision is recalculated with this project's configuration (levers, VAT and settings). Its approvals follow the usual re-approval rule. Issued proposals are not changed.",
+                "The current revision's BOQ is re-priced with this project's configuration (levers, pricing method, VAT): costs, quantities and each line's category addition and discount stay as they are - nothing is recalculated from the engineering inputs. Sign-offs follow the usual re-approval rule. A revision already issued to the client is not changed.",
                 "تُعاد حسابات النسخة الحالية بإعدادات هذا المشروع. تتبع الموافقات قاعدة إعادة الموافقة المعتادة. العروض الصادرة لا تتغير."
               )}
             </p>

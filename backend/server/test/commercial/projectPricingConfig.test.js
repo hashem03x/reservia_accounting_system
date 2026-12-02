@@ -184,6 +184,34 @@ test('Test 6 - existing revisions are never re-priced by a configuration change;
   assert.deepEqual([applied.pricing.profitPct, applied.pricing.overheadPct], [0.25, 0.2]);
 });
 
+test('re-price with the project Pricing Config works for a project created BEFORE it (v12 revision, Price Book items since removed): stored BOQ re-priced with the project levers and the GP method; never for another role or an issued revision', async () => {
+  // A deal priced on the v12 configuration, as the projects created before this feature were.
+  await PricingConfig.create({ key: 'default', version: 12, levers: { overheadPct: 0.32, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.075, engineeringIncentivePct: 0.015, categoryAdditionPct: 0, discountPct: 0 }, salesLimits: { categoryAdditionDefaultPct: 0 }, note: 'v12' });
+  const { A, input } = await seed();
+  const rev = await revisionService.createRevision(A._id, input, {});
+  assert.equal(rev.pricing.pricingMethod, 'pool');
+  const storedLines = rev.boqLines.map(l => [l.component, l.qty, l.total]);
+  await cfg.updateConfig({ note: 'v13', pricingMethod: 'gp', levers: { overheadPct: 0.36, salesBonusPct: 0.08, engineeringIncentivePct: 0.02 } }, md());
+  // Its Price Book items no longer exist: the full engineering recalculation refuses (the bug).
+  await MaterialItem.deleteMany({});
+  await assert.rejects(() => revisionService.recomputeCurrentRevision(rev._id, input, { applyCurrentConfig: true }), /Price Book/);
+  // The project's own configuration, then re-price.
+  await projectSave(A, { levers: { profitPct: 0.2 } });
+  await assert.rejects(() => revisionService.applyPricingConfig(rev._id, { roles: ['bdm'] }), /for the MD/);
+  const out = await revisionService.applyPricingConfig(rev._id, { roles: ['md'], userName: 'Mona MD' });
+  assert.deepEqual([out.pricing.pricingMethod, out.pricing.overheadPct, out.pricing.profitPct, out.pricing.salesBonusPct], ['gp', 0.36, 0.2, 0.08]);
+  assert.deepEqual(out.boqLines.map(l => [l.component, l.qty, l.total]), storedLines, 'costs and quantities exactly as stored');
+  const m = (0.36 + 0.02 + 0.2) / (1 - 0.08 - 0.02);
+  assert.ok(Math.abs(out.pricing.netExclVat - out.pricing.cogs * (1 + m)) < 0.01, 'net = COGS x (1 + m)');
+  assert.ok(Math.abs(out.pricing.salesBonusAmt - 0.08 * out.pricing.grossProfit) < 1e-6);
+  assert.deepEqual([out.pricingConfigApplied.configVersion, out.pricingConfigApplied.projectConfigVersion, out.pricingConfigApplied.pricingMethod, out.pricingConfigApplied.source], [13, 1, 'gp', 'config']);
+  const saved = await CommercialRevision.findById(rev._id).lean();
+  assert.equal(saved.pricing.pricingMethod, 'gp');
+  // An issued revision never changes.
+  await mongoose.connection.db.collection('commercialproposals').insertOne({ revision: rev._id, project: A._id, version: 1 });
+  await assert.rejects(() => revisionService.applyPricingConfig(rev._id, { roles: ['md'] }), /already issued to the client/);
+});
+
 test('validation: the global rules apply to a project change; a reason is required; nothing changed is not a new version', async () => {
   const { A } = await seed();
   await assert.rejects(() => projectSave(A, { levers: { profitPct: 0.9 } }), /profitPct must be a percentage between 0% and 50%/);

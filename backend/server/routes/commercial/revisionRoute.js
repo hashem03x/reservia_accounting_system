@@ -16,6 +16,8 @@ router.get('/:id/pricing-breakdown', requireCommercialRole('md'), revisionContro
 router.patch('/:id', requireActiveProject('revision'), revisionController.recomputeRevision);
 // Part A3: per-line category addition % and discount %.
 router.patch('/:id/line-pricing', requireActiveProject('revision'), revisionController.setLinePricing);
+// Project Pricing Config tab: re-price the current revision's stored BOQ with the project's configuration (MD only).
+router.post('/:id/apply-pricing-config', requireCommercialRole('md'), requireActiveProject('revision'), revisionController.applyPricingConfig);
 // A4: Refresh prices (AUTO lines re-priced, quantities kept).
 router.post('/:id/refresh-prices', requireActiveProject('revision'), revisionController.refreshPrices);
 router.post('/project/:projectId', requireActiveProject('project'), revisionController.createRevisionForProject);

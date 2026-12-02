@@ -665,6 +665,88 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
 }
 
 /**
+ * Project Pricing Config tab - "Re-price the current revision with this configuration" (3 Dec 2026).
+ * Re-prices the revision's STORED BOQ lines - their costs, quantities and per-line category addition /
+ * discount exactly as they are - with the project's current Pricing Config (global + the project's
+ * overrides): its levers, its pricing method (Config v13 GP method), its VAT and discount authority.
+ * Nothing is recalculated from the engineering inputs or re-read from the Price Book, so it works for
+ * a revision of ANY version, including deals whose Price Book items have since been removed (the full
+ * engineering recalculation refuses those: "... is not in the Price Book"). Sign-offs reset like any
+ * price change. A superseded, Won or already-issued revision never changes - start a new revision.
+ */
+async function applyPricingConfig(revisionId, { roles = [], userId = null, userName = null } = {}) {
+  if (!(roles || []).includes('md')) throw new ApiError('Re-pricing with the project Pricing Config is for the MD.', 403);
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  // eslint-disable-next-line global-require
+  const CommercialProposal = require('../../models/commercial/commercialProposalModel');
+  if (await CommercialProposal.exists({ revision: revision._id })) {
+    throw new ApiError(`Revision ${revision.revisionNumber} was already issued to the client - it never changes. Create a new revision to price it again.`, 400);
+  }
+  if (!(revision.boqLines || []).length || revision.boqTotal == null) throw new ApiError('This revision has no priced BOQ to re-price - calculate it first.', 400);
+
+  const project = revision.project;
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
+  const levers = { ...pricingConfigService.leversFor(config, project.category), pricingMethod: config.pricingMethod };
+  const vatPct = resolveVat({ project, config, pricingOverrides: {}, revision: null });
+  const lines = revision.boqLines.map(l => (typeof l.toObject === 'function' ? l.toObject() : { ...l }));
+  // Each line keeps its own category addition / discount (a legacy revision's revision-level values seed them).
+  const seeded = withLineLevers(lines, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 });
+  const repriced = withLineSelling(seeded, levers);
+  const pricing = boqService.priceBoq({
+    boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct, levers,
+    discountAuthorityPct: config.discountAuthorityPct, lines: repriced,
+  });
+  const { feasibility, dieselComparison } = boqService.computeFeasibility({
+    category: project.category, engineeringInput: revision.engineeringInput || {}, pricing, boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null,
+    engineeringResult: revision.engineeringResult, engineSettings: revision.engineSettingsApplied || null, region: project.region,
+  });
+
+  const before = revision.toObject();
+  revision.boqLines = repriced;
+  revision.pricing = pricing;
+  revision.pricingConfigApplied = {
+    configVersion: config.version,
+    projectConfigVersion: config.scope?.projectVersion || null,
+    pricingMethod: config.pricingMethod,
+    appliedAt: new Date(),
+    source: 'config',
+    levers: pricingConfigService.leversFor(config, project.category),
+    vatPct,
+    discountAuthorityPct: config.discountAuthorityPct,
+  };
+  revision.mdRequired = computeMdRequired(pricing.netExclVat);
+  revision.feasibility = feasibility || null;
+  revision.dieselComparison = dieselComparison || null;
+  revision.markModified('feasibility');
+  revision.approvalBasis = fingerprints(revision);
+  let resets = [];
+  const priceMoved = Math.abs((before.pricing?.netExclVat ?? 0) - (pricing.netExclVat ?? 0)) > 0.005;
+  if (revision.approvalWorkflow !== 3) {
+    if (priceMoved) await resetSignedStages(revision, 'the revision was re-priced with the project Pricing Config after sign-off.', { userId });
+  } else if (priceMoved) {
+    const after = revision.approvalBasis;
+    resets = invalidateForChanges(revision, { technical: after.technical, customer: after.customer, commercial: null }, after, { userId, userName, role: 'md' });
+  }
+  revision.releaseStatus = computeReleaseStatus(revision);
+  revision.markModified('boqLines');
+  revision.markModified('pricingConfigApplied');
+  await revision.save();
+  await recordResets(revision, resets);
+  await syncProjectRollups(revision);
+  revision.$locals.recalcSummary = {
+    ...recalcSummary(before, revision.toObject()),
+    repricedWithConfig: { configVersion: config.version, projectConfigVersion: config.scope?.projectVersion || null, pricingMethod: config.pricingMethod },
+    belowCostLines: repriced.filter(l => l.belowCost).map(l => l.component),
+    approvalsReset: resets.map(r => r.stage),
+    workflowStatus: workflowStatus(revision),
+  };
+  return revision;
+}
+
+/**
  * A4 "Refresh prices" (BOQ tab): re-applies the price rule to the AUTO lines and keeps every
  * quantity - each Price Book line re-reads its item's current valid price, and simple rated items
  * take the lowest valid supplier price among equivalent items (equivalentPricing.js). OVERRIDE lines
@@ -843,4 +925,4 @@ async function setItemPick(revisionId, component, pick, { roles = [], userId = n
   return recomputeCurrentRevision(revisionId, null, { userId, roles, itemPicks: picks, manualOverrides: { [component]: null } });
 }
 
-module.exports = { addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
+module.exports = { applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };

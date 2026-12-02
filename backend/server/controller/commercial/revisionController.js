@@ -180,6 +180,19 @@ exports.refreshPrices = asyncHandler(async (req, res) => {
  * .boqMarkup). Re-prices the revision in place, resets its sign-offs, and answers with the revision
  * shaped for the caller's role - the Technical Engineer gets the percentages back, never a selling price.
  */
+/**
+ * Project Pricing Config tab: POST /commercial/revisions/:id/apply-pricing-config - re-prices the
+ * current revision's stored BOQ with the project's Pricing Config (revisionService.applyPricingConfig).
+ * MD only (route + service).
+ */
+exports.applyPricingConfig = asyncHandler(async (req, res) => {
+  const revision = await revisionService.applyPricingConfig(req.params.id, { roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null });
+  const summary = revision.$locals.recalcSummary || {};
+  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  data.recalcSummary = summary;
+  res.status(200).json(apiResponse('Revision re-priced with the project Pricing Config', true, data));
+});
+
 exports.setLinePricing = asyncHandler(async (req, res) => {
   const lines = req.body && Array.isArray(req.body.lines) ? req.body.lines : null;
   const current = await CommercialRevision.findById(req.params.id).select('project').populate({ path: 'project', select: 'category' });
