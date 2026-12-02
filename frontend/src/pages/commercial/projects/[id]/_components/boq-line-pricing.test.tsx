@@ -6,9 +6,10 @@ import { SystemAccessContext } from "@/context/SystemAccessContext";
 import BoqTab from "./boq-tab";
 import { BoqLine, CommercialProject, CommercialRevision } from "@/types/commercial";
 
-// Part A3 (30 Nov 2026): category addition % and discount % on each BOQ line, the selling columns and
-// the price summary under the BOQ (selling roles only - never the Technical Engineer). Only the network
-// seam is mocked.
+// Part A3 (30 Nov 2026): category addition % and discount % on each BOQ line and the price summary
+// under the BOQ (selling roles only - never the Technical Engineer). 3 Dec 2026 (MD): the BOQ table has
+// no selling columns ("Price after category addition" / "Price after discount") - the prices are in the
+// summary and on the MD's Pricing tab. Only the network seam is mocked.
 const privateRequestMock = vi.fn();
 vi.mock("@/hooks/usePrivateRequest", () => ({ default: () => privateRequestMock }));
 vi.mock("../../../_shared/recalcNotice", () => ({ notifyRecalculated: vi.fn(), newRequestId: () => "req-1" }));
@@ -43,10 +44,10 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("BOQ per-line pricing (Part A3)", () => {
-  it("selling roles see the line selling figures, a below-cost flag and the price summary", () => {
+  it("selling roles see a below-cost flag on the line (Final Line Total) and the price summary - no selling columns in the table", () => {
     renderTab(revision([line({}), line({ component: "Inverter", lineNo: 2, total: 2000, discountPct: 0.5, lineSellingTotal: 1300, belowCost: true })]), "sales");
-    expect(screen.getAllByTestId("boq-line-selling-total")[0].textContent).toContain("14,792.9");
-    expect(screen.getByTestId("boq-line-below-cost")).toBeTruthy();
+    expect(screen.queryByTestId("boq-line-selling-total")).toBeNull();
+    expect(screen.getByTestId("boq-line-below-cost").closest("[data-testid='boq-line-final-total']")).toBeTruthy();
     expect(screen.getByTestId("boq-price-summary").textContent).toContain("16,000");
     expect(screen.getByTestId("boq-below-cost").textContent).toContain("Inverter");
     expect((screen.getAllByTestId("boq-line-category-addition")[0] as HTMLInputElement).value).toBe("19%");
@@ -68,33 +69,28 @@ describe("BOQ per-line pricing (Part A3)", () => {
     expect(call?.[0]).toMatchObject({ url: "commercial/revisions/r1/line-pricing", method: "PATCH", data: { lines: [{ component: "PV Modules", categoryAdditionPct: 0.1, discountPct: 0.05 }] } });
   });
 
-  it("1 Dec 2026: the two selling columns - price after category addition, then after discount (final); an old line derives the first from its discount", () => {
+  it("3 Dec 2026: the BOQ table has no selling columns, also for the MD (Price after category addition / Price after discount removed); the totals row has no selling cells", () => {
     renderTab(revision([line({ discountPct: 0.1, lineSellingTotal: 13313.61, unitSellingPrice: 1331.361, lineAfterCategoryAddition: 14792.9, unitAfterCategoryAddition: 1479.29 }), line({ component: "Inverter", lineNo: 2, discountPct: 0.2, lineSellingTotal: 800, unitSellingPrice: 80 })]), "md");
-    expect(screen.getByText("Price after category addition")).toBeTruthy();
-    expect(screen.getByText("Price after discount")).toBeTruthy();
-    const ca = screen.getAllByTestId("boq-line-after-category-addition");
-    const fin = screen.getAllByTestId("boq-line-selling-total");
-    expect(ca[0].textContent).toContain("14,792.9");
-    expect(fin[0].textContent).toContain("13,313.61");
-    expect(ca[1].textContent).toContain("1,000"); // 800 / (1 - 20%)
-    expect(fin[1].textContent).toContain("800");
-    expect(screen.getByTestId("boq-after-category-addition-total").textContent).toContain("15,792.9");
+    expect(screen.queryByText("Price after category addition")).toBeNull();
+    expect(screen.queryByText("Price after discount")).toBeNull();
+    for (const id of ["boq-line-after-category-addition", "boq-line-selling-total", "boq-line-unit-selling", "boq-after-category-addition-total", "boq-selling-total"]) expect(screen.queryByTestId(id)).toBeNull();
+    // The cost columns and the Final Line Total stay; the net price is in the summary.
+    expect(screen.getAllByTestId("boq-line-final-total")).toHaveLength(2);
+    expect(screen.getByTestId("boq-total").textContent).toContain("12,000");
+    expect(screen.getByTestId("boq-summary-net").textContent).toContain("16,000");
   });
 
-  it("2 Dec 2026: an unsaved discount is previewed on the LINE COST (not the marked-up price), in the selling and Final Line Total columns; Recalculate waits until it is saved or discarded", () => {
+  it("2 Dec 2026: an unsaved discount is previewed on the LINE COST in the Final Line Total column; Recalculate waits until it is saved or discarded", () => {
     renderTab(revision([line({ lineAfterCategoryAddition: 14792.9 })]), "md");
     // Final Line Total = line total + category addition - discount = 10,000 + 19% x 10,000 - 0
     expect(screen.getByTestId("boq-line-final-total").textContent).toContain("11,900");
     fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "10" } });
-    // 10% of the 10,000 line cost comes off: 14,792.9 - 1,000 (never 10% of the marked-up 14,792.9)
-    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("13,792.9");
+    // 10% of the 10,000 line cost comes off (never 10% of a marked-up price).
     expect(screen.getByTestId("boq-line-final-total").textContent).toContain("10,900");
     expect(screen.getByTestId("boq-final-lines-total").textContent).toContain("10,900");
-    expect(screen.getByTestId("boq-line-after-category-addition").textContent).toContain("14,792.9");
-    expect(screen.getByTestId("boq-line-selling-unsaved")).toBeTruthy();
     expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByTestId("boq-discard-line-pricing"));
-    expect(screen.getByTestId("boq-line-selling-total").textContent).toContain("14,792.9");
+    expect(screen.getByTestId("boq-line-final-total").textContent).toContain("11,900");
     expect((screen.getByTestId("boq-recalculate") as HTMLButtonElement).disabled).toBe(false);
   });
 
