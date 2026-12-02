@@ -31,13 +31,16 @@ const ERP_COST_LEVERS: { key: keyof ErpCostAccountCodes; en: string; ar: string 
   { key: "engineeringIncentive", en: "Engineering incentive", ar: "حافز الهندسة" },
 ];
 
-const LEVERS: { key: keyof PricingLevers; en: string; ar: string; hint: string }[] = [
+// Config v13 ("GP, Bonus and EBITDA Pricing"): overhead, contingency and profit are a % of COGS; the
+// sales bonus and the engineering incentive a % of GP (net - COGS) - of the markup pool on a record
+// still on the v12 method; category addition and discount a % of each line's cost.
+const LEVERS: { key: keyof PricingLevers; en: string; ar: string; hint: string; gpHint?: string }[] = [
   { key: "overheadPct", en: "Overhead", ar: "المصروفات العامة", hint: "% of COGS" },
   { key: "contingencyPct", en: "Contingency", ar: "الاحتياطي", hint: "% of COGS" },
   { key: "profitPct", en: "Profit", ar: "الربح", hint: "% of COGS" },
-  { key: "salesBonusPct", en: "Sales bonus", ar: "مكافأة المبيعات", hint: "% of the markup pool" },
-  { key: "engineeringIncentivePct", en: "Engineering incentive", ar: "حافز الهندسة", hint: "% of the markup pool" },
-  { key: "categoryAdditionPct", en: "Category addition", ar: "إضافة الفئة", hint: "% of the line cost" },
+  { key: "salesBonusPct", en: "Sales bonus", ar: "مكافأة المبيعات", hint: "% of the markup pool (v12 method)", gpHint: "% of GP (net - COGS)" },
+  { key: "engineeringIncentivePct", en: "Engineering incentive", ar: "حافز الهندسة", hint: "% of the markup pool (v12 method)", gpHint: "% of GP (net - COGS)" },
+  { key: "categoryAdditionPct", en: "Category addition", ar: "إضافة الفئة", hint: "% of the line cost (default per line)" },
   { key: "discountPct", en: "Discount", ar: "الخصم", hint: "% of the line cost" },
 ];
 
@@ -107,6 +110,10 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
   const [resetting, setResetting] = useState(false);
   const [repriceOpen, setRepriceOpen] = useState(false);
   const [repricing, setRepricing] = useState(false);
+  // "Resulting GP % with no category addition or discount" - computed by the backend pricing service
+  // (POST commercial/pricing-config/preview) for the values being edited; never a formula here.
+  const [preview, setPreview] = useState<{ markupMultiplier: number | null; resultingGpPct: number | null; error: string | null } | null>(null);
+  const [adoptGp, setAdoptGp] = useState(false);
 
   function load() {
     handleRequest(language, setLoading, setError, async () => {
@@ -140,6 +147,18 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base]);
 
+  const method = adoptGp ? "gp" : config?.pricingMethod || "pool";
+  useEffect(() => {
+    if (!levers) return undefined;
+    const t = setTimeout(() => {
+      privateRequest({ url: "commercial/pricing-config/preview", method: "POST", data: { levers: Object.fromEntries(LEVERS.map((l) => [l.key, levers[l.key] / 100])), pricingMethod: method }, language })
+        .then((res) => setPreview(res.data as { markupMultiplier: number | null; resultingGpPct: number | null; error: string | null }))
+        .catch(() => setPreview(null));
+    }, 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [levers, method]);
+
   async function save() {
     if (!levers) return;
     setSaving(true);
@@ -150,6 +169,7 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
         url: base,
         method: "PUT",
         data: {
+          ...(adoptGp ? { pricingMethod: "gp" } : {}),
           levers: Object.fromEntries(LEVERS.map((l) => [l.key, levers[l.key] / 100])),
           vatPctByCountry: { Egypt: vatEgypt / 100, "Saudi Arabia": vatKsa / 100 },
           discountAuthorityPct: discountAuthority / 100,
@@ -168,6 +188,7 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
         language,
       });
       setNote("");
+      setAdoptGp(false);
       setSaved(
         project
           ? translate("Saved for this project only. Its new revisions use it; the current revision keeps its rates until it is re-priced. The global configuration and other projects are unchanged.", "تم الحفظ لهذا المشروع فقط. النسخ الجديدة تستخدمه؛ النسخة الحالية تحتفظ بأسعارها حتى إعادة التسعير. الإعدادات العامة والمشاريع الأخرى لم تتغير.")
@@ -298,6 +319,16 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
       )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard title={`${translate("Default pricing levers", "عوامل التسعير الافتراضية")} - ${version}`}>
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-xs" data-testid="pricing-method">
+            <Badge color={method === "gp" ? "teal" : "gray"} variant="light">
+              {method === "gp" ? translate("Method: GP, bonus and EBITDA (Config v13)", "الطريقة: إجمالي الربح والعمولة والأرباح (الإعداد 13)") : translate("Method: markup pool (v12)", "الطريقة: مجمع الهامش (v12)")}
+            </Badge>
+            {!project && canManage && config.pricingMethod !== "gp" && (
+              <Button size="compact-xs" variant={adoptGp ? "filled" : "light"} onClick={() => setAdoptGp((v) => !v)} data-testid="adopt-gp">
+                {adoptGp ? translate("Will save as Config v13 (undo)", "سيُحفظ كإعداد 13 (تراجع)") : translate("Adopt the GP, bonus and EBITDA method (Config v13)", "اعتماد طريقة إجمالي الربح (الإعداد 13)")}
+              </Button>
+            )}
+          </div>
           {!canManage && (
             <Alert color="gray" variant="light" mb="sm">
               {translate("Read-only. Only the MD can change the configuration.", "للقراءة فقط. يمكن للمدير العام فقط تعديل الإعدادات.")}
@@ -306,9 +337,21 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {LEVERS.map((l) => (
               <Field key={l.key} path={`levers.${l.key}`} label={l.en}>
-                <PctInput label={translate(l.en, l.ar)} description={l.hint} value={levers[l.key]} onChange={(v) => setLevers((prev) => (prev ? { ...prev, [l.key]: v } : prev))} disabled={!canManage} data-testid={`lever-${l.key}`} />
+                <PctInput label={translate(l.en, l.ar)} description={method === "gp" && l.gpHint ? l.gpHint : l.hint} value={levers[l.key]} onChange={(v) => setLevers((prev) => (prev ? { ...prev, [l.key]: v } : prev))} disabled={!canManage} data-testid={`lever-${l.key}`} />
               </Field>
             ))}
+            <div className="sm:col-span-2 rounded border border-teal-100 bg-teal-50 px-3 py-2 text-sm" data-testid="resulting-gp">
+              {preview?.error ? (
+                <span className="text-red-700" data-testid="lever-error">{preview.error}</span>
+              ) : (
+                <>
+                  <b>{translate("Resulting GP % with no category addition or discount", "نسبة إجمالي الربح الناتجة بدون إضافة فئة أو خصم")} = {preview?.resultingGpPct != null ? `${Math.round(preview.resultingGpPct * 1000) / 10}%` : config.resultingGpPct != null ? `${Math.round(config.resultingGpPct * 1000) / 10}%` : "-"}</b>
+                  <span className="ms-2 text-xs text-gray-600">
+                    (m = {preview?.markupMultiplier != null ? preview.markupMultiplier.toFixed(4) : config.markupMultiplier != null ? config.markupMultiplier.toFixed(4) : "-"})
+                  </span>
+                </>
+              )}
+            </div>
             <Field path="vatPctByCountry.Egypt" label="VAT - Egypt">
               <PctInput label={translate("VAT - Egypt", "الضريبة - مصر")} value={vatEgypt} onChange={setVatEgypt} disabled={!canManage} />
             </Field>
@@ -331,7 +374,7 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
               />
               {!project && saveError && <p className="mt-2 text-sm text-red-600">{saveError}</p>}
               {!project && saved && <p className="mt-2 text-sm text-teal-700">{saved}</p>}
-              <Button mt="sm" color="teal" loading={saving} onClick={save} disabled={!note.trim()} data-testid="config-save">
+              <Button mt="sm" color="teal" loading={saving} onClick={save} disabled={!note.trim() || !!preview?.error} data-testid="config-save">
                 {project ? translate("Save for this project", "حفظ لهذا المشروع") : translate("Save configuration", "حفظ الإعدادات")}
               </Button>
             </>
@@ -360,7 +403,17 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
                 <li>{translate("Existing revisions are never changed by a configuration edit. Category addition and discount are set on each BOQ line (the category default above is where a new line starts).", "لا تتغير النسخ الحالية بتعديل الإعدادات. إضافة الفئة والخصم تُحدد لكل بند في جدول الكميات (القيمة الافتراضية للفئة أعلاه هي بداية البند الجديد).")}</li>
               </>
             )}
-            <li>{translate("Profit is taken on COGS; sales bonus and engineering incentive on the markup pool; category addition and discount on the line cost. Gross profit = net price - COGS (the sales bonus is not deducted).", "الربح على التكلفة؛ المكافأة والحافز على مجمع الهوامش؛ إضافة الفئة والخصم على تكلفة البند. إجمالي الربح = السعر الصافي - التكلفة (لا تُخصم عمولة المبيعات).")}</li>
+            {method === "gp" ? (
+              <>
+                <li>{translate("Overhead (OH), contingency (C) and profit (P) are a % of COGS. The sales bonus (SB) and engineering incentive (EI) are a % of GP = net price - COGS.", "المصاريف العامة والطوارئ والربح نسبة من التكلفة. عمولة المبيعات وحافز الهندسة نسبة من إجمالي الربح = السعر الصافي - التكلفة.")}</li>
+                <li>{translate("The price is solved so GP covers all of them: m = (OH + C + P) / (1 - SB - EI); net = COGS x (1 + m); GP % = m / (1 + m). SB + EI must be below 100%.", "يُحسب السعر بحيث يغطي إجمالي الربح كل ذلك: m = (م + ط + ر) / (1 - ع - ح)؛ الصافي = التكلفة × (1 + m). يجب أن يكون ع + ح أقل من 100%.")}</li>
+                <li>{translate("Each BOQ line: selling = line cost x (1 + m) + category addition - discount (both a % of the line cost). Final GP = sum of line selling - COGS; SB and EI are recalculated on the final GP, so a category addition raises them and a discount lowers them.", "لكل بند: سعر البيع = التكلفة × (1 + m) + إضافة الفئة - الخصم. إجمالي الربح النهائي = مجموع أسعار البيع - التكلفة؛ وتُعاد حساب العمولة والحافز عليه.")}</li>
+                <li>{translate("EBITDA = GP - OH - C - SB - EI (= the profit lever with no category addition or discount); the GP floor in Sales limits is tested against GP % of net.", "الأرباح قبل الفوائد = إجمالي الربح - المصاريف - الطوارئ - العمولة - الحافز (= الربح بدون إضافة أو خصم)؛ ويُختبر الحد الأدنى لإجمالي الربح على نسبته من الصافي.")}</li>
+              </>
+            ) : (
+              <li>{translate("v12 method (markup pool): overhead, contingency and profit on COGS; sales bonus and engineering incentive a % of that pool, added on top; category addition and discount on the line cost. Adopt Config v13 above to price new revisions with the GP, bonus and EBITDA method.", "طريقة الإعداد 12 (مجمع الهامش): المصاريف والطوارئ والربح على التكلفة؛ العمولة والحافز نسبة من المجمع. اعتمد الإعداد 13 أعلاه لتسعير النسخ الجديدة بالطريقة الجديدة.")}</li>
+            )}
+            <li>{translate("Existing revisions keep the figures and the method they were priced with until a new revision is started (or the current configuration is applied to them).", "النسخ الحالية تحتفظ بأرقامها وطريقتها حتى بدء نسخة جديدة.")}</li>
           </ul>
         </SectionCard>
       </div>

@@ -745,7 +745,8 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
  */
 function priceBoq({ boqTotal, kWp, vatPct, levers = {}, discountAuthorityPct = null, lines = null }) {
   // Part A3: with the lines (each with its own category addition / discount) the price is per line.
-  const pricing = pricingService.priceCommercialRevision({ cogs: boqTotal, kWp, vatPct, ...pricingService.pickLevers(levers), lines });
+  // The method travels with the levers (pricingService.pricingLeversOf / the configuration), never from a request.
+  const pricing = pricingService.priceCommercialRevision({ cogs: boqTotal, kWp, vatPct, ...pricingService.pickLevers(levers), pricingMethod: levers.pricingMethod, lines });
   pricing.discountAboveAuthority = discountAuthorityPct != null && pricing.discountPct > discountAuthorityPct;
   return pricing;
 }

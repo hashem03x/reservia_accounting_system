@@ -112,6 +112,11 @@ export type SalesLimits = {
 export type PricingConfig = {
   _id: string;
   version: number;
+  /** Config v13: 'gp' (GP, bonus and EBITDA pricing) or 'pool' (v12). */
+  pricingMethod?: "gp" | "pool";
+  markupMultiplier?: number | null;
+  /** Resulting GP % of net with no category addition or discount (backend-computed). */
+  resultingGpPct?: number | null;
   levers: PricingLevers;
   vatPctByCountry: Record<string, number>;
   categoryOverrides: Partial<Record<CommercialCategory, Partial<PricingLevers>>>;
@@ -321,6 +326,12 @@ export type BoqLineProcurementStatus = {
 };
 
 export type CommercialPricing = {
+  /** Config v13: 'gp' (bonus and incentive a % of GP) or 'pool' (v12, a % of the markup pool). */
+  pricingMethod?: "gp" | "pool" | null;
+  markupMultiplier?: number | null;
+  ebitda?: number | null;
+  ebitdaPctOfGp?: number | null;
+  ebitdaPctOfNet?: number | null;
   cogs: number | null;
   overheadPct: number; overheadAmt: number;
   contingencyPct: number; contingencyAmt: number;

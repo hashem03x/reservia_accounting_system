@@ -2,7 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
-const { priceLines, pickLevers, grossProfitOf, withGrossProfit } = require('./commercialPricingService');
+const { priceLines, pricingLeversOf, markupMultiplier, grossProfitOf, withGrossProfit } = require('./commercialPricingService');
 
 // Deal Engine BOQ "Pricing" tab (2 Dec 2026) - the MD ONLY. The full pricing breakdown of a revision:
 // per line the supplier offers, the selected supplier, unit cost, line cost, markup, category
@@ -33,7 +33,8 @@ async function pricingBreakdown(revisionId, { roles }) {
   const revision = await CommercialRevision.findById(revisionId).lean();
   if (!revision) throw new ApiError('Revision not found.', 404);
   const pricing = withGrossProfit(revision.pricing || {}) || {};
-  const levers = pickLevers(pricing);
+  // The revision's own levers and pricing method (a v12 revision keeps its pool method).
+  const levers = pricingLeversOf(pricing);
   const lines = revision.boqLines || [];
   const priced = priceLines(lines, levers);
 
@@ -83,25 +84,26 @@ async function pricingBreakdown(revisionId, { roles }) {
       grossProfit: sum('grossProfit'),
       unpricedLines: out.filter(l => l.lineCost == null).map(l => l.component),
     },
-    // The project's whole stack, as stored on the revision (the same figures as the price summary).
+    // The project summary (Config v13 order): COGS, GP, sales bonus, engineering incentive, overhead,
+    // contingency, EBITDA, net, VAT, final, per kWp - as stored on the revision, GP and EBITDA under
+    // the current definitions (withGrossProfit). The pricing method says which basis the bonus is on.
     project: {
+      pricingMethod: pricing.pricingMethod || 'pool',
+      markupMultiplier: (() => { try { return markupMultiplier(levers, levers.pricingMethod); } catch { return null; } })(),
       cogs: pricing.cogs ?? null,
+      grossProfit: pricing.grossProfit ?? null, grossProfitPct: pricing.grossProfitPct ?? null,
+      salesBonusPct: pricing.salesBonusPct ?? null, salesBonusAmt: pricing.salesBonusAmt ?? null,
+      engineeringIncentivePct: pricing.engineeringIncentivePct ?? null, engineeringIncentiveAmt: pricing.engineeringIncentiveAmt ?? null,
       overheadPct: pricing.overheadPct ?? null, overheadAmt: pricing.overheadAmt ?? null,
       contingencyPct: pricing.contingencyPct ?? null, contingencyAmt: pricing.contingencyAmt ?? null,
       profitPct: pricing.profitPct ?? null, profitAmt: pricing.profitAmt ?? null,
-      poolAmt: pricing.poolAmt ?? null,
-      salesBonusPct: pricing.salesBonusPct ?? null, salesBonusAmt: pricing.salesBonusAmt ?? null,
-      engineeringIncentivePct: pricing.engineeringIncentivePct ?? null, engineeringIncentiveAmt: pricing.engineeringIncentiveAmt ?? null,
-      basePrice: pricing.basePrice ?? null,
+      ebitda: pricing.ebitda ?? null, ebitdaPctOfGp: pricing.ebitdaPctOfGp ?? null, ebitdaPctOfNet: pricing.ebitdaPctOfNet ?? null,
       categoryAdditionPct: pricing.categoryAdditionPct ?? null, categoryAdditionAmt: pricing.categoryAdditionAmt ?? null,
       discountPct: pricing.discountPct ?? null, discountAmt: pricing.discountAmt ?? null,
-      finalLinesTotal: pricing.finalLinesTotal ?? (pricing.cogs != null ? pricing.cogs + (pricing.categoryAdditionAmt || 0) - (pricing.discountAmt || 0) : null),
       netExclVat: pricing.netExclVat ?? null,
       vatPct: pricing.vatPct ?? null, vatAmt: pricing.vatAmt ?? null,
       grossInclVat: pricing.grossInclVat ?? null,
       perKwpExclVat: pricing.perKwpExclVat ?? null, perKwpInclVat: pricing.perKwpInclVat ?? null, designKwp: pricing.designKwp ?? null,
-      grossProfit: pricing.grossProfit ?? null, grossProfitPct: pricing.grossProfitPct ?? null,
-      operatingProfit: pricing.operatingProfit ?? null, operatingProfitPct: pricing.operatingProfitPct ?? null,
     },
   };
 }

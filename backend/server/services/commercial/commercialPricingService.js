@@ -1,6 +1,8 @@
 // Reservia Commercial - the COMMERCIAL PRICING layer, kept deliberately separate from the
 // engineering BOQ services (onGridEngine.js etc).
 //
+// HISTORY - the Config v12 ("markup pool") stack below is kept for revisions priced with it; Config
+// v13 (GP, bonus and EBITDA) is described in the block further down and is what new revisions use.
 // The pricing stack is the Developer Brief section 3.3 contract (Deal Engine Rev03 workbook and the
 // browser reference build reservia_deal_engine.html, which reproduces the workbook to the EGP):
 //
@@ -22,13 +24,29 @@
 // The markup itself (overhead, contingency, profit, sales bonus, engineering incentive) is unchanged.
 //   Final price incl VAT   = net x (1 + VAT)
 //   Price per kWp          = net / DESIGN kWp (excl VAT); also reported incl VAT
-//   Gross profit           = net - COGS - sales bonus - engineering incentive
-//   Operating profit       = gross profit - overhead - contingency
+//   Gross profit           = net - COGS                 (2 Dec 2026: nothing else deducted)
+//   EBITDA                 = gross profit - overhead - contingency - sales bonus - engineering incentive
 //
 // QA finding (section 4): profit used to be compounded on (COGS + overhead + contingency); the
 // contract takes it on COGS alone. On the QA reference COGS 1,189,886.37 that moved the net price
 // from 1,778,961.51 to 1,760,185.82, and on the reference workbook COGS 1,191,565 it gives
 // 1,762,669 (see test/commercial/commercialPricingService.test.js).
+//
+// ===== 2 Dec 2026 - "Deal Engine Change: GP, Bonus and EBITDA Pricing" (Config v13) =====
+// Two pricing METHODS, pinned on every revision (pricing.pricingMethod) so a revision always
+// recalculates with the method it was priced with - historical revisions are never re-priced:
+//
+//   'pool' (Config v12 and before, as built): markup multiplier m = (OH + C + P) x (1 + SB + EI);
+//          the sales bonus and the engineering incentive are a % of the markup pool (OH + C + P).
+//   'gp'   (Config v13): the price is SOLVED so that GP covers overhead, contingency, profit and
+//          the bonus; the bonus and the incentive are a % of GP itself:
+//            m          = (OH + C + P) / (1 - SB - EI)          (SB + EI must be below 100%)
+//            line sell  = line cost x (1 + m) + CA - D           (CA, D: % of the line cost, as before)
+//            GP         = sum of line selling - COGS             (= net - COGS; nothing else deducted)
+//            SB = SB% x GP,  EI = EI% x GP                       (so CA raises the bonus, D lowers it)
+//            EBITDA     = GP - OH - C - SB - EI                  (= the profit lever with no CA / D)
+// Overhead, contingency and profit stay a % of COGS in both. EBITDA is the same formula in both
+// (it is what the old screens called "operating profit"). A revision with no pricingMethod is 'pool'.
 //
 // Lever DEFAULTS are no longer hardcoded here: they come from the Finance-managed configuration
 // record (models/commercial/pricingConfigModel.js via services/commercial/pricingConfigService.js)
@@ -47,6 +65,53 @@ const BRIEF_DEFAULT_LEVERS = Object.freeze({
 });
 
 const LEVER_KEYS = Object.keys(BRIEF_DEFAULT_LEVERS);
+
+/** Config v13 initial values ("GP, Bonus and EBITDA Pricing", 2 Dec 2026) - the seed of a NEW configuration. */
+const V13_DEFAULT_LEVERS = Object.freeze({
+  overheadPct: 0.34,
+  contingencyPct: 0.02,
+  profitPct: 0.1,
+  salesBonusPct: 0.08,
+  engineeringIncentivePct: 0.02,
+  categoryAdditionPct: 0,
+  discountPct: 0,
+});
+
+const PRICING_METHODS = ['pool', 'gp'];
+/** The pricing method of a revision / configuration value: 'gp' (Config v13) or 'pool' (v12, and anything older). */
+const methodOf = v => (v === 'gp' ? 'gp' : 'pool');
+
+/**
+ * The markup multiplier m (line selling before CA/D = line cost x (1 + m)) of a method. 'gp' refuses
+ * SB + EI >= 100% - the price could not be solved (no configuration with it can be saved either).
+ */
+function markupMultiplier(levers = {}, method = 'pool') {
+  const pool = (levers.overheadPct || 0) + (levers.contingencyPct || 0) + (levers.profitPct || 0);
+  const bonus = (levers.salesBonusPct || 0) + (levers.engineeringIncentivePct || 0);
+  if (methodOf(method) === 'pool') return pool * (1 + bonus);
+  if (!(bonus < 1)) {
+    const err = new Error('Sales bonus % + engineering incentive % must be below 100% - the price cannot be solved.');
+    err.statusCode = 400;
+    err.status = 'fail';
+    err.operational = true;
+    throw err;
+  }
+  return pool / (1 - bonus);
+}
+
+/** Resulting GP % of net with no category addition or discount: m / (1 + m). */
+function resultingGpPct(levers = {}, method = 'gp') {
+  const m = markupMultiplier(levers, method);
+  return 1 + m ? m / (1 + m) : null;
+}
+
+/**
+ * The levers a stored revision pricing is priced with, its method included (never from a request
+ * body - pickLevers below only ever picks the numeric levers).
+ */
+function pricingLeversOf(pricing = {}) {
+  return { ...pickLevers(pricing || {}), pricingMethod: methodOf(pricing && pricing.pricingMethod) };
+}
 
 /**
  * Part A3 (30 Nov 2026) - per-line selling prices; 2 Dec 2026 - addition and discount on the line cost.
@@ -67,8 +132,8 @@ const LEVER_KEYS = Object.keys(BRIEF_DEFAULT_LEVERS);
  * @param {object} levers - the five policy levers (+ categoryAdditionPct/discountPct as defaults for a line without its own)
  */
 function priceLines(lines, levers = {}) {
-  const pool = (levers.overheadPct || 0) + (levers.contingencyPct || 0) + (levers.profitPct || 0);
-  const markupFactor = 1 + pool * (1 + (levers.salesBonusPct || 0) + (levers.engineeringIncentivePct || 0));
+  // 'pool' (v12): 1 + (OH + C + P)(1 + SB + EI); 'gp' (v13): 1 + (OH + C + P) / (1 - SB - EI).
+  const markupFactor = 1 + markupMultiplier(levers, levers.pricingMethod);
   return (lines || []).map(l => {
     const cost = typeof l.total === 'number' && Number.isFinite(l.total) ? l.total : 0;
     const ca = typeof l.categoryAdditionPct === 'number' ? l.categoryAdditionPct : levers.categoryAdditionPct || 0;
@@ -119,20 +184,22 @@ function priceCommercialRevision({
   cogs, kWp = null,
   overheadPct = 0, contingencyPct = 0, profitPct = 0,
   salesBonusPct = 0, engineeringIncentivePct = 0, categoryAdditionPct = 0,
-  discountPct = 0, vatPct, lines = null,
+  discountPct = 0, vatPct, lines = null, pricingMethod = 'pool',
 }) {
   if (!(vatPct >= 0)) throw new Error('vatPct is required');
+  const method = methodOf(pricingMethod);
+  const levers = { overheadPct, contingencyPct, profitPct, salesBonusPct, engineeringIncentivePct, pricingMethod: method };
   const overheadAmt = cogs * overheadPct;
   const contingencyAmt = cogs * contingencyPct;
   const profitAmt = cogs * profitPct; // brief 3.3: profit is taken on COGS, never on COGS + overhead + contingency
   const poolAmt = overheadAmt + contingencyAmt + profitAmt;
-  const salesBonusAmt = poolAmt * salesBonusPct;
-  const engineeringIncentiveAmt = poolAmt * engineeringIncentivePct;
-  const basePrice = cogs + poolAmt + salesBonusAmt + engineeringIncentiveAmt;
+  const m = markupMultiplier(levers, method);
+  // The price before category addition and discount: COGS x (1 + m).
+  const basePrice = cogs * (1 + m);
   let categoryAdditionAmt;
   let discountAmt;
   if (Array.isArray(lines) && lines.length) {
-    const priced = priceLines(lines, { overheadPct, contingencyPct, profitPct, salesBonusPct, engineeringIncentivePct, categoryAdditionPct, discountPct });
+    const priced = priceLines(lines, { ...levers, categoryAdditionPct, discountPct });
     categoryAdditionAmt = priced.reduce((s, l) => s + l.categoryAdditionAmt, 0);
     discountAmt = priced.reduce((s, l) => s + l.discountAmt, 0);
     // Effective percentages over the whole BOQ (reporting, Sales-limit and concession checks): the
@@ -151,23 +218,32 @@ function priceCommercialRevision({
   const netExclVat = preDiscount - discountAmt;
   const vatAmt = netExclVat * vatPct;
   const grossInclVat = netExclVat + vatAmt;
-  // Gross profit = selling price (net, excl. VAT) - COGS (MD, 2 Dec 2026). The sales bonus and the
-  // engineering incentive are incentives paid out of the margin, NOT cost of delivery: they never
-  // reduce gross profit or gross margin. They still reduce operating profit, exactly as before.
+  // Gross profit = selling price (net, excl. VAT) - COGS, in both methods - nothing else deducted.
   const { grossProfit, grossProfitPct } = grossProfitOf({ netExclVat, cogs });
-  const operatingProfit = netExclVat - cogs - salesBonusAmt - engineeringIncentiveAmt - overheadAmt - contingencyAmt;
-  const operatingProfitPct = netExclVat ? operatingProfit / netExclVat : null;
+  // The bonus and the incentive: 'gp' - a % of the FINAL GP (after category addition and discount);
+  // 'pool' (v12) - a % of the markup pool, as that method was built.
+  const salesBonusAmt = method === 'gp' ? grossProfit * salesBonusPct : poolAmt * salesBonusPct;
+  const engineeringIncentiveAmt = method === 'gp' ? grossProfit * engineeringIncentivePct : poolAmt * engineeringIncentivePct;
+  // EBITDA = GP - overhead - contingency - sales bonus - engineering incentive (both methods; = the
+  // profit lever when there is no category addition or discount).
+  const ebitda = grossProfit - overheadAmt - contingencyAmt - salesBonusAmt - engineeringIncentiveAmt;
+  const ebitdaPctOfNet = netExclVat ? ebitda / netExclVat : null;
+  const ebitdaPctOfGp = grossProfit ? ebitda / grossProfit : null;
   const perKwpExclVat = kWp ? netExclVat / kWp : null;
   const perKwpInclVat = kWp ? grossInclVat / kWp : null;
 
   return {
+    pricingMethod: method, markupMultiplier: m,
     cogs, overheadPct, overheadAmt, contingencyPct, contingencyAmt, profitPct, profitAmt, poolAmt,
     salesBonusPct, salesBonusAmt, engineeringIncentivePct, engineeringIncentiveAmt, basePrice,
     categoryAdditionPct, categoryAdditionAmt, discountPct, discountAmt,
     // Sum of the BOQ Final Line Totals (cost + category addition - discount), before markup.
     finalLinesTotal: cogs + categoryAdditionAmt - discountAmt,
     netExclVat, vatPct, vatAmt, grossInclVat, perKwpExclVat, perKwpInclVat, designKwp: kWp,
-    grossProfit, grossProfitPct, operatingProfit, operatingProfitPct,
+    grossProfit, grossProfitPct,
+    ebitda, ebitdaPctOfNet, ebitdaPctOfGp,
+    // The same figure under its pre-v13 name (kept for stored revisions and older readers).
+    operatingProfit: ebitda, operatingProfitPct: ebitdaPctOfNet,
   };
 }
 
@@ -193,7 +269,19 @@ function withGrossProfit(pricing) {
   if (!pricing) return pricing;
   const plain = typeof pricing.toObject === 'function' ? pricing.toObject() : pricing;
   if (plain.netExclVat == null || plain.cogs == null) return plain;
-  return { ...plain, ...grossProfitOf(plain) };
+  const gp = grossProfitOf(plain);
+  // EBITDA (GP - OH - C - SB - EI): stored from Config v13; for an older revision it is its stored
+  // operating profit (the same formula), else derived from its own stored amounts.
+  const ebitda = typeof plain.ebitda === 'number' ? plain.ebitda
+    : typeof plain.operatingProfit === 'number' ? plain.operatingProfit
+      : gp.grossProfit - (plain.overheadAmt || 0) - (plain.contingencyAmt || 0) - (plain.salesBonusAmt || 0) - (plain.engineeringIncentiveAmt || 0);
+  return {
+    ...plain, ...gp,
+    pricingMethod: methodOf(plain.pricingMethod),
+    ebitda,
+    ebitdaPctOfNet: plain.netExclVat ? ebitda / plain.netExclVat : null,
+    ebitdaPctOfGp: gp.grossProfit ? ebitda / gp.grossProfit : null,
+  };
 }
 
 /** Picks just the lever percentages out of an object (pricing doc, config, request body). */
@@ -227,4 +315,8 @@ function finalLineTotalOf(line) {
   return line.total * (1 + (line.categoryAdditionPct || 0) - (line.discountPct || 0));
 }
 
-module.exports = { grossProfitOf, withGrossProfit, finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, LEVER_KEYS, priceCommercialRevision, priceLines, pickLevers };
+module.exports = {
+  grossProfitOf, withGrossProfit, finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, V13_DEFAULT_LEVERS, LEVER_KEYS,
+  PRICING_METHODS, methodOf, markupMultiplier, resultingGpPct, pricingLeversOf,
+  priceCommercialRevision, priceLines, pickLevers,
+};

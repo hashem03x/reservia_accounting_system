@@ -271,8 +271,8 @@ export default function ProjectDetail() {
       {project.budgetCheck && !project.budgetCheck.balanced && (
         <Alert color="red" className="mt-4" title={translate("Budget check did not balance", "عملية فحص الموازنة غير متوافقة")}>
           {translate(
-            `Contract Value − Average Cost − Profit − Category Addition + Discount = ${project.budgetCheck.difference?.toLocaleString() ?? "?"} ${translations.currency}, not 0. The deal was created on hold - review the Average Cost lines and Pricing Policy account codes, then set the project back to active.`,
-            `قيمة العقد − متوسط التكلفة − الربح − إضافة الفئة + الخصم = ${project.budgetCheck.difference?.toLocaleString() ?? "?"} ${translations.currency}, وليس 0. تم إنشاء الصفقة معلّقة - راجع بنود متوسط التكلفة وأكواد الحسابات في سياسة التسعير، ثم أعد المشروع إلى نشط.`
+            `Contract Value − Average Cost (COGS + overhead + contingency + sales bonus + engineering incentive) − Planned Margin (EBITDA) = ${project.budgetCheck.difference?.toLocaleString() ?? "?"} ${translations.currency}, not 0. The deal was created on hold - review the Average Cost lines and Pricing Policy account codes, then set the project back to active.`,
+            `قيمة العقد − متوسط التكلفة (التكلفة + المصروفات العامة + الاحتياطي + عمولة المبيعات + حافز الهندسة) − الهامش المخطط (EBITDA) = ${project.budgetCheck.difference?.toLocaleString() ?? "?"} ${translations.currency}, وليس 0. تم إنشاء الصفقة معلّقة - راجع بنود متوسط التكلفة وأكواد الحسابات في سياسة التسعير، ثم أعد المشروع إلى نشط.`
           )}
         </Alert>
       )}

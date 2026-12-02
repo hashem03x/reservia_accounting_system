@@ -185,23 +185,47 @@ async function buildErpBoqLines(boqLines, session) {
 // ---------------------------------------------------------------- W12: budget check
 
 /**
- * W12's exact formula, never approximated: Contract Value - Total Average Cost - Profit -
- * Category Addition + Discount must equal 0. Verified against the document's own worked example
- * (DEAL-2026-005): 1,142,784.78 - 883,071.04 - 77,252.30 - 182,461.44 + 0.00 = 0.00.
- * A tiny rounding tolerance (1 EGP) absorbs cent-level rounding across many lines without ever
- * masking a genuine mismatch.
+ * The handover check row (Config v13, "GP, Bonus and EBITDA Pricing"):
+ *   ERP budget     = COGS (BOQ lines) + overhead + contingency + sales bonus + engineering incentive
+ *   Planned margin = EBITDA = GP - overhead - contingency - sales bonus - engineering incentive
+ *   check          = Contract Value (net excl. VAT) - budget (Total Average Cost) - planned margin = 0
+ * EBITDA is the revision's own (commercialPricingService.withGrossProfit): for a revision priced with
+ * the v12 pool method it is profit + category addition - discount, so this is exactly W12's earlier
+ * check (DEAL-2026-005: 1,142,784.78 - 883,071.04 - (77,252.30 + 182,461.44 - 0) = 0.00). A 1 EGP
+ * tolerance absorbs cent-level rounding across many lines without masking a real mismatch.
  */
 function computeBudgetCheck({ contractValue, totalAverageCost, pricing }) {
-  const difference = round2(contractValue - totalAverageCost - (pricing.profitAmt || 0) - (pricing.categoryAdditionAmt || 0) + (pricing.discountAmt || 0));
+  // eslint-disable-next-line global-require
+  const p = require('../commercial/commercialPricingService').withGrossProfit(pricing || {}) || {};
+  // EBITDA; a pricing that carries only profit / category addition / discount (no net or COGS) is a
+  // v12 one, whose EBITDA is exactly profit + category addition - discount.
+  const ebitda = typeof p.ebitda === 'number' ? p.ebitda
+    : typeof p.operatingProfit === 'number' ? p.operatingProfit
+      : (p.profitAmt || 0) + (p.categoryAdditionAmt || 0) - (p.discountAmt || 0);
+  const plannedMargin = round2(ebitda);
+  const difference = round2(contractValue - totalAverageCost - plannedMargin);
   return {
     balanced: Math.abs(difference) < 1,
     difference,
+    plannedMargin,
     details: {
+      pricingMethod: p.pricingMethod || 'pool',
       contractValue: round2(contractValue),
       totalAverageCost: round2(totalAverageCost),
-      profit: round2(pricing.profitAmt || 0),
-      categoryAddition: round2(pricing.categoryAdditionAmt || 0),
-      discount: round2(pricing.discountAmt || 0),
+      budget: {
+        cogs: round2(p.cogs || 0),
+        overhead: round2(p.overheadAmt || 0),
+        contingency: round2(p.contingencyAmt || 0),
+        salesBonus: round2(p.salesBonusAmt || 0),
+        engineeringIncentive: round2(p.engineeringIncentiveAmt || 0),
+        total: round2((p.cogs || 0) + (p.overheadAmt || 0) + (p.contingencyAmt || 0) + (p.salesBonusAmt || 0) + (p.engineeringIncentiveAmt || 0)),
+      },
+      grossProfit: round2(p.grossProfit ?? 0),
+      plannedMargin,
+      ebitda: plannedMargin,
+      profit: round2(p.profitAmt || 0),
+      categoryAddition: round2(p.categoryAdditionAmt || 0),
+      discount: round2(p.discountAmt || 0),
     },
   };
 }

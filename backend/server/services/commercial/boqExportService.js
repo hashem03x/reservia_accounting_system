@@ -4,6 +4,8 @@ const ExcelJS = require('exceljs');
 const mongoose = require('mongoose');
 const ApiError = require('../../utils/apiError');
 const { lineAfterCategoryAddition, finalLineTotalOf, withGrossProfit } = require('./commercialPricingService');
+
+const pctText = v => (v == null || !Number.isFinite(v) ? '-' : `${Math.round(v * 1000) / 10}%`);
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
@@ -271,16 +273,20 @@ async function buildXlsx(revisionId, { roles, user } = {}) {
     ss.addRow([]);
     ss.addRow(['Pricing', `Amount (${currency})`]).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = HEAD_FILL; });
     for (const [label, v] of [
-      ['Direct COGS (materials + site costs)', p.cogs],
-      ['Base price (cost + overhead, contingency, profit, incentives)', p.basePrice],
-      [`Category addition (${p.categoryAdditionPct != null ? Math.round(p.categoryAdditionPct * 1000) / 10 : '-'}%)`, p.categoryAdditionAmt],
-      [`Discount (${p.discountPct != null ? Math.round(p.discountPct * 1000) / 10 : '-'}%)`, p.discountAmt != null ? -p.discountAmt : null],
+      // Config v13 order: COGS, GP, sales bonus, engineering incentive, overhead, contingency, EBITDA, net, VAT, final, per kWp.
+      ['COGS (materials + site costs)', p.cogs],
+      [`Gross profit (net price - COGS), ${p.grossProfitPct != null ? Math.round(p.grossProfitPct * 1000) / 10 : '-'}% of net`, p.grossProfit],
+      [`Sales bonus (${pctText(p.salesBonusPct)} of ${p.pricingMethod === 'gp' ? 'GP' : 'the markup pool'})`, p.salesBonusAmt],
+      [`Engineering incentive (${pctText(p.engineeringIncentivePct)} of ${p.pricingMethod === 'gp' ? 'GP' : 'the markup pool'})`, p.engineeringIncentiveAmt],
+      [`Overhead (${pctText(p.overheadPct)} of COGS)`, p.overheadAmt],
+      [`Contingency (${pctText(p.contingencyPct)} of COGS)`, p.contingencyAmt],
+      [`EBITDA (${pctText(p.ebitdaPctOfGp)} of GP, ${pctText(p.ebitdaPctOfNet)} of net)`, p.ebitda],
+      [`Category addition (${pctText(p.categoryAdditionPct)} of cost, in the price)`, p.categoryAdditionAmt],
+      [`Discount (${pctText(p.discountPct)} of cost, in the price)`, p.discountAmt != null ? -p.discountAmt : null],
       ['Net price (excl. VAT) = sum of the "Price after Discount" column', p.netExclVat],
-      [`VAT (${p.vatPct != null ? Math.round(p.vatPct * 1000) / 10 : '-'}%)`, p.vatAmt],
+      [`VAT (${pctText(p.vatPct)})`, p.vatAmt],
       ['Final price (incl. VAT)', p.grossInclVat],
       [`Price per kWp (excl. VAT)${p.designKwp ? ` - ${p.designKwp} kWp` : ''}`, p.perKwpExclVat],
-      ['Gross profit (net price - COGS)', p.grossProfit],
-      ['Gross margin %', p.grossProfitPct != null ? Math.round(p.grossProfitPct * 10000) / 100 : null],
     ]) {
       const r = ss.addRow([label, v ?? null]);
       r.getCell(2).numFmt = '#,##0.00';

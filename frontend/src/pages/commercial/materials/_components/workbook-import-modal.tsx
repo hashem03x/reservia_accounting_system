@@ -26,7 +26,7 @@ type Preview = {
     };
   };
   rates: { status: "missing" | "changed" | "unchanged"; diffCount: number; diffs: { region: string; kind: string; band: string; before: number | null; after: number }[]; canApply: boolean } | null;
-  pricing: { category: string; diffs: { lever: string; before: number; after: number }[]; canApply: boolean; reason: string | null } | null;
+  pricing: { category: string; diffs: { lever: string; before: number; after: number }[]; canApply: boolean; reason: string | null; note?: string | null } | null;
   erp: { canApply: boolean; reason: string | null; unlinked: number };
 };
 type Result = {
@@ -267,6 +267,7 @@ export default function WorkbookImportModal({ opened, onClose, onImported }: { o
                     {translate(LEVER_LABEL[d.lever]?.[0] || d.lever, LEVER_LABEL[d.lever]?.[1] || d.lever)}: {pct(d.before)} → <b>{pct(d.after)}</b>
                   </div>
                 ))}
+                {preview.pricing.note && <p className="mt-1 text-xs text-orange-700" data-testid="workbook-pricing-note">{preview.pricing.note}</p>}
                 {preview.pricing.diffs.length > 0 && (
                   <p className="mt-1 text-xs text-ink-secondary">
                     {preview.pricing.canApply

@@ -143,7 +143,9 @@ test('the breakdown reconciles with the stored revision: per line markup, additi
   assert.ok(close(d.totals.markupAmt, pricingStored.basePrice - pricingStored.cogs));
   assert.ok(close(d.totals.grossProfit, pricingStored.grossProfit), 'sum of line GP = project GP');
   assert.ok(close(d.project.grossProfitPct, pricingStored.grossProfitPct));
-  assert.equal(d.project.basePrice, pricingStored.basePrice);
+  // Config v13 summary: no "base price" any more; EBITDA (= the stored operating profit of a v12 revision) instead.
+  assert.equal(d.project.basePrice, undefined);
+  assert.ok(close(d.project.ebitda, pricingStored.operatingProfit));
 });
 
 test('no leak: other roles’ revision responses carry no markup or breakdown; technical sees costs and Final Line Total but no selling, markup or GP', async () => {

@@ -47,6 +47,10 @@ const pricingConfigSchema = new Schema(
     key: { type: String, required: true, unique: true, default: 'default' },
     version: { type: Number, required: true, default: 1 },
     levers: { type: leversSchema, required: true },
+    // Config v13 ("GP, Bonus and EBITDA Pricing", 2 Dec 2026): 'gp' - sales bonus and engineering
+    // incentive a % of GP, the price solved so GP covers them; 'pool' (v12 and before) - a % of the
+    // markup pool. A record saved before v13 has no value = 'pool'. New revisions take this method.
+    pricingMethod: { type: String, enum: ['pool', 'gp', null], default: null },
     // VAT by country (fraction). Egypt 14% is the brief's figure; Saudi Arabia 15% is the R74
     // workbook's (Master Project!B15). A country absent here must have VAT entered per revision.
     vatPctByCountry: { type: Map, of: Number, default: () => new Map([['Egypt', 0.14], ['Saudi Arabia', 0.15]]) },

@@ -224,6 +224,11 @@ const commercialRevisionSchema = new Schema(
     // Generic commercial markup layer (services/commercial/commercialPricingService.js) - no
     // field here is an Excel-sourced constant; defaults are applied per category by that service.
     pricing: {
+      // Config v13 ("GP, Bonus and EBITDA Pricing"): the method this revision is priced with - 'gp'
+      // (bonus and incentive a % of GP, price solved) or 'pool' (v12). Absent on every revision priced
+      // before v13 = 'pool': such a revision keeps recalculating with its own method.
+      pricingMethod: { type: String, enum: ['pool', 'gp', null], default: null },
+      markupMultiplier: { type: Number, default: null },
       cogs: { type: Number, default: null },
       overheadPct: { type: Number, default: 0 },
       overheadAmt: { type: Number, default: 0 },
@@ -253,6 +258,10 @@ const commercialRevisionSchema = new Schema(
       grossProfitPct: { type: Number, default: null },
       operatingProfit: { type: Number, default: null },
       operatingProfitPct: { type: Number, default: null },
+      // EBITDA = GP - overhead - contingency - sales bonus - engineering incentive (Config v13).
+      ebitda: { type: Number, default: null },
+      ebitdaPctOfNet: { type: Number, default: null },
+      ebitdaPctOfGp: { type: Number, default: null },
       discountAboveAuthority: { type: Boolean, default: false },
     },
 
@@ -265,6 +274,8 @@ const commercialRevisionSchema = new Schema(
       configVersion: { type: Number, default: null },
       // The project-level Pricing Config version the revision was priced with (null = global only).
       projectConfigVersion: { type: Number, default: null },
+      // The pricing method the configuration applied ('gp' from Config v13, else 'pool').
+      pricingMethod: { type: String, default: null },
       appliedAt: { type: Date, default: null },
       source: { type: String, enum: ['config', 'revision', 'legacy', null], default: null },
       levers: { type: Schema.Types.Mixed, default: null },

@@ -561,7 +561,7 @@ function assertSalesPricingWithinLimits(roles, pricing, salesLimits) {
       cogs: pricing.cogs, kWp: pricing.designKwp, vatPct: pricing.vatPct,
       overheadPct: pricing.overheadPct, contingencyPct: pricing.contingencyPct, profitPct: pricing.profitPct,
       salesBonusPct: pricing.salesBonusPct, engineeringIncentivePct: pricing.engineeringIncentivePct,
-      categoryAdditionPct: categoryAdditionDefaultPct, discountPct: 0,
+      categoryAdditionPct: categoryAdditionDefaultPct, discountPct: 0, pricingMethod: pricing.pricingMethod,
     });
     const concessionPct = policy.netExclVat ? (policy.netExclVat - pricing.netExclVat) / policy.netExclVat : 0;
     if (concessionPct > concessionCeilingPct) {

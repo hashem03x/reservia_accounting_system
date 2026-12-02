@@ -523,22 +523,29 @@ function writeBody(w, d, internal) {
     w.heading('Internal: pricing stack');
     w.table(
       [{ header: 'Line', width: 0.55 }, { header: 'Rate', width: 0.15, align: 'right' }, { header: 'EGP', width: 0.3, align: 'right' }],
-      [
-        ['COGS (BOQ)', '', egp(p.cogs)],
-        ['Overhead', pct(p.overheadPct), egp(p.overheadAmt)],
-        ['Contingency', pct(p.contingencyPct), egp(p.contingencyAmt)],
-        ['Profit (on COGS)', pct(p.profitPct), egp(p.profitAmt)],
-        ['Base price', '', egp(p.basePrice)],
-        ['Sales bonus (of the pool)', pct(p.salesBonusPct), egp(p.salesBonusAmt)],
-        ['Engineering incentive (of the pool)', pct(p.engineeringIncentivePct), egp(p.engineeringIncentiveAmt)],
-        ['Category addition', pct(p.categoryAdditionPct), egp(p.categoryAdditionAmt)],
-        ['Discount', pct(p.discountPct), egp(p.discountAmt ? -p.discountAmt : 0)],
-        ['Net price, excl. VAT', '', egp(p.netExclVat)],
-        ['VAT', pct(p.vatPct), egp(p.vatAmt)],
-        ['Final price, incl. VAT', '', egp(p.grossInclVat)],
-        ['Gross profit', pct(p.grossProfitPct), egp(p.grossProfit)],
-      ],
-      { boldRows: [9, 11] }
+      // Config v13 order (GP, Bonus and EBITDA Pricing): GP = net - COGS; the bonus and the incentive
+      // are a % of GP (v13) or of the markup pool (a revision priced with the v12 method); EBITDA =
+      // GP - overhead - contingency - bonus - incentive. INTERNAL copy only - the customer copy shows
+      // the net, VAT and final price and nothing of this.
+      (() => {
+        const basis = p.pricingMethod === 'gp' ? 'of GP' : 'of the markup pool';
+        return [
+          ['COGS (BOQ)', '', egp(p.cogs)],
+          ['Gross profit (net - COGS)', pct(p.grossProfitPct), egp(p.grossProfit)],
+          [`Sales bonus (${basis})`, pct(p.salesBonusPct), egp(p.salesBonusAmt)],
+          [`Engineering incentive (${basis})`, pct(p.engineeringIncentivePct), egp(p.engineeringIncentiveAmt)],
+          ['Overhead (of COGS)', pct(p.overheadPct), egp(p.overheadAmt)],
+          ['Contingency (of COGS)', pct(p.contingencyPct), egp(p.contingencyAmt)],
+          ['EBITDA (% of net)', pct(p.ebitdaPctOfNet), egp(p.ebitda)],
+          ['EBITDA (% of GP)', pct(p.ebitdaPctOfGp), ''],
+          ['Category addition (in the price)', pct(p.categoryAdditionPct), egp(p.categoryAdditionAmt)],
+          ['Discount (in the price)', pct(p.discountPct), egp(p.discountAmt ? -p.discountAmt : 0)],
+          ['Net price, excl. VAT', '', egp(p.netExclVat)],
+          ['VAT', pct(p.vatPct), egp(p.vatAmt)],
+          ['Final price, incl. VAT', '', egp(p.grossInclVat)],
+        ];
+      })(),
+      { boldRows: [1, 6, 10, 12] }
     );
     w.heading('Internal: approval log');
     w.table(

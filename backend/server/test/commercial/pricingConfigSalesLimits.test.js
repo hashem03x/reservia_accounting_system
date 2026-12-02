@@ -35,7 +35,11 @@ test('getActiveConfig: a brand-new configuration has the real, already-agreed de
   const config = await pricingConfigService.getActiveConfig();
   assert.equal(config.salesLimits.discountMaxPct, 0.05, "today's real discount authority threshold");
   assert.equal(config.salesLimits.gpFloorPct, 0.15, "today's real GP floor (approvalService.js GP_FLOOR_DEFAULT)");
-  assert.equal(config.salesLimits.categoryAdditionDefaultPct, 0.19, "today's real category addition default");
+  // Config v13 ("GP, Bonus and EBITDA Pricing", 2 Dec 2026): a new configuration starts on the GP
+  // method with the document's initial levers - category addition 0% default per line (was 19%).
+  assert.equal(config.salesLimits.categoryAdditionDefaultPct, 0, 'Config v13: category addition 0% default per line');
+  assert.equal(config.pricingMethod, 'gp');
+  assert.deepEqual(config.levers, { overheadPct: 0.34, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.08, engineeringIncentivePct: 0.02, categoryAdditionPct: 0, discountPct: 0 });
   assert.equal(config.salesLimits.categoryAdditionMinPct, null, 'genuinely undecided - never a guessed number');
   assert.equal(config.salesLimits.categoryAdditionMaxPct, null, 'genuinely undecided - never a guessed number');
   assert.equal(config.salesLimits.concessionCeilingPct, null, 'genuinely undecided - never a guessed number');

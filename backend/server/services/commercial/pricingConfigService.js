@@ -2,7 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const PricingConfig = require('../../models/commercial/pricingConfigModel');
-const { BRIEF_DEFAULT_LEVERS, LEVER_KEYS } = require('./commercialPricingService');
+const { V13_DEFAULT_LEVERS, LEVER_KEYS, methodOf, markupMultiplier, resultingGpPct } = require('./commercialPricingService');
 const { CATEGORIES } = require('../../utils/commercial/constants');
 const { canonicalCountry } = require('../../utils/commercial/regions');
 const { engineSettings, proposalSettings, validateEngine, validateProposal } = require('./dealEngineSettings');
@@ -20,7 +20,8 @@ async function getActiveConfig() {
   const existing = await PricingConfig.findOne({ key: KEY }).lean();
   if (existing) return normalize(existing);
   try {
-    await PricingConfig.create({ key: KEY, version: 1, levers: { ...BRIEF_DEFAULT_LEVERS }, note: 'Initial defaults - Developer Brief section 3.3' });
+    // A NEW configuration starts on Config v13's method and initial values (GP, Bonus and EBITDA Pricing).
+    await PricingConfig.create({ key: KEY, version: 1, pricingMethod: 'gp', levers: { ...V13_DEFAULT_LEVERS }, salesLimits: { categoryAdditionDefaultPct: 0 }, note: 'Initial defaults - Config v13 (GP, bonus and EBITDA pricing)' });
   } catch (err) {
     if (err?.code !== 11000) throw err; // a concurrent first call seeded it
   }
@@ -29,7 +30,27 @@ async function getActiveConfig() {
 
 function normalize(doc) {
   const vat = doc.vatPctByCountry instanceof Map ? Object.fromEntries(doc.vatPctByCountry) : { ...(doc.vatPctByCountry || {}) };
-  return { ...doc, vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc) };
+  const pricingMethod = methodOf(doc.pricingMethod);
+  return { ...doc, pricingMethod, ...leverResult(doc.levers, pricingMethod), vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc) };
+}
+
+/** The markup multiplier and the resulting GP % (no category addition or discount) of a set of levers. */
+function leverResult(levers, pricingMethod) {
+  try {
+    return { markupMultiplier: markupMultiplier(levers || {}, pricingMethod), resultingGpPct: resultingGpPct(levers || {}, pricingMethod) };
+  } catch {
+    return { markupMultiplier: null, resultingGpPct: null };
+  }
+}
+
+/** Config v13 rule: sales bonus % + engineering incentive % strictly below 100% (default levers and every category override). */
+function assertBonusBelowHundred(next) {
+  const check = (label, l) => {
+    const sum = (l.salesBonusPct || 0) + (l.engineeringIncentivePct || 0);
+    if (!(sum < 1)) throw new ApiError(`${label}: sales bonus % + engineering incentive % must be below 100% (it is ${Math.round(sum * 1000) / 10}%). Nothing was saved.`, 400);
+  };
+  check('Pricing levers', next.levers || {});
+  for (const [category, o] of Object.entries(next.categoryOverrides || {})) check(category, { ...next.levers, ...o });
 }
 
 /** Levers a NEW revision of `category` starts with. */
@@ -71,6 +92,7 @@ function assertFraction(name, value, max) {
  */
 async function buildNextConfig(current, patch) {
   const next = {
+    pricingMethod: methodOf(current.pricingMethod),
     levers: { ...current.levers },
     vatPctByCountry: { ...current.vatPctByCountry },
     categoryOverrides: { ...current.categoryOverrides },
@@ -215,6 +237,14 @@ async function buildNextConfig(current, patch) {
       next.erpCostAccountCodes[k] = code;
     }
   }
+  // Config v13: the GP method is adopted once and never returned from (v12 revisions keep their own
+  // method anyway - pricing.pricingMethod).
+  if (patch.pricingMethod !== undefined) {
+    if (!['pool', 'gp'].includes(patch.pricingMethod)) throw new ApiError('pricingMethod must be "gp".', 400);
+    if (patch.pricingMethod === 'pool' && next.pricingMethod === 'gp') throw new ApiError('The configuration uses the GP, bonus and EBITDA method (Config v13) - it cannot be switched back to the markup-pool method.', 400);
+    next.pricingMethod = patch.pricingMethod;
+  }
+  assertBonusBelowHundred(next);
   return next;
 }
 
@@ -232,6 +262,7 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
   const next = await buildNextConfig(current, patch);
 
   const before = {
+    pricingMethod: current.pricingMethod,
     levers: current.levers, vatPctByCountry: current.vatPctByCountry, categoryOverrides: current.categoryOverrides,
     discountAuthorityPct: current.discountAuthorityPct, salesLimits: current.salesLimits, salesLimitsBySector: current.salesLimitsBySector, personalLimits: current.personalLimits || [],
     requireMdApprovalForPolicyChange: current.requireMdApprovalForPolicyChange, engine: current.engine, proposal: current.proposal,
@@ -356,7 +387,8 @@ async function getEffectiveConfig(projectId) {
   if (!projectId || !mongoose.Types.ObjectId.isValid(String(projectId))) return global;
   const doc = await ProjectPricingConfig().findOne({ project: projectId }).lean();
   const overrides = doc?.overrides || [];
-  const effective = overrides.length ? applyOverrides(global, overrides) : global;
+  const applied = overrides.length ? applyOverrides(global, overrides) : global;
+  const effective = overrides.length ? { ...applied, ...leverResult(applied.levers, applied.pricingMethod) } : applied;
   return {
     ...effective,
     scope: { projectId: String(projectId), projectVersion: doc?.version || 0, overrides: overrides.map(o => pathKey(o.path)), updatedAt: doc?.updatedAt || null, updatedByName: doc?.updatedByName || null, note: doc?.note || '' },
@@ -458,7 +490,17 @@ const configScope = new AsyncLocalStorage();
 const withConfigScope = (config, fn) => configScope.run(config, fn);
 const scopedConfig = () => configScope.getStore() || null;
 
+/** Read-only preview for the Pricing Configuration page: m and the resulting GP % of the given levers (nothing saved). */
+function previewLevers(levers, pricingMethod = 'gp') {
+  const l = {};
+  for (const k of LEVER_KEYS) if (levers && levers[k] !== undefined && levers[k] !== null && levers[k] !== '') l[k] = Number(levers[k]);
+  const sum = (l.salesBonusPct || 0) + (l.engineeringIncentivePct || 0);
+  if (!(sum < 1)) return { pricingMethod: methodOf(pricingMethod), markupMultiplier: null, resultingGpPct: null, error: 'Sales bonus % + engineering incentive % must be below 100%.' };
+  return { pricingMethod: methodOf(pricingMethod), ...leverResult(l, pricingMethod), error: null };
+}
+
 module.exports = {
+  previewLevers, assertBonusBelowHundred,
   getEffectiveConfig, getProjectConfigView, updateProjectConfig, resetProjectConfig, getProjectHistory, applyOverrides, flattenSettings, CONFIG_FIELDS,
   withConfigScope, scopedConfig, buildNextConfig,
   getActiveConfig, leversFor, salesLimitsFor, personalLimitsFor, vatFor, updateConfig, getHistory,

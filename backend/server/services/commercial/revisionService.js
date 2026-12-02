@@ -6,7 +6,7 @@ const CommercialApproval = require('../../models/commercial/commercialApprovalMo
 const CommercialSupplier = require('../../models/commercial/supplierModel');
 const boqService = require('./boqService');
 const pricingConfigService = require('./pricingConfigService');
-const { pickLevers, LEVER_KEYS, priceLines, withGrossProfit } = require('./commercialPricingService');
+const { pickLevers, LEVER_KEYS, priceLines, withGrossProfit, pricingLeversOf } = require('./commercialPricingService');
 const { resolveProjectRegion } = require('../../utils/commercial/regions');
 const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollups, workflowStatus, computeReleaseStatus } = require('./approvalService');
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
@@ -30,8 +30,9 @@ const boqManualLines = require('./boqManualLines');
 //     the user changes them on the Pricing tab, or explicitly asks to re-apply the current
 //     configuration (`applyCurrentConfig`). A Finance change never silently moves an open revision.
 
+/** A revision's own levers AND its pricing method (Config v13: a revision always keeps its method). */
 function storedLevers(revision) {
-  return revision?.pricing ? pickLevers(revision.pricing) : {};
+  return revision?.pricing ? pricingLeversOf(revision.pricing) : { pricingMethod: 'pool' };
 }
 
 /**
@@ -219,10 +220,12 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   let levers;
   let applied;
   if (!revision || applyCurrentConfig) {
-    levers = { ...pricingConfigService.leversFor(config, project.category), ...overrideLevers };
+    // A new revision (or "apply the current configuration") is priced with the configuration's method.
+    levers = { ...pricingConfigService.leversFor(config, project.category), ...overrideLevers, pricingMethod: config.pricingMethod };
     applied = {
       configVersion: config.version,
       projectConfigVersion: config.scope?.projectVersion || null,
+      pricingMethod: config.pricingMethod,
       appliedAt: new Date(),
       source: Object.keys(overrideLevers).length ? 'revision' : 'config',
       levers: pricingConfigService.leversFor(config, project.category),
@@ -233,6 +236,8 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     const prior = revision.pricingConfigApplied?.source ? revision.pricingConfigApplied : null;
     levers = { ...storedLevers(revision), ...overrideLevers };
     const changed = LEVER_KEYS.some(k => overrideLevers[k] !== undefined && overrideLevers[k] !== storedLevers(revision)[k]);
+    // A revision's levers may be overridden, never its method.
+    levers.pricingMethod = storedLevers(revision).pricingMethod;
     applied = prior
       ? { ...(prior.toObject ? prior.toObject() : prior), source: changed ? 'revision' : prior.source }
       : { configVersion: null, appliedAt: revision.createdAt || null, source: changed ? 'revision' : 'legacy', levers: storedLevers(revision), vatPct: null, discountAuthorityPct: config.discountAuthorityPct };
@@ -612,7 +617,7 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
     return revision; // nothing changed - nothing saved, no sign-off reset
   }
 
-  const levers = pickLevers(revision.pricing || {});
+  const levers = pricingLeversOf(revision.pricing || {});
   const repriced = withLineSelling(seeded, levers);
   const pricing = boqService.priceBoq({
     boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers,
@@ -722,7 +727,7 @@ async function refreshPrices(revisionId, { roles = [], userId = null, userName =
   }
   const equivalents = await priceAcrossEquivalents(reread, selections);
   const withSelections = applySupplierSelections(equivalents, selections);
-  const levers = pickLevers(revision.pricing || {});
+  const levers = pricingLeversOf(revision.pricing || {});
   const repriced = withLineSelling(withLineLevers(withSelections, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 }), levers);
   const boqTotal = repriced.reduce((s, l) => s + (l.total || 0), 0);
   const pricing = boqService.priceBoq({ boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers, discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, lines: repriced });

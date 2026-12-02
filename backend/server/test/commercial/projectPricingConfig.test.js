@@ -111,9 +111,9 @@ test('Test 1 - global configuration: a change updates the global record and new 
 test('Test 2 + 3 - project A\'s markup changes only project A; project B and the global configuration are untouched', async () => {
   const { A, B, input } = await seed();
   const g0 = await cfg.getActiveConfig();
-  await projectSave(A, { levers: { profitPct: 0.2, overheadPct: 0.15 } });
+  await projectSave(A, { levers: { profitPct: 0.2, overheadPct: 0.4 } });
   const effA = await cfg.getEffectiveConfig(A._id);
-  assert.deepEqual([effA.levers.profitPct, effA.levers.overheadPct], [0.2, 0.15]);
+  assert.deepEqual([effA.levers.profitPct, effA.levers.overheadPct], [0.2, 0.4]);
   assert.deepEqual(effA.scope.overrides.sort(), ['levers.overheadPct', 'levers.profitPct']);
   const g1 = await cfg.getActiveConfig();
   assert.deepEqual([g1.levers, g1.version], [g0.levers, g0.version], 'global configuration unchanged (same values, same version)');
@@ -122,7 +122,7 @@ test('Test 2 + 3 - project A\'s markup changes only project A; project B and the
   assert.deepEqual(effB.scope.overrides, []);
   // The same pricing engine, with each project's own configuration.
   const [revA, revB] = [await revisionService.createRevision(A._id, input, {}), await revisionService.createRevision(B._id, input, {})];
-  assert.deepEqual([revA.pricing.profitPct, revA.pricing.overheadPct], [0.2, 0.15]);
+  assert.deepEqual([revA.pricing.profitPct, revA.pricing.overheadPct], [0.2, 0.4]);
   assert.deepEqual([revB.pricing.profitPct, revB.pricing.overheadPct], [g0.levers.profitPct, g0.levers.overheadPct]);
   assert.equal(revA.pricingConfigApplied.projectConfigVersion, 1);
   assert.ok(revA.pricing.netExclVat > revB.pricing.netExclVat, 'A is priced higher than B on the same BOQ');

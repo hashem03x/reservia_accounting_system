@@ -213,7 +213,17 @@ async function planPricing(parsed, user) {
   if (!parsed.pricing) return null;
   const config = await pricingConfigService.getActiveConfig();
   const current = pricingConfigService.leversFor(config, parsed.pricing.category);
-  const diffs = Object.entries(parsed.pricing.levers)
+  // Config v13: the Rev03 workbook's sales bonus / engineering incentive are a % of the MARKUP POOL;
+  // on the GP method they are a % of GP - a different basis, so they are not imported (overhead,
+  // contingency, profit, category addition and discount keep their basis and still are).
+  let levers = { ...parsed.pricing.levers };
+  let note = null;
+  if (config.pricingMethod === 'gp') {
+    const skipped = ['salesBonusPct', 'engineeringIncentivePct'].filter(k => levers[k] !== undefined);
+    for (const k of skipped) delete levers[k];
+    if (skipped.length) note = 'The workbook sales bonus and engineering incentive are a % of the markup pool; the configuration (Config v13) takes them as a % of GP, so they were not imported - set them on the Pricing Configuration page.';
+  }
+  const diffs = Object.entries(levers)
     .filter(([k, v]) => !sameValue(current[k], v))
     .map(([k, v]) => ({ lever: k, before: current[k], after: v }));
   let canApply = true;
@@ -224,7 +234,7 @@ async function planPricing(parsed, user) {
     canApply = false;
     reason = e.message;
   }
-  return { category: parsed.pricing.category, levers: parsed.pricing.levers, current, diffs, canApply, reason };
+  return { category: parsed.pricing.category, levers, current, diffs, canApply, reason, note };
 }
 
 function summarize(plan) {

@@ -235,8 +235,11 @@ const projectSchema = new Schema(
     // explicit record of WHY, so it is never confused with an ordinary manually-held project.
     budgetCheck: {
       balanced: { type: Boolean, default: true },
-      // Contract Value - Total Average Cost - Profit - Category Addition + Discount - must be (near) 0.
+      // Contract Value - Total Average Cost (COGS + overhead + contingency + sales bonus + engineering
+      // incentive) - Planned Margin (EBITDA) - must be (near) 0 (Config v13).
       difference: { type: Number, default: null },
+      // The deal's EBITDA at handover (GP - overhead - contingency - sales bonus - engineering incentive).
+      plannedMargin: { type: Number, default: null },
       details: { type: Schema.Types.Mixed, default: null },
     },
   },

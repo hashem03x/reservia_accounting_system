@@ -85,6 +85,13 @@ exports.getProjectHistory = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('Project pricing configuration history', true, await pricingConfigService.getProjectHistory(req.params.id, Number(req.query.limit) || 50)));
 });
 
+// Config v13: the read-only "Resulting GP %" line under the levers, computed by the backend pricing
+// service for the values being edited (nothing is saved).
+exports.previewLevers = asyncHandler(async (req, res) => {
+  const current = await pricingConfigService.getActiveConfig();
+  res.status(200).json(apiResponse('Pricing lever preview', true, pricingConfigService.previewLevers(req.body?.levers || {}, req.body?.pricingMethod || current.pricingMethod)));
+});
+
 exports.getHistory = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('Pricing configuration history', true, await pricingConfigService.getHistory(Number(req.query.limit) || 50)));
 });
