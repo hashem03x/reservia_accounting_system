@@ -175,7 +175,10 @@ export default function Expenses() {
                 </Table.Thead>
                 <Table.Tbody>
                   {paginatedExpenses.data.map((expense) =>
-                    expense.vendor || expense.expenseType === "salary" ? (
+                    // Vendor, salary AND liability expenses are real (Expenses module) rows; only a
+                    // record from before the module (category + cash payment) is a legacy row. A
+                    // liability expense used to fall into the legacy branch and showed only "-".
+                    expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability" ? (
                       <ClickableRow key={expense._id} className="cursor-pointer" onClick={() => navigate(expense._id)}>
                         <Table.Td className="whitespace-nowrap">
                           {formatDate(expense.date || expense.createdAt, language)}
@@ -183,6 +186,15 @@ export default function Expenses() {
                         <Table.Td className="font-medium">
                           {expense.vendor ? (
                             <TruncatedText text={expense.vendor.name} maxWidthClassName="max-w-[160px]" />
+                          ) : expense.expenseType === "liability" ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="orange" variant="light">
+                                {translate("Liability", "التزام")}
+                              </Badge>
+                              {expense.liabilityAccount && (
+                                <TruncatedText text={`${expense.liabilityAccount.code} - ${expense.liabilityAccount.name}`} maxWidthClassName="max-w-[160px]" />
+                              )}
+                            </div>
                           ) : (
                             <Badge color="grape" variant="light">
                               {translate("Salary", "رواتب")}
@@ -199,13 +211,21 @@ export default function Expenses() {
                                 ? language === "ar-EG" && expense.category.nameAr
                                   ? expense.category.nameAr
                                   : expense.category.name
-                                : "-"
+                                : translate("No category", "بدون تصنيف")
                             }
                             maxWidthClassName="max-w-[140px]"
                           />
                         </Table.Td>
                         <Table.Td>
-                          <TruncatedText text={expense.reference || "-"} maxWidthClassName="max-w-[140px]" />
+                          <TruncatedText
+                            text={
+                              expense.reference ||
+                              expense.notes ||
+                              (expense.liabilityAccount ? expense.liabilityAccount.name : expense.expenseAccount?.name) ||
+                              translate("No reference", "بدون مرجع")
+                            }
+                            maxWidthClassName="max-w-[140px]"
+                          />
                         </Table.Td>
                         <Table.Td className="whitespace-nowrap text-right font-semibold tabular-nums">
                           {money(expense.totalAmount)}

@@ -88,9 +88,15 @@ export default function ExpenseDetail() {
     <AdminLayoutBox
       header={{
         title: translate("Expense", "نفقة"),
-        subTitle: expense.vendor?.name || (expense.expenseType === "salary" ? translate("Salary", "رواتب") : undefined),
+        subTitle:
+          expense.vendor?.name ||
+          (expense.expenseType === "salary"
+            ? translate("Salary", "رواتب")
+            : expense.expenseType === "liability"
+              ? `${translate("Liability", "التزام")}${expense.liabilityAccount ? ` - ${accountText(expense.liabilityAccount)}` : ""}`
+              : undefined),
         backLink: `/${paths.admin}/${paths.home}/${paths.expenses}`,
-        sideElements: (expense.vendor || expense.expenseType === "salary") && (
+        sideElements: (expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability") && (
           <div className="flex flex-wrap gap-2">
             {canUpdate && (
               <Button variant="light" onClick={openEdit}>
@@ -123,9 +129,14 @@ export default function ExpenseDetail() {
               ? `${expense.vendor.name}${expense.vendor.vendorNumber != null ? ` (${expense.vendor.vendorNumber})` : ""}`
               : expense.expenseType === "salary"
                 ? translate("Salary Expense (no vendor)", "مصروف رواتب (بدون مورد)")
-                : "-"
+                : expense.expenseType === "liability"
+                  ? translate("Liability Expense (no vendor)", "مصروف التزام (بدون مورد)")
+                  : "-"
           }
         />
+        {expense.expenseType === "liability" && (
+          <InfoItem label={translate("Liability Account", "حساب الالتزام")} value={accountText(expense.liabilityAccount)} />
+        )}
         <InfoItem label={translate("Expense Account", "حساب المصروف")} value={accountText(expense.expenseAccount)} />
         <InfoItem label={translate("Amount", "المبلغ")} value={money(expense.amount)} />
         <InfoItem
@@ -153,7 +164,10 @@ export default function ExpenseDetail() {
         <InfoItem label={(expense.withholdingTaxAmount ?? 0) > 0 ? translate("Payable to the vendor", "المستحق للمورد") : translate("Total", "الإجمالي")} value={money(expense.totalAmount)} />
         <InfoItem label={translate("Paid", "المدفوع")} value={money(expense.paidAmount ?? 0)} />
         <InfoItem label={translate("Remaining", "المتبقي")} value={money(remaining)} />
-        <InfoItem label={translate("Reference", "المرجع")} value={expense.reference || "-"} />
+        <InfoItem
+          label={translate("Reference", "المرجع")}
+          value={expense.reference || expense.notes || (expense.liabilityAccount ? expense.liabilityAccount.name : expense.expenseAccount?.name) || translate("No reference", "بدون مرجع")}
+        />
         <InfoItem
           label={translate("Expense Category", "تصنيف المصروف")}
           value={
@@ -161,7 +175,7 @@ export default function ExpenseDetail() {
               ? language === "ar-EG" && expense.category.nameAr
                 ? expense.category.nameAr
                 : expense.category.name
-              : "-"
+              : translate("No category", "بدون تصنيف")
           }
         />
         <InfoItem label={translate("Journal Entry", "القيد")} value={<JournalEntryLink entry={expense.journalEntry} />} />
