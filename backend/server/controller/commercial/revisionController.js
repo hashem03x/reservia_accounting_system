@@ -40,10 +40,10 @@ function summaryForRole(summary, roles) {
   return { ...summary, previous: money(summary.previous), current: money(summary.current), changedLines: lines };
 }
 
-/** R7/R9: the Sales-limits row and the active policy version that apply to a project's own category/sector. */
-async function salesLimitsForProjectCategory(category) {
-  const config = await pricingConfigService.getActiveConfig();
-  return { salesLimits: pricingConfigService.salesLimitsFor(config, category), policyVersion: config.version };
+/** R7/R9: the Sales-limits row and the active policy version that apply to a project - its own Pricing Config (global + its overrides), its category/sector. */
+async function salesLimitsForProject(project) {
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
+  return { salesLimits: pricingConfigService.salesLimitsFor(config, project.category), policyVersion: config.version };
 }
 
 /** R11: records who overrode a policy lever on this deal, with the reason, so Approvals shows the MD. */
@@ -87,7 +87,7 @@ exports.setBoqLineVendor = asyncHandler(async (req, res) => {
 exports.selectBoqLineSupplier = asyncHandler(async (req, res, next) => {
   const current = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category' });
   if (!current) return next(new ApiError('Revision not found.', 404));
-  const { salesLimits } = await salesLimitsForProjectCategory(current.project.category);
+  const { salesLimits } = await salesLimitsForProject(current.project);
   const supplierId = (req.body && req.body.supplierId) || null;
   const revision = await revisionService.selectBoqLineSupplier(req.params.id, decodeURIComponent(req.params.component), supplierId, {
     roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null, expectedUnitPrice: req.body && req.body.expectedUnitPrice != null ? req.body.expectedUnitPrice : null, salesLimits,
@@ -142,7 +142,7 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
   // (price inputs, unit-price overrides, re-applying the pricing levers), and the price inputs it
   // never saw are kept rather than wiped by its form.
   const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: current.engineeringInput, manualOverrides, storedLines: current.boqLines, applyCurrentConfig: applyCurrentConfig === true });
-  const { salesLimits, policyVersion } = await salesLimitsForProjectCategory(current.project.category);
+  const { salesLimits, policyVersion } = await salesLimitsForProject(current.project);
   let revision = await revisionService.recomputeCurrentRevision(req.params.id, safeInput, {
     manualOverrides, pricingOverrides, applyCurrentConfig: applyCurrentConfig === true, userId: req.user._id,
     roles: req.commercialRoles, salesLimits,
@@ -184,7 +184,7 @@ exports.setLinePricing = asyncHandler(async (req, res) => {
   const lines = req.body && Array.isArray(req.body.lines) ? req.body.lines : null;
   const current = await CommercialRevision.findById(req.params.id).select('project').populate({ path: 'project', select: 'category' });
   if (!current) throw new ApiError('Revision not found.', 404);
-  const config = await pricingConfigService.getActiveConfig();
+  const config = await pricingConfigService.getEffectiveConfig(current.project._id);
   const revision = await revisionService.setLinePricing(req.params.id, lines, {
     roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null,
     salesLimits: pricingConfigService.salesLimitsFor(config, current.project.category),
@@ -226,7 +226,7 @@ exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
   if (!project) return next(new ApiError('Deal Engine project not found.', 404));
   const previous = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('engineeringInput boqLines').lean();
   const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: previous?.engineeringInput, manualOverrides, storedLines: previous?.boqLines });
-  const { salesLimits, policyVersion } = await salesLimitsForProjectCategory(project.category);
+  const { salesLimits, policyVersion } = await salesLimitsForProject(project);
   let revision = await revisionService.createRevision(req.params.projectId, safeInput, {
     manualOverrides, pricingOverrides, userId: req.user._id, roles: req.commercialRoles, salesLimits, requestId,
   });

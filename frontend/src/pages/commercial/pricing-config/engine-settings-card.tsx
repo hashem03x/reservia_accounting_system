@@ -32,7 +32,8 @@ const DEFAULT_GROUPING: Record<number, number> = { 1: 1, 2: 0.88, 3: 0.82, 4: 0.
  * year and C9 the two-phase tariff path. Saved through the same versioned, audited configuration;
  * new revisions use it and record the settings they were calculated with.
  */
-export default function EngineSettingsCard({ engine, canManage, onSaved }: { engine: DealEngineSettings; canManage: boolean; onSaved: () => void }) {
+// `endpoint`: where the settings are saved - the global configuration, or a project's own (project Pricing Config tab).
+export default function EngineSettingsCard({ engine, canManage, onSaved, endpoint = "commercial/pricing-config" }: { engine: DealEngineSettings; canManage: boolean; onSaved: () => void; endpoint?: string }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
   const [mc4Rule, setMc4Rule] = useState(engine.mc4.rule);
@@ -68,7 +69,7 @@ export default function EngineSettingsCard({ engine, canManage, onSaved }: { eng
     setSaving(true);
     try {
       await privateRequest({
-        url: "commercial/pricing-config",
+        url: endpoint,
         method: "PUT",
         language,
         data: {

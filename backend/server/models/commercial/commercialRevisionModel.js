@@ -263,6 +263,8 @@ const commercialRevisionSchema = new Schema(
     // existed - levers as stored).
     pricingConfigApplied: {
       configVersion: { type: Number, default: null },
+      // The project-level Pricing Config version the revision was priced with (null = global only).
+      projectConfigVersion: { type: Number, default: null },
       appliedAt: { type: Date, default: null },
       source: { type: String, enum: ['config', 'revision', 'legacy', null], default: null },
       levers: { type: Schema.Types.Mixed, default: null },

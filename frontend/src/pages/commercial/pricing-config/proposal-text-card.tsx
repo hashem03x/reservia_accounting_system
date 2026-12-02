@@ -25,7 +25,7 @@ const lines = (v: string) => v.split("\n").map((l) => l.trim()).filter(Boolean);
  * configuration; issued proposals keep the text they were issued with. Legal review before first
  * external use (A6) - the terms here are the sample's wording until then.
  */
-export default function ProposalTextCard({ proposal, canManage, onSaved }: { proposal: ProposalSettings; canManage: boolean; onSaved: () => void }) {
+export default function ProposalTextCard({ proposal, canManage, onSaved, endpoint = "commercial/pricing-config" }: { proposal: ProposalSettings; canManage: boolean; onSaved: () => void; endpoint?: string }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
   const [validityDays, setValidityDays] = useState<number | "">(proposal.validityDays);
@@ -48,7 +48,7 @@ export default function ProposalTextCard({ proposal, canManage, onSaved }: { pro
     setMessage(null);
     try {
       await privateRequest({
-        url: "commercial/pricing-config",
+        url: endpoint,
         method: "PUT",
         language,
         data: {

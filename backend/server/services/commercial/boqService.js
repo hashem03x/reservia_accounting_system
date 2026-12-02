@@ -778,7 +778,7 @@ async function verifyAcCableSizing(revision, project) {
     problems.push('The AC cable sizing does not match the stored engineering inputs - recalculate.');
   }
   // eslint-disable-next-line global-require
-  const settingsNow = dealEngineSettings.engineSettings(await require('./pricingConfigService').getActiveConfig());
+  const settingsNow = dealEngineSettings.engineSettings(await require('./pricingConfigService').getEffectiveConfig(project._id));
   const catalog = await buildOnGridCatalog(canonicalCountry(project.country) || project.country, project.region);
   const redo = er.inverter && er.breaker
     ? onGrid.sizeAcCable({

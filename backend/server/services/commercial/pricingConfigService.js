@@ -65,16 +65,11 @@ function assertFraction(name, value, max) {
 }
 
 /**
- * Finance update. `patch` uses fractions: { levers: {...}, vatPctByCountry: {...}, categoryOverrides, discountAuthorityPct, note }.
- * Increments the version and appends an audit row with the before/after values. Never touches revisions.
+ * The configuration `current` with `patch` applied, every value validated - the ONE set of rules for
+ * the global configuration and for a project's own configuration (updateProjectConfig). Pure: writes
+ * nothing.
  */
-async function updateConfig(patch, { userId = null, userName = null } = {}) {
-  // R8: "a save needs a reason" - previously optional (defaulted to an empty string). Checked here,
-  // not just in the controller/validator, so a direct API call can't skip it either.
-  const note = String(patch.note || '').trim().slice(0, 500);
-  if (!note) throw new ApiError('A reason is required to save a pricing configuration change.', 400);
-
-  const current = await getActiveConfig();
+async function buildNextConfig(current, patch) {
   const next = {
     levers: { ...current.levers },
     vatPctByCountry: { ...current.vatPctByCountry },
@@ -220,6 +215,21 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
       next.erpCostAccountCodes[k] = code;
     }
   }
+  return next;
+}
+
+/**
+ * Finance update. `patch` uses fractions: { levers: {...}, vatPctByCountry: {...}, categoryOverrides, discountAuthorityPct, note }.
+ * Increments the version and appends an audit row with the before/after values. Never touches revisions.
+ */
+async function updateConfig(patch, { userId = null, userName = null } = {}) {
+  // R8: "a save needs a reason" - previously optional (defaulted to an empty string). Checked here,
+  // not just in the controller/validator, so a direct API call can't skip it either.
+  const note = String(patch.note || '').trim().slice(0, 500);
+  if (!note) throw new ApiError('A reason is required to save a pricing configuration change.', 400);
+
+  const current = await getActiveConfig();
+  const next = await buildNextConfig(current, patch);
 
   const before = {
     levers: current.levers, vatPctByCountry: current.vatPctByCountry, categoryOverrides: current.categoryOverrides,
@@ -278,7 +288,179 @@ function assertCanSavePolicyChange(user, config) {
   }
 }
 
+/* ======================= Project-level Pricing Config (2 Dec 2026) =======================
+ * A project's configuration = the global configuration with the project's OWN overrides on top
+ * (models/commercial/projectPricingConfigModel.js). Only overridden settings are stored, each by its
+ * path: a setting the project never changed keeps following the global configuration; an overridden
+ * one keeps its project value whatever the global configuration does later. Same validation
+ * (buildNextConfig), same pricing engine, same audit log (configKey "project:<id>").
+ */
+const { AsyncLocalStorage } = require('async_hooks');
+const mongoose = require('mongoose');
+
+/** The settings a project can override - every editable field of the configuration. */
+const CONFIG_FIELDS = ['levers', 'vatPctByCountry', 'categoryOverrides', 'discountAuthorityPct', 'salesLimits', 'salesLimitsBySector', 'personalLimits', 'requireMdApprovalForPolicyChange', 'erpCostAccountCodes', 'engine', 'proposal'];
+const ProjectPricingConfig = () => require('../../models/commercial/projectPricingConfigModel'); // eslint-disable-line global-require
+
+const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+const jsonClone = v => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const pathKey = path => path.join('.');
+
+function pickFields(config) {
+  return Object.fromEntries(CONFIG_FIELDS.map(k => [k, jsonClone(config[k])]));
+}
+
+/** Leaf settings of a configuration: Map(pathKey -> {path, value}). Arrays (personal limits, lists) are one setting. */
+function flattenSettings(obj, prefix = [], out = new Map()) {
+  for (const [k, v] of Object.entries(obj || {})) {
+    const path = [...prefix, k];
+    if (isPlainObject(v) && Object.keys(v).length) flattenSettings(v, path, out);
+    else if (!(isPlainObject(v) && !Object.keys(v).length)) out.set(pathKey(path), { path, value: v === undefined ? null : v });
+  }
+  return out;
+}
+
+/** The global configuration with `overrides` ([{path, value}]) set on top. Never mutates the input. */
+function applyOverrides(globalConfig, overrides) {
+  const out = { ...globalConfig, ...pickFields(globalConfig) };
+  for (const o of overrides || []) {
+    if (!Array.isArray(o.path) || !o.path.length || !CONFIG_FIELDS.includes(o.path[0])) continue;
+    let node = out;
+    for (const seg of o.path.slice(0, -1)) {
+      if (!isPlainObject(node[seg])) node[seg] = {};
+      node = node[seg];
+    }
+    node[o.path[o.path.length - 1]] = jsonClone(o.value);
+  }
+  return out;
+}
+
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Validates a project id and loads the project (404 when it does not exist). */
+async function loadProject(projectId) {
+  if (!mongoose.Types.ObjectId.isValid(String(projectId || ''))) throw new ApiError('Invalid project id.', 400);
+  const project = await mongoose.connection.db.collection('commercialprojects').findOne({ _id: new mongoose.Types.ObjectId(String(projectId)) }, { projection: { projectCode: 1, dealNumber: 1, name: 1, category: 1, country: 1, archived: 1 } });
+  if (!project) throw new ApiError('Deal Engine project not found.', 404);
+  return project;
+}
+
+/**
+ * The configuration a project prices with: global + the project's overrides. Same shape as
+ * getActiveConfig() (version = the global version), plus `scope`: { projectId, projectVersion,
+ * overrides: [pathKey], updatedAt, updatedByName }. Without a project id (or no overrides) it is the
+ * global configuration.
+ */
+async function getEffectiveConfig(projectId) {
+  const global = await getActiveConfig();
+  if (!projectId || !mongoose.Types.ObjectId.isValid(String(projectId))) return global;
+  const doc = await ProjectPricingConfig().findOne({ project: projectId }).lean();
+  const overrides = doc?.overrides || [];
+  const effective = overrides.length ? applyOverrides(global, overrides) : global;
+  return {
+    ...effective,
+    scope: { projectId: String(projectId), projectVersion: doc?.version || 0, overrides: overrides.map(o => pathKey(o.path)), updatedAt: doc?.updatedAt || null, updatedByName: doc?.updatedByName || null, note: doc?.note || '' },
+  };
+}
+
+/** Everything the project Pricing Config tab shows: the effective values, the global ones and which settings are overridden. */
+async function getProjectConfigView(projectId) {
+  const project = await loadProject(projectId);
+  const [effective, global, doc] = await Promise.all([getEffectiveConfig(project._id), getActiveConfig(), ProjectPricingConfig().findOne({ project: project._id }).lean()]);
+  const globalFlat = flattenSettings(pickFields(global));
+  return {
+    ...effective,
+    global: pickFields(global),
+    globalVersion: global.version,
+    project: { id: String(project._id), projectCode: project.projectCode, dealNumber: project.dealNumber || null, name: project.name, category: project.category, country: project.country, archived: !!project.archived },
+    overrides: (doc?.overrides || []).map(o => ({ key: pathKey(o.path), path: o.path, value: o.value, globalValue: globalFlat.get(pathKey(o.path))?.value ?? null, at: o.at, byName: o.byName })),
+  };
+}
+
+async function writeProjectOverrides(project, doc, overrides, { note, userId, userName, audit }) {
+  const PPC = ProjectPricingConfig();
+  const version = (doc?.version || 0) + 1;
+  let saved;
+  if (!doc) {
+    try {
+      saved = (await PPC.create({ project: project._id, version, overrides, note, updatedBy: userId, updatedByName: userName })).toObject();
+    } catch (err) {
+      if (err?.code === 11000) throw new ApiError('The project pricing configuration was changed by someone else - reload and try again.', 409);
+      throw err;
+    }
+  } else {
+    saved = await PPC.findOneAndUpdate({ _id: doc._id, version: doc.version }, { $set: { overrides, version, note, updatedBy: userId, updatedByName: userName } }, { new: true }).lean();
+    if (!saved) throw new ApiError('The project pricing configuration was changed by someone else - reload and try again.', 409);
+  }
+  await Audit.create({ configKey: `project:${project._id}`, version, before: { overrides: (doc?.overrides || []).map(o => ({ key: pathKey(o.path), value: o.value })) }, after: { overrides: overrides.map(o => ({ key: pathKey(o.path), value: o.value })), ...audit }, note, changedBy: userId, changedByName: userName });
+  return saved;
+}
+
+/**
+ * Saves a change to ONE project's configuration. `patch` is the same shape the global page sends;
+ * every setting whose value it changes (against the project's current effective value) becomes - or
+ * stays - a project override; nothing global and no other project is touched. Validated with the
+ * global rules. A reason is required. Never re-prices a revision (see revisionService applyCurrentConfig).
+ */
+async function updateProjectConfig(projectId, patch, { userId = null, userName = null } = {}) {
+  const note = String(patch?.note || '').trim().slice(0, 500);
+  if (!note) throw new ApiError('A reason is required to save a pricing configuration change.', 400);
+  const project = await loadProject(projectId);
+  if (project.archived) throw new ApiError(`Deal ${project.dealNumber || project.projectCode} is archived - its pricing configuration cannot be changed.`, 409);
+  const global = await getActiveConfig();
+  const doc = await ProjectPricingConfig().findOne({ project: project._id }).lean();
+  const before = applyOverrides(global, doc?.overrides || []);
+  const next = await buildNextConfig(before, patch || {});
+  const beforeFlat = flattenSettings(pickFields(before));
+  const nextFlat = flattenSettings(pickFields(next));
+  const map = new Map((doc?.overrides || []).map(o => [pathKey(o.path), { path: o.path, value: o.value, at: o.at, byName: o.byName }]));
+  const changed = [];
+  for (const key of new Set([...beforeFlat.keys(), ...nextFlat.keys()])) {
+    const b = beforeFlat.get(key);
+    const n = nextFlat.get(key);
+    if (sameValue(b?.value, n?.value)) continue;
+    changed.push(key);
+    map.set(key, { path: (n || b).path, value: n ? n.value : null, at: new Date(), byName: userName });
+  }
+  if (!changed.length) return getEffectiveConfig(project._id);
+  await writeProjectOverrides(project, doc, [...map.values()], { note, userId, userName, audit: { changed } });
+  return getEffectiveConfig(project._id);
+}
+
+/**
+ * Resets project overrides back to the global configuration: `paths` (each a setting or a group,
+ * e.g. "levers.profitPct" or "engine.mc4"), or every override when `paths` is null. A reason is required.
+ */
+async function resetProjectConfig(projectId, { paths = null, note, userId = null, userName = null } = {}) {
+  const reason = String(note || '').trim().slice(0, 500);
+  if (!reason) throw new ApiError('A reason is required to reset the project pricing configuration.', 400);
+  const project = await loadProject(projectId);
+  if (project.archived) throw new ApiError(`Deal ${project.dealNumber || project.projectCode} is archived - its pricing configuration cannot be changed.`, 409);
+  const doc = await ProjectPricingConfig().findOne({ project: project._id }).lean();
+  const current = doc?.overrides || [];
+  if (paths !== null && (!Array.isArray(paths) || !paths.length || paths.some(x => typeof x !== 'string' || !x.trim()))) throw new ApiError('Name the settings to reset.', 400);
+  const hit = o => paths === null || paths.some(x => pathKey(o.path) === x || pathKey(o.path).startsWith(`${x}.`));
+  const removed = current.filter(hit);
+  if (!removed.length) return getEffectiveConfig(project._id);
+  await writeProjectOverrides(project, doc, current.filter(o => !hit(o)), { note: reason, userId, userName, audit: { reset: paths === null ? 'all' : removed.map(o => pathKey(o.path)) } });
+  return getEffectiveConfig(project._id);
+}
+
+async function getProjectHistory(projectId, limit = 50) {
+  const project = await loadProject(projectId);
+  return Audit.find({ configKey: `project:${project._id}` }).sort({ version: -1 }).limit(Math.min(Math.max(limit, 1), 200)).lean();
+}
+
+/* The configuration a calculation runs with. revisionService runs a project's calculation inside
+ * withConfigScope(effectiveConfig, ...) so lookups deep in the BOQ build (the Price Book exchange
+ * rates) use the PROJECT's configuration without passing it through every function. */
+const configScope = new AsyncLocalStorage();
+const withConfigScope = (config, fn) => configScope.run(config, fn);
+const scopedConfig = () => configScope.getStore() || null;
+
 module.exports = {
+  getEffectiveConfig, getProjectConfigView, updateProjectConfig, resetProjectConfig, getProjectHistory, applyOverrides, flattenSettings, CONFIG_FIELDS,
+  withConfigScope, scopedConfig, buildNextConfig,
   getActiveConfig, leversFor, salesLimitsFor, personalLimitsFor, vatFor, updateConfig, getHistory,
   canManagePricingConfig, assertCanSavePolicyChange, LEVER_MAX, VAT_MAX, SALES_LIMIT_KEYS,
 };

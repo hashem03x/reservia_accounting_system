@@ -6,7 +6,7 @@ const CommercialApproval = require('../../models/commercial/commercialApprovalMo
 const CommercialSupplier = require('../../models/commercial/supplierModel');
 const boqService = require('./boqService');
 const pricingConfigService = require('./pricingConfigService');
-const { pickLevers, LEVER_KEYS, priceLines } = require('./commercialPricingService');
+const { pickLevers, LEVER_KEYS, priceLines, withGrossProfit } = require('./commercialPricingService');
 const { resolveProjectRegion } = require('../../utils/commercial/regions');
 const { computeMdRequired, invalidateForChanges, recordResets, syncProjectRollups, workflowStatus, computeReleaseStatus } = require('./approvalService');
 const { fingerprints } = require('../../utils/commercial/approvalFingerprint');
@@ -210,7 +210,10 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   const regionCheck = resolveProjectRegion(project.country, project.region);
   if (regionCheck.error && project.category !== 'Agriculture Pumping') throw new ApiError(`${regionCheck.error} Edit the project to set it.`, 400);
 
-  const config = await pricingConfigService.getActiveConfig();
+  // The PROJECT's configuration: the global Pricing Configuration with this project's own overrides
+  // (project-level Pricing Config, 2 Dec 2026) - the same configuration for levers, VAT, engine
+  // settings and (via withConfigScope below) the Price Book exchange rates.
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
   const overrideLevers = pickLevers(pricingOverrides);
 
   let levers;
@@ -219,6 +222,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     levers = { ...pricingConfigService.leversFor(config, project.category), ...overrideLevers };
     applied = {
       configVersion: config.version,
+      projectConfigVersion: config.scope?.projectVersion || null,
       appliedAt: new Date(),
       source: Object.keys(overrideLevers).length ? 'revision' : 'config',
       levers: pricingConfigService.leversFor(config, project.category),
@@ -241,14 +245,14 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   const engineSettings = dealEngineSettings.engineSettings(config);
   let built;
   try {
-    built = await boqService.buildBoq({
+    built = await pricingConfigService.withConfigScope(config, () => boqService.buildBoq({
       category: project.category, engineeringInput, country: project.country, region: project.region, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
       // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
       // the previous revision's), applied per material identity (boqSupplierSelection.js).
       supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
       manualLines: useManualLines,
       itemPicks: useItemPicks,
-    });
+    }));
   } catch (err) {
     throw (await namedMissingItems(err, engineeringInput, revision)) || err;
   }
@@ -291,7 +295,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     dieselComparison: dieselComparison || null,
     status: 'Calculated',
     ruleVersion: dealEngineSettings.RULE_VERSION,
-    engineSettingsApplied: { configVersion: config.version, ...engineSettings },
+    engineSettingsApplied: { configVersion: config.version, projectConfigVersion: config.scope?.projectVersion || null, ...engineSettings },
     priceChangedSinceCalculation: false,
     invalidatedAt: null,
     invalidationReason: null,
@@ -381,7 +385,7 @@ async function resetSignedStages(revision, reason, { userId = null } = {}) {
       reset.map(r => ({
         revision: revision._id, project: revision.project?._id || revision.project, stage: r.stage, status: 'Pending', action: 'Reset', approver: userId, note: `Reset from ${r.previous}: ${reason}`,
         revisionNumber: revision.revisionNumber, calculatedAt: revision.lastCalculatedAt || null, workflowVersion: revision.approvalWorkflow || 1,
-        valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: revision.pricing?.grossProfitPct ?? null },
+        valueSnapshot: { netExclVat: revision.pricing?.netExclVat ?? null, grossProfitPct: withGrossProfit(revision.pricing)?.grossProfitPct ?? null },
       }))
     );
   }

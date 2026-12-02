@@ -17,7 +17,7 @@ type Row = { user: string | null; discountMax: number | ""; netLimit: number | "
  * sign-off). Blank = no personal limit. Saved as a versioned Pricing Configuration change (reason
  * required), like every other field on this page.
  */
-export default function PersonalLimits({ limits, canManage, onSaved }: { limits: PersonalLimit[]; canManage: boolean; onSaved: () => void }) {
+export default function PersonalLimits({ limits, canManage, onSaved, endpoint = "commercial/pricing-config" }: { limits: PersonalLimit[]; canManage: boolean; onSaved: () => void; endpoint?: string }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
   const [people, setPeople] = useState<{ value: string; label: string }[]>([]);
@@ -43,7 +43,7 @@ export default function PersonalLimits({ limits, canManage, onSaved }: { limits:
     setSaving(true);
     try {
       await privateRequest({
-        url: "commercial/pricing-config",
+        url: endpoint,
         method: "PUT",
         data: {
           personalLimits: rows.filter((r) => r.user).map((r) => ({ user: r.user, discountMaxPct: r.discountMax === "" ? null : Number(r.discountMax) / 100, netApprovalLimitEgp: r.netLimit === "" ? null : Number(r.netLimit) })),

@@ -76,7 +76,8 @@ function approvalsOf(revision) {
  */
 function buildProposalData({ project, revision, proposalNumber, issueDate, settings }) {
   const words = systemWords(project, revision);
-  const p = revision.pricing ? (revision.pricing.toObject ? revision.pricing.toObject() : revision.pricing) : {};
+  // eslint-disable-next-line global-require
+  const p = revision.pricing ? require('./commercialPricingService').withGrossProfit(revision.pricing) : {};
   const er = revision.engineeringResult || {};
   const ei = revision.engineeringInput || {};
   const designKwp = p.designKwp || ei.kWp || null;
@@ -136,7 +137,7 @@ async function loadForDocument(revisionId) {
 async function previewProposal(revisionId, { copy = 'customer' } = {}) {
   const { revision, project } = await loadForDocument(revisionId);
   if (await ensureDealIdentifiers(project)) await project.save();
-  const settings = proposalSettings(await pricingConfigService.getActiveConfig());
+  const settings = proposalSettings(await pricingConfigService.getEffectiveConfig(project._id));
   const data = buildProposalData({ project, revision, proposalNumber: project.proposalNumber || `${project.dealNumber}-P01`, issueDate: new Date(), settings });
   return { pdf: await renderProposalPdf(data, { copy, draft: true }), proposalNumber: data.proposalNumber };
 }
@@ -213,7 +214,7 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
 
   const version = (await CommercialProposal.countDocuments({ project: revision.project })) + 1;
   const proposalNumber = proposalNumberFor(project.dealNumber, version);
-  const settings = proposalSettings(await pricingConfigService.getActiveConfig());
+  const settings = proposalSettings(await pricingConfigService.getEffectiveConfig(project._id));
   const issueDate = new Date();
   const data = buildProposalData({ project, revision, proposalNumber, issueDate, settings });
   if (releaseOverride) data.releaseOverride = releaseOverride;

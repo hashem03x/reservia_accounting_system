@@ -58,6 +58,33 @@ exports.loadReferenceRatesMatrix = asyncHandler(async (req, res) => {
   res.status(201).json(apiResponse('Reference Rates Matrix loaded', true, version));
 });
 
+/* ---------- Project-level Pricing Config (2 Dec 2026) ----------
+ * The same configuration, scoped to ONE project (pricingConfigService.getProjectConfigView /
+ * updateProjectConfig / resetProjectConfig): the same MD-only gate as the global page (route-level
+ * requireReadAccess / requireManageAccess), the project id validated, an archived project read-only. */
+exports.getProjectConfig = asyncHandler(async (req, res) => {
+  const view = await pricingConfigService.getProjectConfigView(req.params.id);
+  res.status(200).json(apiResponse('Project pricing configuration', true, { ...view, canManage: pricingConfigService.canManagePricingConfig(req.user) && !view.project.archived, limits: pricingConfigService.LEVER_MAX }));
+});
+exports.updateProjectConfig = asyncHandler(async (req, res) => {
+  const effective = await pricingConfigService.getEffectiveConfig(req.params.id);
+  pricingConfigService.assertCanSavePolicyChange(req.user, effective);
+  await pricingConfigService.updateProjectConfig(req.params.id, req.body || {}, { userId: req.user._id, userName: req.user.name || null });
+  const view = await pricingConfigService.getProjectConfigView(req.params.id);
+  console.info(`[Commercial] project ${req.params.id} pricing configuration v${view.scope?.projectVersion} saved by user ${req.user._id}`);
+  res.status(200).json(apiResponse('Project pricing configuration saved. It applies to this project only - new revisions use it; existing revisions keep their rates until re-priced.', true, view));
+});
+exports.resetProjectConfig = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const effective = await pricingConfigService.getEffectiveConfig(req.params.id);
+  pricingConfigService.assertCanSavePolicyChange(req.user, effective);
+  await pricingConfigService.resetProjectConfig(req.params.id, { paths: body.all === true ? null : body.paths, note: body.note, userId: req.user._id, userName: req.user.name || null });
+  res.status(200).json(apiResponse(body.all === true ? 'Project pricing configuration reset to the global defaults.' : 'Setting reset to the global default.', true, await pricingConfigService.getProjectConfigView(req.params.id)));
+});
+exports.getProjectHistory = asyncHandler(async (req, res) => {
+  res.status(200).json(apiResponse('Project pricing configuration history', true, await pricingConfigService.getProjectHistory(req.params.id, Number(req.query.limit) || 50)));
+});
+
 exports.getHistory = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('Pricing configuration history', true, await pricingConfigService.getHistory(Number(req.query.limit) || 50)));
 });

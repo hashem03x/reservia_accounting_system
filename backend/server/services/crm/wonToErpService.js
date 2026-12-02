@@ -240,7 +240,7 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
   const customerUser = project.customer;
   if (!customerUser) throw new ApiError('The deal has no customer to create the ERP project for.', 400);
 
-  const config = await pricingConfigService.getActiveConfig();
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
   const session = await mongoose.startSession();
   try {
     let erpProject;

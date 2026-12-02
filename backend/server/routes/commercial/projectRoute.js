@@ -5,6 +5,7 @@ const projectController = require('../../controller/commercial/projectController
 const handoffController = require('../../controller/commercial/handoffController');
 const projectAttachmentRoute = require('./projectAttachmentRoute');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
+const pricingConfigController = require('../../controller/commercial/pricingConfigController');
 
 // Mounted at /api/v1/commercial/projects. Central Business Portal SSO (same JWT session as the
 // rest of the app): authController.protect loads the real user and its systemMemberships from the
@@ -30,6 +31,12 @@ router.post('/:id/duplicate', projectController.duplicateProject);
 router.get('/:id/revisions', projectController.listRevisions);
 // Link the REAL ERP project once the ERP has created it (never fabricated) - MD / Commercial Director.
 router.patch('/:id/erp-project', requireCommercialRole('md', 'commercial_director'), requireActiveProject('project'), handoffController.linkErpProject);
+// Project-level Pricing Config (2 Dec 2026): the global configuration's fields, for THIS project only.
+// MD only (same gate as the global page - DB-loaded memberships, never a platform-admin shortcut).
+router.get('/:id/pricing-config', pricingConfigController.requireReadAccess, pricingConfigController.getProjectConfig);
+router.put('/:id/pricing-config', pricingConfigController.requireManageAccess, requireActiveProject('project'), pricingConfigController.updateProjectConfig);
+router.post('/:id/pricing-config/reset', pricingConfigController.requireManageAccess, requireActiveProject('project'), pricingConfigController.resetProjectConfig);
+router.get('/:id/pricing-config/history', pricingConfigController.requireReadAccess, pricingConfigController.getProjectHistory);
 router.use('/:projectId/attachments', projectAttachmentRoute);
 
 module.exports = router;

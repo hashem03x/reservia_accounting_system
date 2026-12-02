@@ -23,7 +23,8 @@ async function currentFxRates() {
   const pricingConfigService = require('./pricingConfigService');
   // eslint-disable-next-line global-require
   const { engineSettings } = require('./dealEngineSettings');
-  return engineSettings(await pricingConfigService.getActiveConfig()).fxRatesEgp || {};
+  // Inside a project's calculation the project's configuration (global + its overrides), else global.
+  return engineSettings(pricingConfigService.scopedConfig() || (await pricingConfigService.getActiveConfig())).fxRatesEgp || {};
 }
 
 /**

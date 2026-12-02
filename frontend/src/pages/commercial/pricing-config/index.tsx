@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import dayjs from "dayjs";
 import errorMessage from "@/utils/helpers/error-message";
-import { Alert, Button, NumberInput, Select, Switch, Table, Textarea } from "@mantine/core";
+import { Alert, Badge, Button, Modal, NumberInput, Select, Switch, Table, Textarea } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -13,6 +13,7 @@ import SectionCard from "@/components/ui/section-card";
 import PersonalLimits from "./_components/personal-limits";
 import { CogsAccountOption, ErpCostAccountCodes, PricingConfig, PricingLevers } from "@/types/commercial";
 import PctInput, { toPct } from "../_shared/PctInput";
+import { ConfigScopeProvider, ScopeMark, ScopeOverride, ScopeSection } from "./config-scope";
 
 // Nullable Sales-limits fields (R6/R7) - "" means "not set" (never 0, which is a real, different
 // value from "no limit configured"). Mirrors toPct's fraction<->percent convention.
@@ -36,20 +37,53 @@ const LEVERS: { key: keyof PricingLevers; en: string; ar: string; hint: string }
   { key: "profitPct", en: "Profit", ar: "الربح", hint: "% of COGS" },
   { key: "salesBonusPct", en: "Sales bonus", ar: "مكافأة المبيعات", hint: "% of the markup pool" },
   { key: "engineeringIncentivePct", en: "Engineering incentive", ar: "حافز الهندسة", hint: "% of the markup pool" },
-  { key: "categoryAdditionPct", en: "Category addition", ar: "إضافة الفئة", hint: "% of the base price" },
-  { key: "discountPct", en: "Discount", ar: "الخصم", hint: "% of the pre-discount price" },
+  { key: "categoryAdditionPct", en: "Category addition", ar: "إضافة الفئة", hint: "% of the line cost" },
+  { key: "discountPct", en: "Discount", ar: "الخصم", hint: "% of the line cost" },
 ];
 
-type AuditRow = { _id: string; version: number; before: { levers: PricingLevers; vatPctByCountry: Record<string, number> } | null; after: { levers: PricingLevers; vatPctByCountry: Record<string, number> }; note: string; changedByName: string | null; createdAt: string };
+type AuditRow = {
+  _id: string; version: number;
+  before: { levers?: PricingLevers; vatPctByCountry?: Record<string, number>; overrides?: { key: string; value: unknown }[] } | null;
+  after: { levers?: PricingLevers; vatPctByCountry?: Record<string, number>; overrides?: { key: string; value: unknown }[]; changed?: string[]; reset?: string[] | "all" };
+  note: string; changedByName: string | null; createdAt: string;
+};
 
-// QA finding B3 - the ONE pricing configuration record Finance maintains without a deploy. New
-// revisions start from it; existing revisions keep the rates they were priced with. Editable only by
-// Finance (ERP admin), the Commercial Director or the MD - enforced by the backend.
-export default function PricingConfigPage() {
+/** The project-scope extras GET commercial/projects/:id/pricing-config returns on top of the configuration. */
+type ScopedConfig = PricingConfig & {
+  overrides?: ScopeOverride[];
+  project?: { id: string; projectCode: string; dealNumber: string | null; name: string; category: string; archived: boolean };
+  scope?: { projectVersion: number; updatedAt: string | null; updatedByName: string | null };
+  globalVersion?: number;
+};
+
+/** One setting with its project-scope mark under it (nothing extra on the global page). */
+function Field({ path, label, children }: { path: string; label?: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      {children}
+      <ScopeMark path={path} label={label} />
+    </div>
+  );
+}
+
+export type ProjectScope = {
+  id: string;
+  /** The project's current revision - for "Re-price the current revision with this configuration". */
+  revision?: { _id: string; engineeringInput?: Record<string, unknown> | null } | null;
+  onRepriced?: () => void;
+};
+
+/**
+ * The Pricing Configuration - global (the default page) or, with `project`, ONE project's own
+ * configuration: the same fields and cards, saved against that project only (backend
+ * pricingConfigService.updateProjectConfig); each setting shows whether it is the project's value or
+ * inherited from the global configuration, with a reset to the global default.
+ */
+export function PricingConfigView({ project }: { project?: ProjectScope }) {
   const { translate, language } = useLanguage();
-  useDocumentTitle(`${translate("Pricing Configuration", "إعدادات التسعير")} | Reservia Deal Engine`);
+  const base = project ? `commercial/projects/${project.id}/pricing-config` : "commercial/pricing-config";
 
-  const { privateRequest, loading, setLoading, error, setError, data: config, setData: setConfig } = useDataHandler<PricingConfig | null>({ initialData: null, initialLoading: true });
+  const { privateRequest, loading, setLoading, error, setError, data: config, setData: setConfig } = useDataHandler<ScopedConfig | null>({ initialData: null, initialLoading: true });
   const [levers, setLevers] = useState<Record<keyof PricingLevers, number> | null>(null);
   const [vatEgypt, setVatEgypt] = useState(14);
   const [vatKsa, setVatKsa] = useState(15);
@@ -68,14 +102,16 @@ export default function PricingConfigPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saved, setSaved] = useState("");
+  const [resetAllOpen, setResetAllOpen] = useState(false);
+  const [resetNote, setResetNote] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const [repriceOpen, setRepriceOpen] = useState(false);
+  const [repricing, setRepricing] = useState(false);
 
   function load() {
     handleRequest(language, setLoading, setError, async () => {
-      const [res, hist] = await Promise.all([
-        privateRequest({ url: "commercial/pricing-config", language }),
-        privateRequest({ url: "commercial/pricing-config/history", language }),
-      ]);
-      const c = res.data as PricingConfig;
+      const [res, hist] = await Promise.all([privateRequest({ url: base, language }), privateRequest({ url: `${base}/history`, language })]);
+      const c = res.data as ScopedConfig;
       setConfig(c);
       setLevers(Object.fromEntries(LEVERS.map((l) => [l.key, toPct(c.levers[l.key])])) as Record<keyof PricingLevers, number>);
       setVatEgypt(toPct(c.vatPctByCountry.Egypt ?? 0.14));
@@ -102,7 +138,7 @@ export default function PricingConfigPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [base]);
 
   async function save() {
     if (!levers) return;
@@ -111,7 +147,7 @@ export default function PricingConfigPage() {
     setSaved("");
     try {
       await privateRequest({
-        url: "commercial/pricing-config",
+        url: base,
         method: "PUT",
         data: {
           levers: Object.fromEntries(LEVERS.map((l) => [l.key, levers[l.key] / 100])),
@@ -132,7 +168,11 @@ export default function PricingConfigPage() {
         language,
       });
       setNote("");
-      setSaved(translate("Saved. New revisions use this configuration; existing revisions keep the rates they were priced with.", "تم الحفظ. النسخ الجديدة تستخدم هذه الإعدادات؛ النسخ الحالية تحتفظ بأسعارها."));
+      setSaved(
+        project
+          ? translate("Saved for this project only. Its new revisions use it; the current revision keeps its rates until it is re-priced. The global configuration and other projects are unchanged.", "تم الحفظ لهذا المشروع فقط. النسخ الجديدة تستخدمه؛ النسخة الحالية تحتفظ بأسعارها حتى إعادة التسعير. الإعدادات العامة والمشاريع الأخرى لم تتغير.")
+          : translate("Saved. New revisions use this configuration; existing revisions keep the rates they were priced with.", "تم الحفظ. النسخ الجديدة تستخدم هذه الإعدادات؛ النسخ الحالية تحتفظ بأسعارها.")
+      );
       load();
     } catch (e) {
       setSaveError(errorMessage(e));
@@ -141,26 +181,143 @@ export default function PricingConfigPage() {
     }
   }
 
+  /** Resets settings (or, with `all`, the whole project) to the global defaults. */
+  async function reset(paths: string[] | null, label: string, reason?: string) {
+    setSaveError("");
+    setSaved("");
+    try {
+      await privateRequest({ url: `${base}/reset`, method: "POST", data: paths ? { paths, note: reason || `Reset to the global default: ${label}` } : { all: true, note: reason }, language });
+      setSaved(paths ? translate(`${label}: back on the global default.`, `${label}: عاد إلى القيمة العامة.`) : translate("All settings are back on the global defaults.", "كل الإعدادات عادت إلى القيم العامة."));
+      load();
+    } catch (e) {
+      setSaveError(errorMessage(e));
+    }
+  }
+
+  async function reprice() {
+    if (!project?.revision) return;
+    setRepricing(true);
+    setSaveError("");
+    setSaved("");
+    try {
+      await privateRequest({ url: `commercial/revisions/${project.revision._id}`, method: "PATCH", data: { engineeringInput: project.revision.engineeringInput || {}, applyCurrentConfig: true }, language });
+      setSaved(translate("The current revision was re-priced with this project's configuration.", "أُعيد تسعير النسخة الحالية بإعدادات هذا المشروع."));
+      setRepriceOpen(false);
+      project.onRepriced?.();
+    } catch (e) {
+      setSaveError(errorMessage(e));
+    } finally {
+      setRepricing(false);
+    }
+  }
+
   if (error) return <ErrorSection errorTitle={translate("Error loading the pricing configuration", "خطأ في تحميل إعدادات التسعير")} errorMessage={error} button={{ text: translate("Try again", "حاول مرة أخرى"), onClick: load }} />;
   if (loading || !config || !levers) return <LoadingSection />;
   const canManage = !!config.canManage;
+  const overrides = config.overrides || [];
+  const version = project ? `project v${config.scope?.projectVersion || 0} · global v${config.globalVersion ?? config.version}` : `v${config.version}`;
 
   return (
-    <AdminLayoutBox header={{ title: translate("Pricing Configuration", "إعدادات التسعير") }}>
+    <ConfigScopeProvider value={{ project: !!project, overrides, canManage, reset: (paths, label) => reset(paths, label) }}>
+      {project && config.project && (
+        <div className="mb-4" data-testid="project-pricing-config">
+          <SectionCard title={`${translate("Pricing Config", "إعدادات التسعير")} - ${config.project.dealNumber || config.project.projectCode} · ${config.project.name}`}>
+            <p className="text-sm text-gray-600">
+              {translate(
+                "This project's own pricing configuration. Changes here apply to this project only - never to the global configuration, other projects or future projects. Settings marked \"Inherited from global\" follow the global Pricing Configuration; a setting changed here becomes a project value and keeps it when the global configuration changes.",
+                "إعدادات التسعير الخاصة بهذا المشروع. التغييرات هنا تخص هذا المشروع فقط - لا تؤثر على الإعدادات العامة أو المشاريع الأخرى أو المستقبلية. الإعدادات \"الموروثة\" تتبع الإعدادات العامة؛ والإعداد الذي يُغيّر هنا يصبح قيمة للمشروع ويبقى عند تغيير الإعدادات العامة."
+              )}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+              <Badge color={overrides.length ? "orange" : "gray"} variant="light" data-testid="project-override-count">
+                {overrides.length
+                  ? translate(`${overrides.length} project value${overrides.length === 1 ? "" : "s"}`, `${overrides.length} قيمة خاصة بالمشروع`)
+                  : translate("All settings inherited from global", "كل الإعدادات موروثة من العامة")}
+              </Badge>
+              {config.project.archived && <Badge color="gray">{translate("Archived - read-only", "مؤرشف - للقراءة فقط")}</Badge>}
+              {canManage && overrides.length > 0 && (
+                <Button size="xs" variant="light" color="red" onClick={() => setResetAllOpen(true)} data-testid="project-reset-all">
+                  {translate("Reset all to global defaults", "إعادة الكل للقيم العامة")}
+                </Button>
+              )}
+              {canManage && project.revision && (
+                <Button size="xs" variant="light" onClick={() => setRepriceOpen(true)} data-testid="project-reprice">
+                  {translate("Re-price the current revision with this configuration", "إعادة تسعير النسخة الحالية بهذه الإعدادات")}
+                </Button>
+              )}
+            </div>
+            {saveError && <p className="mt-2 text-sm text-red-600" data-testid="config-error">{saveError}</p>}
+            {saved && <p className="mt-2 text-sm text-teal-700" data-testid="config-saved">{saved}</p>}
+          </SectionCard>
+          <Modal opened={resetAllOpen} onClose={() => setResetAllOpen(false)} title={translate("Reset the whole project configuration?", "إعادة ضبط كل إعدادات المشروع؟")}>
+            <p className="text-sm text-gray-600">
+              {translate(
+                `All ${overrides.length} project values are removed and every setting returns to the current global defaults. Existing revisions keep their rates until re-priced.`,
+                `ستُحذف كل القيم الخاصة بالمشروع (${overrides.length}) وتعود كل الإعدادات إلى القيم العامة الحالية. النسخ الحالية تحتفظ بأسعارها حتى إعادة التسعير.`
+              )}
+            </p>
+            <Textarea mt="sm" label={translate("Reason (required - kept in the audit log)", "السبب (مطلوب - يُحفظ في السجل)")} value={resetNote} onChange={(e) => setResetNote(e.currentTarget.value)} required data-testid="project-reset-all-note" />
+            <div className="mt-3 flex justify-end gap-2">
+              <Button variant="default" onClick={() => setResetAllOpen(false)}>
+                {translate("Cancel", "إلغاء")}
+              </Button>
+              <Button
+                color="red"
+                loading={resetting}
+                disabled={!resetNote.trim()}
+                data-testid="project-reset-all-confirm"
+                onClick={async () => {
+                  setResetting(true);
+                  await reset(null, "all", resetNote.trim());
+                  setResetting(false);
+                  setResetNote("");
+                  setResetAllOpen(false);
+                }}
+              >
+                {translate("Reset all", "إعادة الكل")}
+              </Button>
+            </div>
+          </Modal>
+          <Modal opened={repriceOpen} onClose={() => setRepriceOpen(false)} title={translate("Re-price the current revision?", "إعادة تسعير النسخة الحالية؟")}>
+            <p className="text-sm text-gray-600">
+              {translate(
+                "The current revision is recalculated with this project's configuration (levers, VAT and settings). Its approvals follow the usual re-approval rule. Issued proposals are not changed.",
+                "تُعاد حسابات النسخة الحالية بإعدادات هذا المشروع. تتبع الموافقات قاعدة إعادة الموافقة المعتادة. العروض الصادرة لا تتغير."
+              )}
+            </p>
+            <div className="mt-3 flex justify-end gap-2">
+              <Button variant="default" onClick={() => setRepriceOpen(false)}>
+                {translate("Cancel", "إلغاء")}
+              </Button>
+              <Button loading={repricing} onClick={reprice} data-testid="project-reprice-confirm">
+                {translate("Re-price", "إعادة التسعير")}
+              </Button>
+            </div>
+          </Modal>
+        </div>
+      )}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <SectionCard title={`${translate("Default pricing levers", "عوامل التسعير الافتراضية")} - v${config.version}`}>
+        <SectionCard title={`${translate("Default pricing levers", "عوامل التسعير الافتراضية")} - ${version}`}>
           {!canManage && (
             <Alert color="gray" variant="light" mb="sm">
-              {translate("Read-only. Only Finance (ERP admin), the Commercial Director or the MD can change the configuration.", "للقراءة فقط. يمكن للمالية أو المدير التجاري أو المدير العام فقط تعديل الإعدادات.")}
+              {translate("Read-only. Only the MD can change the configuration.", "للقراءة فقط. يمكن للمدير العام فقط تعديل الإعدادات.")}
             </Alert>
           )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {LEVERS.map((l) => (
-              <PctInput key={l.key} label={translate(l.en, l.ar)} description={l.hint} value={levers[l.key]} onChange={(v) => setLevers((prev) => (prev ? { ...prev, [l.key]: v } : prev))} disabled={!canManage} />
+              <Field key={l.key} path={`levers.${l.key}`} label={l.en}>
+                <PctInput label={translate(l.en, l.ar)} description={l.hint} value={levers[l.key]} onChange={(v) => setLevers((prev) => (prev ? { ...prev, [l.key]: v } : prev))} disabled={!canManage} data-testid={`lever-${l.key}`} />
+              </Field>
             ))}
-            <PctInput label={translate("VAT - Egypt", "الضريبة - مصر")} value={vatEgypt} onChange={setVatEgypt} disabled={!canManage} />
-            <PctInput label={translate("VAT - Saudi Arabia", "الضريبة - السعودية")} value={vatKsa} onChange={setVatKsa} disabled={!canManage} />
-            <PctInput label={translate("Discount authority (Stage 2 reviews above)", "حد صلاحية الخصم")} value={discountAuthority} onChange={setDiscountAuthority} disabled={!canManage} />
+            <Field path="vatPctByCountry.Egypt" label="VAT - Egypt">
+              <PctInput label={translate("VAT - Egypt", "الضريبة - مصر")} value={vatEgypt} onChange={setVatEgypt} disabled={!canManage} />
+            </Field>
+            <Field path="vatPctByCountry.Saudi Arabia" label="VAT - Saudi Arabia">
+              <PctInput label={translate("VAT - Saudi Arabia", "الضريبة - السعودية")} value={vatKsa} onChange={setVatKsa} disabled={!canManage} />
+            </Field>
+            <Field path="discountAuthorityPct" label="Discount authority">
+              <PctInput label={translate("Discount authority (Stage 2 reviews above)", "حد صلاحية الخصم")} value={discountAuthority} onChange={setDiscountAuthority} disabled={!canManage} />
+            </Field>
           </div>
           {canManage && (
             <>
@@ -170,25 +327,40 @@ export default function PricingConfigPage() {
                 value={note}
                 onChange={(e) => setNote(e.currentTarget.value)}
                 required
+                data-testid="config-note"
               />
-              {saveError && <p className="mt-2 text-sm text-red-600">{saveError}</p>}
-              {saved && <p className="mt-2 text-sm text-teal-700">{saved}</p>}
-              <Button mt="sm" color="teal" loading={saving} onClick={save} disabled={!note.trim()}>
-                {translate("Save configuration", "حفظ الإعدادات")}
+              {!project && saveError && <p className="mt-2 text-sm text-red-600">{saveError}</p>}
+              {!project && saved && <p className="mt-2 text-sm text-teal-700">{saved}</p>}
+              <Button mt="sm" color="teal" loading={saving} onClick={save} disabled={!note.trim()} data-testid="config-save">
+                {project ? translate("Save for this project", "حفظ لهذا المشروع") : translate("Save configuration", "حفظ الإعدادات")}
               </Button>
             </>
           )}
           <p className="mt-3 text-xs text-gray-400">
-            {translate("Last changed", "آخر تغيير")}: {dayjs(config.updatedAt).format("DD MMM YYYY HH:mm")}
-            {config.updatedByName ? ` - ${config.updatedByName}` : ""}
+            {translate("Last changed", "آخر تغيير")}:{" "}
+            {project
+              ? config.scope?.updatedAt
+                ? `${dayjs(config.scope.updatedAt).format("DD MMM YYYY HH:mm")}${config.scope.updatedByName ? ` - ${config.scope.updatedByName}` : ""}`
+                : translate("never - the project follows the global configuration", "أبدًا - المشروع يتبع الإعدادات العامة")
+              : `${dayjs(config.updatedAt).format("DD MMM YYYY HH:mm")}${config.updatedByName ? ` - ${config.updatedByName}` : ""}`}
           </p>
         </SectionCard>
 
         <SectionCard title={translate("How it is applied", "كيف تُطبق")}>
           <ul className="list-disc space-y-1 ps-5 text-sm text-gray-600">
-            <li>{translate("A new revision starts from these levers and records the configuration version it used.", "تبدأ النسخة الجديدة بهذه القيم وتسجل إصدار الإعدادات المستخدم.")}</li>
-            <li>{translate("Existing revisions are never changed by a configuration edit. Overhead, contingency, profit, sales bonus and engineering incentive can not be changed on a project; category addition and discount are set on each BOQ line (the category default above is where a new line starts).", "لا تتغير النسخ الحالية بتعديل الإعدادات. لا يمكن تغيير المصاريف العامة والطوارئ والربح والعمولة والحافز داخل المشروع؛ إضافة الفئة والخصم تُحدد لكل بند في جدول الكميات (القيمة الافتراضية للفئة أعلاه هي بداية البند الجديد).")}</li>
-            <li>{translate("Profit is taken on COGS; sales bonus and engineering incentive on the markup pool; category addition on the base price.", "الربح على التكلفة؛ المكافأة والحافز على مجمع الهوامش؛ إضافة الفئة على السعر الأساسي.")}</li>
+            {project ? (
+              <>
+                <li>{translate("This project's configuration = the global configuration with the project values marked on this tab.", "إعدادات المشروع = الإعدادات العامة مع القيم الخاصة بالمشروع الموضحة هنا.")}</li>
+                <li>{translate("A new revision of this project starts from it; the current revision keeps its rates until you re-price it (button above).", "تبدأ النسخ الجديدة لهذا المشروع منها؛ النسخة الحالية تحتفظ بأسعارها حتى إعادة التسعير (الزر أعلاه).")}</li>
+                <li>{translate("The Rates Matrix (installation and transport rates) is shared by every project - it is edited on the global page only.", "مصفوفة الأسعار (التركيب والنقل) مشتركة بين كل المشاريع - تُعدّل من الصفحة العامة فقط.")}</li>
+              </>
+            ) : (
+              <>
+                <li>{translate("A new revision starts from these levers and records the configuration version it used. A project's own Pricing Config tab can override any setting for that project only.", "تبدأ النسخة الجديدة بهذه القيم وتسجل إصدار الإعدادات المستخدم. يمكن لتبويب إعدادات التسعير في المشروع تجاوز أي إعداد لذلك المشروع فقط.")}</li>
+                <li>{translate("Existing revisions are never changed by a configuration edit. Category addition and discount are set on each BOQ line (the category default above is where a new line starts).", "لا تتغير النسخ الحالية بتعديل الإعدادات. إضافة الفئة والخصم تُحدد لكل بند في جدول الكميات (القيمة الافتراضية للفئة أعلاه هي بداية البند الجديد).")}</li>
+              </>
+            )}
+            <li>{translate("Profit is taken on COGS; sales bonus and engineering incentive on the markup pool; category addition and discount on the line cost. Gross profit = net price - COGS (the sales bonus is not deducted).", "الربح على التكلفة؛ المكافأة والحافز على مجمع الهوامش؛ إضافة الفئة والخصم على تكلفة البند. إجمالي الربح = السعر الصافي - التكلفة (لا تُخصم عمولة المبيعات).")}</li>
           </ul>
         </SectionCard>
       </div>
@@ -202,45 +374,63 @@ export default function PricingConfigPage() {
             )}
           </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <PctInput label={translate("Category addition - default", "إضافة الفئة - الافتراضي")} value={categoryAdditionDefault} onChange={setCategoryAdditionDefault} disabled={!canManage} />
-            <NumberInput
-              label={translate("Category addition - minimum", "إضافة الفئة - الحد الأدنى")}
-              placeholder={translate("Not set", "غير محدد")}
-              value={categoryAdditionMin}
-              onChange={(v) => setCategoryAdditionMin(typeof v === "number" ? v : "")}
-              suffix="%" min={0} max={100} disabled={!canManage}
-            />
-            <NumberInput
-              label={translate("Category addition - maximum", "إضافة الفئة - الحد الأقصى")}
-              placeholder={translate("Not set", "غير محدد")}
-              value={categoryAdditionMax}
-              onChange={(v) => setCategoryAdditionMax(typeof v === "number" ? v : "")}
-              suffix="%" min={0} max={100} disabled={!canManage}
-            />
-            <PctInput label={translate("Discount - maximum", "الخصم - الحد الأقصى")} value={discountMax} onChange={setDiscountMax} disabled={!canManage} />
-            <NumberInput
-              label={translate("Overall concession ceiling", "سقف التنازل الإجمالي")}
-              description={translate("Max combined drop of the net price from category addition + discount together", "أقصى انخفاض إجمالي في السعر الصافي من إضافة الفئة والخصم معًا")}
-              placeholder={translate("Not set", "غير محدد")}
-              value={concessionCeiling}
-              onChange={(v) => setConcessionCeiling(typeof v === "number" ? v : "")}
-              suffix="%" min={0} max={100} disabled={!canManage}
-            />
-            <PctInput label={translate("GP floor", "الحد الأدنى لإجمالي الربح")} description={translate("Stage 1 cannot pass below it", "لا يمكن أن تمر المرحلة الأولى دون هذا الحد")} value={gpFloor} onChange={setGpFloor} disabled={!canManage} />
+            <Field path="salesLimits.categoryAdditionDefaultPct" label="Category addition - default">
+              <PctInput label={translate("Category addition - default", "إضافة الفئة - الافتراضي")} value={categoryAdditionDefault} onChange={setCategoryAdditionDefault} disabled={!canManage} />
+            </Field>
+            <Field path="salesLimits.categoryAdditionMinPct" label="Category addition - minimum">
+              <NumberInput
+                label={translate("Category addition - minimum", "إضافة الفئة - الحد الأدنى")}
+                placeholder={translate("Not set", "غير محدد")}
+                value={categoryAdditionMin}
+                onChange={(v) => setCategoryAdditionMin(typeof v === "number" ? v : "")}
+                suffix="%" min={0} max={100} disabled={!canManage}
+              />
+            </Field>
+            <Field path="salesLimits.categoryAdditionMaxPct" label="Category addition - maximum">
+              <NumberInput
+                label={translate("Category addition - maximum", "إضافة الفئة - الحد الأقصى")}
+                placeholder={translate("Not set", "غير محدد")}
+                value={categoryAdditionMax}
+                onChange={(v) => setCategoryAdditionMax(typeof v === "number" ? v : "")}
+                suffix="%" min={0} max={100} disabled={!canManage}
+              />
+            </Field>
+            <Field path="salesLimits.discountMaxPct" label="Discount - maximum">
+              <PctInput label={translate("Discount - maximum", "الخصم - الحد الأقصى")} value={discountMax} onChange={setDiscountMax} disabled={!canManage} />
+            </Field>
+            <Field path="salesLimits.concessionCeilingPct" label="Overall concession ceiling">
+              <NumberInput
+                label={translate("Overall concession ceiling", "سقف التنازل الإجمالي")}
+                description={translate("Max combined drop of the net price from category addition + discount together", "أقصى انخفاض إجمالي في السعر الصافي من إضافة الفئة والخصم معًا")}
+                placeholder={translate("Not set", "غير محدد")}
+                value={concessionCeiling}
+                onChange={(v) => setConcessionCeiling(typeof v === "number" ? v : "")}
+                suffix="%" min={0} max={100} disabled={!canManage}
+              />
+            </Field>
+            <Field path="salesLimits.gpFloorPct" label="GP floor">
+              <PctInput label={translate("GP floor", "الحد الأدنى لإجمالي الربح")} description={translate("Stage 1 cannot pass below it (gross margin = (net - COGS) / net)", "لا يمكن أن تمر المرحلة الأولى دون هذا الحد")} value={gpFloor} onChange={setGpFloor} disabled={!canManage} />
+            </Field>
           </div>
-          <Switch
-            mt="md"
-            label={translate("Require MD approval for any pricing policy change", "تتطلب أي تغيير في سياسة التسعير موافقة المدير العام")}
-            description={translate("Off by default. When on, only the MD (not the Commercial Director) can save this page.", "معطل افتراضيًا. عند التفعيل، يمكن للمدير العام فقط (دون المدير التجاري) حفظ هذه الصفحة.")}
-            checked={requireMdApproval}
-            onChange={(e) => setRequireMdApproval(e.currentTarget.checked)}
-            disabled={!canManage}
-          />
+          <Field path="requireMdApprovalForPolicyChange" label="Require MD approval">
+            <Switch
+              mt="md"
+              label={translate("Require MD approval for any pricing policy change", "تتطلب أي تغيير في سياسة التسعير موافقة المدير العام")}
+              description={translate("Off by default. When on, only the MD (not the Commercial Director) can save this page.", "معطل افتراضيًا. عند التفعيل، يمكن للمدير العام فقط (دون المدير التجاري) حفظ هذه الصفحة.")}
+              checked={requireMdApproval}
+              onChange={(e) => setRequireMdApproval(e.currentTarget.checked)}
+              disabled={!canManage}
+            />
+          </Field>
+          {project && canManage && (
+            <p className="mt-2 text-xs text-gray-500">{translate("Saved with the levers above (Save for this project).", "تُحفظ مع العوامل أعلاه (حفظ لهذا المشروع).")}</p>
+          )}
         </SectionCard>
       </div>
 
       <div className="mt-4">
-        <PersonalLimits limits={config.personalLimits || []} canManage={canManage} onSaved={load} />
+        <ScopeSection prefix="personalLimits" />
+        <PersonalLimits limits={config.personalLimits || []} canManage={canManage} onSaved={load} endpoint={base} />
       </div>
 
       <div className="mt-4">
@@ -261,41 +451,51 @@ export default function PricingConfigPage() {
           )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {ERP_COST_LEVERS.map((l) => (
-              <Select
-                key={l.key}
-                label={translate(l.en, l.ar)}
-                placeholder={translate("Not mapped", "غير مربوط")}
-                data={cogsAccounts.map((a) => ({ value: a.code, label: `${a.code} - ${translate(a.name, a.nameAr)}` }))}
-                value={erpCostAccountCodes[l.key]}
-                onChange={(v) => setErpCostAccountCodes((prev) => ({ ...prev, [l.key]: v }))}
-                searchable
-                clearable
-                disabled={!canManage}
-              />
+              <Field key={l.key} path={`erpCostAccountCodes.${l.key}`} label={l.en}>
+                <Select
+                  label={translate(l.en, l.ar)}
+                  placeholder={translate("Not mapped", "غير مربوط")}
+                  data={cogsAccounts.map((a) => ({ value: a.code, label: `${a.code} - ${translate(a.name, a.nameAr)}` }))}
+                  value={erpCostAccountCodes[l.key]}
+                  onChange={(v) => setErpCostAccountCodes((prev) => ({ ...prev, [l.key]: v }))}
+                  searchable
+                  clearable
+                  disabled={!canManage}
+                />
+              </Field>
             ))}
           </div>
+          {project && canManage && (
+            <p className="mt-2 text-xs text-gray-500">{translate("Saved with the levers above (Save for this project).", "تُحفظ مع العوامل أعلاه (حفظ لهذا المشروع).")}</p>
+          )}
         </SectionCard>
       </div>
 
-      {/* The installation / transport Rates Matrix that Engineering calculations for Egypt need. */}
-      <div className="mt-4">
-        <RatesMatrixCard country="Egypt" />
-      </div>
+      {/* The installation / transport Rates Matrix that Engineering calculations for Egypt need - shared by every project. */}
+      {!project && (
+        <div className="mt-4">
+          <RatesMatrixCard country="Egypt" />
+        </div>
+      )}
       {config.engine && (
         <div className="mt-4">
-          <EngineSettingsCard key={config.version} engine={config.engine} canManage={canManage} onSaved={load} />
+          <ScopeSection prefix="engine" />
+          <EngineSettingsCard key={`${config.version}-${config.scope?.projectVersion ?? 0}`} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} />
         </div>
       )}
       {config.proposal && (
         <div className="mt-4">
-          <ProposalTextCard key={`p-${config.version}`} proposal={config.proposal as unknown as ProposalSettings} canManage={canManage} onSaved={load} />
+          <ScopeSection prefix="proposal" />
+          <ProposalTextCard key={`p-${config.version}-${config.scope?.projectVersion ?? 0}`} proposal={config.proposal as unknown as ProposalSettings} canManage={canManage} onSaved={load} endpoint={base} />
         </div>
       )}
 
       <div className="mt-4">
-        <SectionCard title={translate("Change history (audit log)", "سجل التغييرات")}>
+        <SectionCard title={project ? translate("This project's change history (audit log)", "سجل تغييرات هذا المشروع") : translate("Change history (audit log)", "سجل التغييرات")}>
           {history.length === 0 ? (
-            <p className="text-sm text-gray-500">{translate("No changes yet - the brief 3.3 defaults are in force.", "لا توجد تغييرات بعد - القيم الافتراضية سارية.")}</p>
+            <p className="text-sm text-gray-500">
+              {project ? translate("No project changes yet - the project follows the global configuration.", "لا توجد تغييرات للمشروع بعد - المشروع يتبع الإعدادات العامة.") : translate("No changes yet - the brief 3.3 defaults are in force.", "لا توجد تغييرات بعد - القيم الافتراضية سارية.")}
+            </p>
           ) : (
             <Table striped>
               <Table.Thead>
@@ -309,9 +509,13 @@ export default function PricingConfigPage() {
               </Table.Thead>
               <Table.Tbody>
                 {history.map((h) => {
-                  const changed = LEVERS.filter((l) => h.before?.levers?.[l.key] !== h.after.levers[l.key]).map(
-                    (l) => `${l.en}: ${h.before ? `${toPct(h.before.levers[l.key])}%` : "-"} -> ${toPct(h.after.levers[l.key])}%`
-                  );
+                  const changed = project
+                    ? h.after.reset
+                      ? [h.after.reset === "all" ? "Reset all to global" : `Reset to global: ${h.after.reset.join(", ")}`]
+                      : (h.after.changed || [])
+                    : LEVERS.filter((l) => h.before?.levers?.[l.key] !== h.after.levers?.[l.key]).map(
+                        (l) => `${l.en}: ${h.before?.levers ? `${toPct(h.before.levers[l.key])}%` : "-"} -> ${toPct(h.after.levers?.[l.key])}%`
+                      );
                   return (
                     <Table.Tr key={h._id}>
                       <Table.Td>v{h.version}</Table.Td>
@@ -327,6 +531,19 @@ export default function PricingConfigPage() {
           )}
         </SectionCard>
       </div>
+    </ConfigScopeProvider>
+  );
+}
+
+// QA finding B3 - the ONE global pricing configuration record. New revisions start from it (or from
+// their project's own Pricing Config tab, which overrides it for that project only); existing
+// revisions keep the rates they were priced with. Editable only by the MD - enforced by the backend.
+export default function PricingConfigPage() {
+  const { translate } = useLanguage();
+  useDocumentTitle(`${translate("Pricing Configuration", "إعدادات التسعير")} | Reservia Deal Engine`);
+  return (
+    <AdminLayoutBox header={{ title: translate("Pricing Configuration", "إعدادات التسعير") }}>
+      <PricingConfigView />
     </AdminLayoutBox>
   );
 }
