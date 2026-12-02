@@ -222,6 +222,43 @@ async function validateGlPatch(patch, currentGl) {
   return next;
 }
 
+/* ---------- ONE global mapping for every payroll month (2 Dec 2026) ---------- */
+// The mapping used to be stored inside the month-versioned HR Settings, so saving it for December
+// left November (and every earlier month) on the older mapping - Finance had to map again per month.
+// It now lives in ONE record (HrErpConfig, key 'erpMapping') read for every month. Until that record
+// exists (before scripts/migrateHrErpMappingGlobal.js has run), the most recently SAVED mapping in
+// any month's Settings is used - so nothing is ever reset by the change.
+const GLOBAL_KEY = 'erpMapping';
+const hrModels = () => require('../../models/hr/hrModels'); // eslint-disable-line global-require
+
+/** The most recently saved mapping in the month Settings (reference format preferred over old text). */
+async function latestSettingsGl({ session } = {}) {
+  const docs = await hrModels().HrSettings.find({ 'values.gl': { $exists: true } }, { 'values.gl': 1, effectiveMonth: 1, createdAt: 1, byName: 1 })
+    .sort({ createdAt: -1 }).limit(50).session(session || null).lean();
+  const best = docs.find(d => !isLegacyGl(d.values.gl)) || docs[0] || null;
+  return best ? { gl: best.values.gl, source: `settings ${best._id} (${best.effectiveMonth}, saved ${best.createdAt?.toISOString?.() || ''})`, at: best.createdAt, byName: best.byName || null } : null;
+}
+
+/** The global mapping {gl, source, at, byName} - never month-specific. */
+async function getGlobalGl({ session } = {}) {
+  const doc = await hrModels().HrErpConfig.findOne({ key: GLOBAL_KEY }).session(session || null).lean();
+  if (doc) return { gl: normalizeGl(doc.gl), source: 'global', at: doc.updatedAt, byName: doc.byName || null };
+  const fallback = await latestSettingsGl({ session });
+  return fallback ? { ...fallback, gl: normalizeGl(fallback.gl) } : { gl: DEFAULT_GL(), source: 'none', at: null, byName: null };
+}
+
+/** Validates a patch against the global mapping and stores it (one record, upserted). */
+async function saveGlobalGl(patch, { user, byName } = {}) {
+  const cur = await getGlobalGl();
+  const gl = await validateGlPatch(patch, cur.gl);
+  await hrModels().HrErpConfig.updateOne(
+    { key: GLOBAL_KEY },
+    { $set: { gl, by: user?._id || null, byName: byName || null }, $setOnInsert: { key: GLOBAL_KEY, ...(cur.source !== 'global' ? { migratedFrom: cur.source } : {}) } },
+    { upsert: true }
+  );
+  return { before: cur.gl, after: gl };
+}
+
 /** Dropdown options for HR > ERP link: eligible accounts (by kind) and expense categories. */
 async function mappingOptions() {
   const [accounts, categories] = await Promise.all([
@@ -239,4 +276,5 @@ async function mappingOptions() {
 module.exports = {
   GL_SPEC, GL_GROUPS, GL_KEYS, ELIGIBLE_TYPES, DEFAULT_GL,
   normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions,
+  GLOBAL_KEY, getGlobalGl, saveGlobalGl, latestSettingsGl,
 };

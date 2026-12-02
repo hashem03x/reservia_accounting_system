@@ -8,7 +8,8 @@ import { outlineIcons } from "@/components/icons";
 import { systemRoleLabel } from "@/utils/constants/system-roles";
 import "./hr.css";
 import { HrProvider, HrRole, useHr } from "./hr-context";
-import { ModalCtx, ModalSpec } from "./ui";
+import { ModalCtx, ModalSpec, MonthBar, Top } from "./ui";
+import { mLabel } from "./hr-context";
 import { AssetModal, Assets, CandModal, DocModal, Docs, EmployeeDrawer, Hire, Home, MyDocs, Org, People, usePendingCount } from "./views-people";
 import { Attendance, ExpenseModal, Expenses, Leave, Timesheets, VisitModal, Visits } from "./views-time";
 import { Erp, PayDrawer, Payroll, Reports } from "./views-pay";
@@ -82,7 +83,7 @@ export default function HrPortal() {
 }
 
 function HrShell() {
-  const { state, error, loading } = useHr();
+  const { state, error, loading, stale, month } = useHr();
   const { translate } = useLanguage();
   const navigate = useNavigate();
   const params = useParams();
@@ -144,9 +145,21 @@ function HrShell() {
                 )}
               </div>
             )}
-            {state && <ViewBody view={view} emp={search.get("emp") || undefined} />}
+            {/* While another month loads, its title and month bar only - never the previous
+                month's figures or actions under the new month's name. */}
+            {state && stale && (
+              <>
+                <Top title={translate(current?.en || "Overview", current?.ar || "نظرة عامة")}>
+                  <MonthBar />
+                </Top>
+                <div className="sub" data-testid="hr-month-loading" aria-busy="true">
+                  {error ? error : translate(`Loading ${mLabel(month)}...`, `جار تحميل ${mLabel(month)}...`)}
+                </div>
+              </>
+            )}
+            {state && !stale && <ViewBody view={view} emp={search.get("emp") || undefined} />}
           </div>
-          {state && <ModalHost modal={modal} />}
+          {state && !stale && <ModalHost modal={modal} />}
         </div>
       </AppShell>
     </ModalCtx.Provider>

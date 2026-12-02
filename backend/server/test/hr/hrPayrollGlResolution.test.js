@@ -191,7 +191,10 @@ test('saving: references are validated against the live records; text, unknown i
   const gl2 = (await hrCore.settingsFor(month)).values.gl;
   assert.deepEqual(gl2.sal, gl.sal);
   assert.deepEqual(gl2.ot, { account: a['40000003'], category: c.Overtime });
-  assert.equal((await M.HrSettings.countDocuments({ effectiveMonth: month })), 2, 'each save is a version');
+  // 2 Dec 2026: the mapping is GLOBAL - one record, never a month Settings version.
+  assert.equal(await M.HrSettings.countDocuments({}), 0, 'no month version is written for the mapping');
+  assert.equal(await M.HrErpConfig.countDocuments({}), 1, 'one global mapping record');
+  assert.deepEqual((await hrCore.settingsFor('2020-01')).values.gl.ot, gl2.ot, 'every month, earlier ones included, reads the same mapping');
 });
 
 test('saving keeps an entry that was valid when chosen even if its record is disabled later; describe flags it', async () => {
@@ -258,7 +261,7 @@ test('Post to ERP on the production chart: correct accounts and categories, bala
   const csv = await hrPayrollService.journalCsv(month, ctx);
   assert.deepEqual(csv[0], ['Company', 'Period', 'Account', 'Expense category', 'Debit', 'Credit', 'Memo']);
 
-  const erp = await hrPayrollService.postToErp(month, ctx);
+  const erp = await hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx);
   assert.equal(erp.ok, true, erp.error);
   const entries = await JournalEntry.find({ sourceType: 'HR_PAYROLL' }).lean();
   assert.equal(entries.length, 1);
@@ -288,9 +291,9 @@ test('Post to ERP on the production chart: correct accounts and categories, bala
   assert.equal(je.totalDebit, je.totalCredit);
 
   // Retry: refused with the entry number; the engine itself never duplicates.
-  await assert.rejects(() => hrPayrollService.postToErp(month, ctx), new RegExp(`Already posted \\(ERP journal entry ${je.entryNumber}\\)`));
-  const again = await acct.postHrPayrollJournal(month, payload, { gl });
-  assert.equal(String(again._id), String(je._id));
+  await assert.rejects(() => hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx), new RegExp(`Month already posted to ERP \\(journal entry #${je.entryNumber}`));
+  const again = await acct.postHrPayrollJournal(month, payload, { gl, postDate: '2026-11-30' });
+  assert.equal(String(again.entry._id), String(je._id));
   assert.equal(await JournalEntry.countDocuments({ sourceType: 'HR_PAYROLL' }), 1, 'no duplicate entry');
   // Payroll figures untouched by posting.
   assert.deepEqual((await hrPayrollService.journal(month, ctx)).lines, payload.lines);
@@ -300,7 +303,7 @@ test('Post to ERP with the unconverted text mapping fails cleanly, naming every 
   await seedProduction();
   const { ctx, month } = await approvedMonth();
   await M.HrSettings.create({ effectiveMonth: month, values: { gl: PROD_TEXT_GL } });
-  const erp = await hrPayrollService.postToErp(month, ctx);
+  const erp = await hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx);
   assert.equal(erp.ok, false);
   assert.match(erp.error, /Still the old text mapping, select the Chart of Accounts account for: sal "5100 Salaries and wages", allow "5110 Allowances", .*net "2330 Salaries payable"\./);
   assert.match(erp.error, /Nothing was posted/);
@@ -313,7 +316,7 @@ test('a deleted or disabled mapped record blocks the post by key; fixing the map
   await hrCore.saveSettings({ gl: productionGl(recs) }, month, finance(ctx));
   await ChartOfAccount.deleteOne({ code: '31000013' });
   await ExpenseCategory.updateOne({ name: 'Overtime' }, { isActive: false });
-  const failed = await hrPayrollService.postToErp(month, ctx);
+  const failed = await hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx);
   assert.equal(failed.ok, false);
   assert.match(failed.error, /insPay \(Social insurance payable \(employee and employer\)\): The selected account no longer exists/);
   assert.match(failed.error, /ot \(Overtime\): Expense category "Overtime" is inactive/);
@@ -321,7 +324,7 @@ test('a deleted or disabled mapped record blocks the post by key; fixing the map
 
   const [sia] = await ChartOfAccount.create([{ code: '31000099', name: 'Social Insurance Authority (new)', type: 'liability' }]);
   await hrCore.saveSettings({ gl: { insPay: { account: String(sia._id) }, ot: { account: recs.a['40000003'], category: null } } }, month, finance(ctx));
-  const ok = await hrPayrollService.postToErp(month, ctx);
+  const ok = await hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx);
   assert.equal(ok.ok, true, ok.error);
   assert.equal((await M.HrPayrollRun.findOne({ month }).lean()).erp.attempts, 2);
   assert.equal(await JournalEntry.countDocuments({ sourceType: 'HR_PAYROLL' }), 1);
@@ -336,7 +339,7 @@ test('an unmapped key blocks only when the month has a line for it', async () =>
   const unusedKey = GL.GL_KEYS.find(k => !usedKeys.has(k));
   const usedKey = 'sal';
   await hrCore.saveSettings({ gl: { ...gl, [usedKey]: { account: null, category: null }, ...(unusedKey ? { [unusedKey]: { account: null, category: null } } : {}) } }, month, finance(ctx));
-  const erp = await hrPayrollService.postToErp(month, ctx);
+  const erp = await hrPayrollService.postToErp(month, { postDate: '2026-11-30' }, ctx);
   assert.equal(erp.ok, false);
   assert.match(erp.error, /sal \(Salaries and wages\): No account selected\./);
   if (unusedKey) assert.doesNotMatch(erp.error, new RegExp(`\\b${unusedKey} \\(`), 'a key with no line this month is not required');
@@ -349,11 +352,13 @@ test('a rejected (unbalanced) post leaves no entry; the balanced retry posts onc
     { key: 'sal', debit: 100, credit: 0, memo: 'Basic salaries' },
     { key: 'net', debit: 0, credit: 99, memo: 'Net salaries payable' },
   ] };
-  await assert.rejects(() => acct.postHrPayrollJournal('2026-11', unbalanced, { gl }), /not balanced/);
+  await assert.rejects(() => acct.postHrPayrollJournal('2026-11', unbalanced, { gl, postDate: '2026-11-30' }), /not balanced/);
   assert.equal(await JournalEntry.countDocuments({}), 0);
+  assert.equal(await mongoose.connection.db.collection('expenses').countDocuments({}), 0, 'no expense either (one transaction)');
   const balanced = { lines: [unbalanced.lines[0], { ...unbalanced.lines[1], credit: 100 }] };
-  const je = await acct.postHrPayrollJournal('2026-11', balanced, { gl });
-  const again = await acct.postHrPayrollJournal('2026-11', balanced, { gl });
-  assert.equal(String(again._id), String(je._id));
+  const je = await acct.postHrPayrollJournal('2026-11', balanced, { gl, postDate: '2026-11-30' });
+  const again = await acct.postHrPayrollJournal('2026-11', balanced, { gl, postDate: '2026-11-30' });
+  assert.equal(String(again.entry._id), String(je.entry._id));
   assert.equal(await JournalEntry.countDocuments({}), 1);
+  assert.equal(await mongoose.connection.db.collection('expenses').countDocuments({}), 1, 'its one liability expense, not duplicated');
 });

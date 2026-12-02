@@ -10,11 +10,12 @@ import { accountText, categoryText, useGlMapping } from "./gl-mapping-data";
 // Every figure comes from the server engine; this file only shows it and sends decisions.
 
 export function Payroll() {
-  const { state, month, call, toast, openPdf, download } = useHr();
+  const { state, month, call, toast, openPdf, download, ready } = useHr();
   const { translate } = useLanguage();
   const { open, go } = useModal();
   const [note, setNote] = useState("");
   const [override, setOverride] = useState(false);
+  const [closePostDate, setClosePostDate] = useState("");
   const STEPS: [string, string][] = [
     ["draft", translate("1. HR prepares", "1. التحضير من الموارد البشرية")],
     ["review", translate("2. Review", "2. المراجعة")],
@@ -60,8 +61,9 @@ export function Payroll() {
   const role = state.role;
   const act = (path: string, body: Record<string, unknown> = {}, msg = translate("Done", "تم")) =>
     call("POST", `payroll/${month}/${path}`, body)
-      .then(() => {
-        toast(msg);
+      .then((r) => {
+        const erp = (r?.data as { erp?: { ok: boolean; reference?: string; error?: string } } | undefined)?.erp;
+        toast(erp ? (erp.ok ? `${msg} - posted to ERP, journal entry #${erp.reference}` : `${msg} - ${erp.error}`) : msg);
         setNote("");
         setOverride(false);
       })
@@ -105,8 +107,14 @@ export function Payroll() {
               {translate("Send back to HR", "إعادة إلى الموارد البشرية")}
             </button>
           )}
+          {st === "approved" && canEdit(role) && state.cfg.erpAuto && !state.payroll.erp?.ok && (
+            <label className="chk" title={translate("Posted to the ERP on closing with this accounting date; leave empty to post later on ERP link", "يُرحَّل إلى نظام تخطيط الموارد عند الإغلاق بهذا التاريخ؛ اتركه فارغًا للترحيل لاحقًا")}>
+              {translate("ERP post date", "تاريخ الترحيل")}{" "}
+              <input type="date" value={closePostDate} onChange={(e) => setClosePostDate(e.target.value)} data-testid="pay-close-post-date" />
+            </label>
+          )}
           {st === "approved" && canEdit(role) && (
-            <button className="btn primary" data-testid="pay-close" onClick={() => act("close", { note }, translate("Month closed", "تم إغلاق الشهر"))}>
+            <button className="btn primary" data-testid="pay-close" disabled={!ready} onClick={() => act("close", { note, ...(closePostDate ? { postDate: closePostDate } : {}) }, translate("Month closed", "تم إغلاق الشهر"))}>
               {translate("Close and lock month", "إغلاق وقفل الشهر")}
             </button>
           )}
@@ -392,10 +400,15 @@ export function PayDrawer({ id }: { id: string }) {
 
 /* ===================== ERP link ===================== */
 export function Erp() {
-  const { state, month, call, toast, download } = useHr();
+  const { state, month, call, toast, download, ready } = useHr();
   const c = state?.cfg;
   const f = useFormVals({ erpName: c?.erpName || "", erpCo: c?.erpCo || "", erpUrl: c?.erpUrl || "", erpAuto: !!c?.erpAuto });
-  const gl = useGlMapping(month);
+  const gl = useGlMapping();
+  // The accounting date of the payroll journal entry - chosen, never today by default; kept apart
+  // from the payroll month. Cleared when the month changes.
+  const [postDate, setPostDate] = useState("");
+  const [posting, setPosting] = useState(false);
+  useEffect(() => setPostDate(""), [month]);
   if (!state || !c) return null;
   if (!state.canSeePay)
     return (
@@ -430,6 +443,19 @@ export function Erp() {
   const save = () => call("POST", "settings", { effectiveMonth: month, values: { erpName: f.v.erpName, erpCo: f.v.erpCo, erpUrl: f.v.erpUrl, erpAuto: !!f.v.erpAuto } }).then(() => toast("ERP link saved"));
   const st = state.payroll.status;
   const erp = state.payroll.erp;
+  const posted = !!erp?.ok;
+  const post = async () => {
+    setPosting(true);
+    try {
+      const r = await call("POST", `payroll/${month}/erp`, { postDate });
+      toast(r.data.ok ? `Posted - journal entry #${r.data.reference}, dated ${r.data.postDate}` : `Could not post: ${r.data.error}`);
+      gl.reload();
+    } catch {
+      /* shown by call() (e.g. "Month already posted to ERP") */
+    } finally {
+      setPosting(false);
+    }
+  };
   return (
     <>
       <Top title="ERP link">
@@ -458,7 +484,7 @@ export function Erp() {
         )}
       </Panel>
       <GlMappingPanel gl={gl} />
-      <Panel title={`Journal for ${mLabel(month)}`} small={`${st}${erp ? (erp.ok ? ` · posted, journal entry #${erp.reference}` : ` · last attempt failed: ${erp.error || "unknown error"}`) : ""}`}>
+      <Panel title={`Journal for ${mLabel(month)}`} small={`${st}${erp ? (erp.ok ? ` · posted, journal entry #${erp.reference}${erp.postDate ? `, dated ${erp.postDate}` : ""}` : erp.error ? ` · last attempt failed: ${erp.error}` : "") : ""}`}>
         <div className="tablewrap">
           <table>
             <thead>
@@ -492,18 +518,29 @@ export function Erp() {
             </tfoot>
           </table>
         </div>
+        {posted && (
+          <div className="banner" data-testid="erp-posted" style={{ marginTop: 10 }}>
+            <b>Month already posted to ERP.</b> Journal entry #{erp?.reference}
+            {erp?.postDate ? `, dated ${erp.postDate}` : ""}
+            {erp?.byName ? `, posted by ${erp.byName}` : ""}
+            {erp?.expenses?.length ? ` · ${erp.expenses.length} liability expense${erp.expenses.length === 1 ? "" : "s"} in ERP Expenses` : ""}.
+          </div>
+        )}
         <div className="row2" style={{ marginTop: 10 }}>
+          {!posted && (
+            <label className="chk">
+              Post date{" "}
+              <input type="date" value={postDate} onChange={(e) => setPostDate(e.target.value)} required data-testid="erp-post-date" disabled={!ready || st === "draft" || st === "review"} />
+            </label>
+          )}
           <button
             className="btn primary"
-            disabled={st === "draft" || st === "review"}
-            title={st === "draft" || st === "review" ? "Approve the month first" : ""}
-            onClick={() => call("POST", `payroll/${month}/erp`).then((r) => {
-                toast(r.data.ok ? `Posted - journal entry #${r.data.reference}` : `Could not post: ${r.data.error}`);
-                gl.reload();
-              })
-              .catch(() => undefined)}
+            data-testid="erp-post"
+            disabled={!ready || posting || posted || !postDate || st === "draft" || st === "review"}
+            title={posted ? "Month already posted to ERP." : st === "draft" || st === "review" ? "Approve the month first" : !postDate ? "Choose the post date first" : !ready ? "Loading the month..." : ""}
+            onClick={post}
           >
-            {erp && !erp.ok ? "Retry post to ERP" : "Post to ERP"}
+            {posting ? "Posting..." : erp && !erp.ok && erp.error ? "Retry post to ERP" : "POST TO ERP"}
           </button>
           <button className="btn" onClick={() => download(`payroll/${month}/journal.json`)}>
             Download JSON
@@ -513,7 +550,7 @@ export function Erp() {
           </button>
         </div>
         <div className="sub" style={{ marginTop: 8 }}>
-          Posting is allowed once the MD has approved the month, once per closed version. Debits and credits balance by construction; every line posts to the Chart of Accounts account mapped above.
+          Posting is allowed once the MD has approved the month, and only once per payroll month. The journal entry is dated with the post date; each liability line (social insurance, income tax, Martyrs Fund, net salaries) also appears in ERP Expenses as a liability expense to pay from there. Debits and credits balance by construction; every line posts to the Chart of Accounts account mapped above.
         </div>
       </Panel>
     </>

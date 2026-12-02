@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader, Select } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
-import { mLabel, useHr } from "./hr-context";
+import { useHr } from "./hr-context";
 import { Panel } from "./ui";
 import { GlRef, useGlMapping } from "./gl-mapping-data";
 
@@ -13,7 +13,7 @@ import { GlRef, useGlMapping } from "./gl-mapping-data";
 const TYPE_LABEL: Record<string, string> = { expense: "Expense", cogs: "Cost of goods sold", liability: "Liability" };
 
 export function GlMappingPanel({ gl, onSaved }: { gl: ReturnType<typeof useGlMapping>; onSaved?: () => void }) {
-  const { month, call, toast } = useHr();
+  const { call, toast } = useHr();
   const { language } = useLanguage();
   const { data, loading, error, reload } = gl;
   const [sel, setSel] = useState<Record<string, GlRef>>({});
@@ -87,7 +87,7 @@ export function GlMappingPanel({ gl, onSaved }: { gl: ReturnType<typeof useGlMap
     try {
       const glOut: Record<string, GlRef> = {};
       data.mapping.forEach((r) => (glOut[r.key] = { account: sel[r.key]?.account || null, category: r.kind === "expense" ? sel[r.key]?.category || null : null }));
-      await call("POST", "settings", { effectiveMonth: month, values: { gl: glOut } });
+      await call("PUT", "erp/mapping", { gl: glOut });
       toast("Account mapping saved");
       await reload();
       onSaved?.();
@@ -166,7 +166,7 @@ export function GlMappingPanel({ gl, onSaved }: { gl: ReturnType<typeof useGlMap
           <button className="btn primary" onClick={save} disabled={saving || !dirty} data-testid="gl-save">
             {saving ? "Saving..." : "Save account mapping"}
           </button>
-          <span className="sub">Applies from {mLabel(month)}; earlier months keep the mapping of their time.</span>
+          <span className="sub">One mapping for every payroll month{data.savedAt ? ` - last saved ${new Date(data.savedAt).toLocaleString()}${data.savedBy ? ` by ${data.savedBy}` : ""}` : ""}.</span>
         </div>
       )}
     </Panel>

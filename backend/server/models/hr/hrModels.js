@@ -198,7 +198,13 @@ const payrollRunSchema = new Schema(
     rowsBox: { type: String, default: null }, // encrypted frozen payroll_lines, written on close
     closedAt: Date,
     version: { type: Number, default: 0 }, // incremented on every close; payslip PDFs keep each version
-    erp: { at: Date, by: ref('User'), byName: String, ok: Boolean, status: Number, reference: String, error: String, attempts: { type: Number, default: 0 }, version: Number },
+    // ERP posting (one per payroll month). postDate is the accounting date the user chose
+    // ("YYYY-MM-DD", the Journal Entry's date) - kept apart from the payroll month itself.
+    erp: {
+      at: Date, by: ref('User'), byName: String, ok: Boolean, status: Number, reference: String, error: String, attempts: { type: Number, default: 0 }, version: Number,
+      postDate: String, journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry' }, expenses: [{ type: Schema.Types.ObjectId, ref: 'Expense' }],
+      repairedAt: Date, repairNote: String,
+    },
     ...audit,
   },
   opts
@@ -241,6 +247,12 @@ const candidateSchema = new Schema(
 const settingsSchema = new Schema({ effectiveMonth: { type: String, required: true }, values: { type: Schema.Types.Mixed, default: {} }, note: String, by: ref('User'), byName: String }, { timestamps: true, minimize: false });
 settingsSchema.index({ effectiveMonth: 1, createdAt: 1 });
 
+// HR > ERP link account mapping (2 Dec 2026): ONE global mapping for every payroll month - never
+// month-versioned (it used to live inside the month's Settings version, so a month before the one
+// it was saved in fell back to an older mapping and had to be mapped again). key 'erpMapping'.
+const erpConfigSchema = new Schema({ key: { type: String, required: true }, gl: { type: Schema.Types.Mixed, default: {} }, by: ref('User'), byName: String, migratedFrom: String }, { timestamps: true, minimize: false });
+erpConfigSchema.index({ key: 1 }, { unique: true });
+
 // Audit log (spec section 10): every write - who, when, before and after. Pay values inside
 // before/after are boxed the same way as on the record.
 const auditSchema = new Schema(
@@ -267,5 +279,6 @@ module.exports = {
   HrPerformance: model('HrPerformance', performanceSchema, 'hrperformances'),
   HrCandidate: model('HrCandidate', candidateSchema, 'hrcandidates'),
   HrSettings: model('HrSettings', settingsSchema, 'hrsettings'),
+  HrErpConfig: model('HrErpConfig', erpConfigSchema, 'hrerpconfigs'),
   HrAudit: model('HrAudit', auditSchema, 'hraudits'),
 };

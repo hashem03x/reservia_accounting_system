@@ -251,7 +251,10 @@ async function close(month, body, ctx) {
   }
   await audit(ctx, 'payroll_runs', month, 'close', { status: 'approved' }, { status: 'closed', version: run.version, employees: rows.length });
   let erp = null;
-  if (cfg.erpAuto) erp = await postToErp(month, ctx).catch(e => ({ ok: false, error: e.message }));
+  // "Post automatically when a month is closed" posts with the post date chosen next to Close - never
+  // today's date; without one the month is closed and posted later on ERP link.
+  if (cfg.erpAuto && body?.postDate) erp = await postToErp(month, { postDate: body.postDate }, ctx).catch(e => ({ ok: false, error: e.message }));
+  else if (cfg.erpAuto) erp = { ok: false, skipped: true, error: 'Not posted: no post date was chosen. Post the month on HR > ERP link.' };
   return { run: run.toObject(), erp };
 }
 
@@ -340,12 +343,21 @@ async function journalCsv(month, ctx) {
  */
 async function erpMapping(month, ctx) {
   assertRole(ctx, C.PAY_ROLES, 'see the ERP account mapping');
-  const { values } = await C.settingsFor(month);
-  const stored = P.config(values).gl;
-  const legacy = GL.isLegacyGl(stored);
+  // ONE mapping for every payroll month (hrGlMapping.js#getGlobalGl) - the month is not consulted.
+  const global = await GL.getGlobalGl();
+  const stored = global.gl;
+  // Keys still holding old text (kept as `legacy` by normalizeGl) open pre-converted, nothing stored.
+  const legacy = Object.values(stored).some(v => v && v.legacy && !v.account);
   const { gl, report } = legacy ? await GL.convertLegacyGl(stored) : { gl: GL.normalizeGl(stored), report: [] };
   const [mapping, options] = await Promise.all([GL.describeGl(gl), GL.mappingOptions()]);
-  return { month, groups: GL.GL_GROUPS, mapping, options, legacy, conversion: report, canEdit: ['md', 'hr', 'finance'].includes(ctx.role) };
+  return { month, global: true, savedAt: global.at || null, savedBy: global.byName || null, source: global.source, groups: GL.GL_GROUPS, mapping, options, legacy, conversion: report, canEdit: ['md', 'hr', 'finance'].includes(ctx.role) };
+}
+
+/** Saves the GLOBAL account mapping (every payroll month). MD, HR and Finance. */
+async function saveErpMapping(body, ctx) {
+  assertRole(ctx, ['md', 'hr', 'finance'], 'change the ERP account mapping');
+  const r = await C.saveSettings({ gl: body?.gl }, C.todayCairo().slice(0, 7), ctx, body?.note);
+  return { global: true, gl: r.gl };
 }
 
 /**
@@ -358,32 +370,65 @@ async function erpMapping(month, ctx) {
  * matters now is the ERP account mapping (ERP_KEYS.gl): database references to real Chart of
  * Accounts accounts (and Expense Categories), services/hr/hrGlMapping.js.
  */
-async function postToErp(month, ctx) {
+async function postToErp(month, body, ctx) {
   assertRole(ctx, C.PAY_ROLES, 'post to the ERP');
+  const ACC = require('../accounting/hrPayrollAccountingService'); // eslint-disable-line global-require
   const run = await runDoc(month);
   if (!['approved', 'closed'].includes(run.status)) throw new ApiError('Post to the ERP once the MD has approved the month.', 409);
-  if (run.erp?.ok && run.erp.version === run.version) throw new ApiError(`Already posted (ERP journal entry ${run.erp.reference}). Reopen the month to post again.`, 409);
+  // ONE posting per payroll month, whatever happens to the run afterwards (a reopen does not allow a
+  // second one): the run's own flag, then the Journal Entry itself (the source of truth).
+  await assertNotPosted(month, run);
+  const postDate = ACC.parsePostDate(body?.postDate);
   const payload = await journal(month, { ...ctx, role: 'md' });
-  // The same mapping journal() just used (P.config fills defaults): each line's `key` resolves through it.
+  // The same mapping journal() just used (the GLOBAL mapping): each line's `key` resolves through it.
   const { gl } = P.config((await C.settingsFor(month)).values);
-  const erp = { at: new Date(), by: ctx.user?._id, byName: C.userName(ctx.user), attempts: (run.erp?.attempts || 0) + 1, version: run.version };
+  const base = { at: new Date(), by: ctx.user?._id, byName: C.userName(ctx.user), attempts: (run.erp?.attempts || 0) + 1, version: run.version, postDate: ACC.dateText(postDate) };
+  let erp;
+  const session = await M.HrPayrollRun.startSession();
   try {
-    const entry = await require('../accounting/hrPayrollAccountingService').postHrPayrollJournal(month, payload, { gl });
-    erp.ok = true;
-    erp.reference = String(entry.entryNumber);
-    erp.error = '';
+    await session.withTransaction(async () => {
+      // Atomic claim on the run inside the transaction: a concurrent request for the same month
+      // write-conflicts here and, retried, finds the month posted (409) - never a second entry
+      // (the Journal Entry's unique (sourceType, sourceId, accountingAction) index is the backstop).
+      const claim = await M.HrPayrollRun.updateOne({ month, 'erp.ok': { $ne: true } }, { $set: { 'erp.at': base.at } }, { session, upsert: false });
+      if (claim.matchedCount !== 1) throw new ApiError('Month already posted to ERP.', 409);
+      if (await ACC.findPayrollEntry(month, { session })) throw new ApiError('Month already posted to ERP.', 409);
+      const { entry, expenses } = await ACC.postHrPayrollJournal(month, payload, { session, gl, postDate, userId: ctx.user?._id });
+      erp = { ...base, ok: true, reference: String(entry.entryNumber), error: '', journalEntry: entry._id, expenses: expenses.map(x => x._id) };
+      await M.HrPayrollRun.updateOne({ month }, { $set: { erp } }, { session });
+    });
   } catch (e) {
-    erp.ok = false;
-    erp.error = (e.message || 'The journal entry could not be posted.').slice(0, 1000);
+    if (e instanceof ApiError && e.statusCode === 409) {
+      await assertNotPosted(month, await runDoc(month));
+      throw e;
+    }
+    // A failed post (e.g. a missing mapped account) is recorded and returned as {ok:false, error} -
+    // the frontend's success/failure branch reads this shape (views-pay.tsx#Erp). Never overwrites a
+    // successful posting.
+    erp = { ...base, ok: false, error: (e.message || 'The journal entry could not be posted.').slice(0, 1000) };
+    await M.HrPayrollRun.updateOne({ month, 'erp.ok': { $ne: true } }, { $set: { erp } });
+  } finally {
+    await session.endSession();
   }
-  run.erp = erp;
-  run.markModified('erp');
-  await run.save();
-  await audit(ctx, 'payroll_runs', month, 'erp-post', null, { ok: erp.ok, reference: erp.reference, error: erp.error });
-  // Never throws on a failed post (e.g. a missing mapped account) - returned as {ok:false, error}
-  // instead, same contract as before, since the frontend's own success/failure branch reads this
-  // shape directly rather than catching a rejection (views-pay.tsx#Erp).
+  await audit(ctx, 'payroll_runs', month, 'erp-post', null, { ok: erp.ok, reference: erp.reference, postDate: erp.postDate, journalEntry: erp.journalEntry ? String(erp.journalEntry) : undefined, expenses: (erp.expenses || []).map(String), error: erp.error });
   return erp;
+}
+
+/**
+ * 409 "Month already posted to ERP." when the month has a payroll Journal Entry (or the run says so).
+ * A run that lost its flag (an entry exists but the run was not updated) is re-linked to that entry.
+ */
+async function assertNotPosted(month, run) {
+  const ACC = require('../accounting/hrPayrollAccountingService'); // eslint-disable-line global-require
+  const entry = await ACC.findPayrollEntry(month);
+  if (entry && !(run.erp?.ok && run.erp.reference === String(entry.entryNumber))) {
+    await M.HrPayrollRun.updateOne({ month }, { $set: { 'erp.ok': true, 'erp.reference': String(entry.entryNumber), 'erp.journalEntry': entry._id, 'erp.error': '' } });
+  }
+  if (entry || run.erp?.ok) {
+    const ref = entry ? entry.entryNumber : run.erp.reference;
+    const when = entry ? ACC.dateText(entry.date) : run.erp.postDate;
+    throw new ApiError(`Month already posted to ERP (journal entry #${ref}${when ? `, dated ${when}` : ''}).`, 409);
+  }
 }
 
 /* ---------- email ---------- */
@@ -479,4 +524,4 @@ function hidePay(x) {
   return o;
 }
 
-module.exports = { state, payRows, submit, approve, sendBack, close, reopen, payslipPdf, registerPdf, registerCsv, journal, journalCsv, erpMapping, postToErp, emailPayslips, emailLog, exportCsv, auditLog };
+module.exports = { state, payRows, submit, approve, sendBack, close, reopen, payslipPdf, registerPdf, registerCsv, journal, journalCsv, erpMapping, saveErpMapping, postToErp, emailPayslips, emailLog, exportCsv, auditLog };

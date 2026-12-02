@@ -89,6 +89,12 @@ const expenseSchema = new Schema(
     reference: { type: String, trim: true },
     notes: { type: String, trim: true },
     journalEntry: { type: Schema.Types.ObjectId, ref: 'JournalEntry', default: null },
+    // HR payroll (2 Dec 2026): a liability expense created by the HR payroll ERP posting - one per
+    // liability line of that month's payroll Journal Entry (journalEntry above), which already
+    // recognizes it; such an expense never posts an entry of its own. Paid like any liability
+    // expense (Dr its liability account / Cr cash). (payrollMonth, payrollKey) is unique.
+    payrollMonth: { type: String, default: undefined },
+    payrollKey: { type: String, default: undefined },
     payments: { type: [expensePaymentSchema], default: undefined },
 
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' }, // User who created the expense
@@ -105,6 +111,7 @@ expenseSchema.index({ expenseCategory: 1 });
 expenseSchema.index({ paymentId: 1 });
 expenseSchema.index({ vendor: 1 });
 expenseSchema.index({ category: 1, date: 1 });
+expenseSchema.index({ payrollMonth: 1, payrollKey: 1 }, { unique: true, partialFilterExpression: { payrollMonth: { $type: 'string' } } });
 
 expenseSchema.virtual('remainingAmount').get(function () {
   if (typeof this.totalAmount !== 'number') return undefined;

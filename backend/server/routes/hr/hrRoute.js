@@ -70,7 +70,7 @@ router.post('/payroll/:month/send-back', c.sendBack);
 router.post('/payroll/:month/close', c.close);
 router.post('/payroll/:month/reopen', c.reopen);
 router.post('/payroll/:month/erp', c.postErp);
-router.get('/erp/mapping', c.erpMapping);
+router.route('/erp/mapping').get(c.erpMapping).put(c.saveErpMapping);
 router.post('/payroll/:month/email', c.email);
 router.get('/payroll/:month/email-log', c.emailLog);
 router.get('/payroll/:month/payslips/:empId.pdf', c.payslipPdf);

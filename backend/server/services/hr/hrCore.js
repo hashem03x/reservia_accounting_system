@@ -67,8 +67,14 @@ async function audit(ctx, table, rowId, action, before, after, note) {
 
 /* ---------- settings (spec section 5, versioned) ---------- */
 async function settingsFor(month) {
-  const doc = await M.HrSettings.findOne({ effectiveMonth: { $lte: month } }).sort({ effectiveMonth: -1, createdAt: -1 }).lean();
-  return { values: doc ? doc.values : {}, version: doc ? { id: doc._id, effectiveMonth: doc.effectiveMonth, at: doc.createdAt, byName: doc.byName } : null };
+  const [doc, global] = await Promise.all([
+    M.HrSettings.findOne({ effectiveMonth: { $lte: month } }).sort({ effectiveMonth: -1, createdAt: -1 }).lean(),
+    require('./hrGlMapping').getGlobalGl(), // eslint-disable-line global-require
+  ]);
+  // The ERP account mapping is GLOBAL (one for every payroll month, hrGlMapping.js#getGlobalGl) - it
+  // replaces whatever an old month Settings version still carries.
+  const values = { ...(doc ? doc.values : {}), gl: global.gl };
+  return { values, version: doc ? { id: doc._id, effectiveMonth: doc.effectiveMonth, at: doc.createdAt, byName: doc.byName } : null, glSource: global.source };
 }
 
 const SETTING_KEYS = Object.keys(P.DEFAULTS);
@@ -128,11 +134,24 @@ async function saveSettings(patch, effectiveMonth, ctx, note) {
   } else assertRole(ctx, EDIT_ROLES, 'change HR settings');
   assertMonth(effectiveMonth, 'Effective month');
   const clean = validateSettings(patch);
+  // The account mapping is saved GLOBALLY (every payroll month), never as a month version.
+  let mapping = null;
+  if ('gl' in clean) {
+    mapping = await require('./hrGlMapping').saveGlobalGl(clean.gl, { user: ctx.user, byName: userName(ctx.user) }); // eslint-disable-line global-require
+    await audit(ctx, 'erp_mapping', 'global', 'update', { gl: mapping.before }, { gl: mapping.after }, note);
+    delete clean.gl;
+    if (!Object.keys(clean).length) return { global: true, gl: mapping.after };
+  }
   const cur = await settingsFor(effectiveMonth);
-  if ('gl' in clean) clean.gl = await require('./hrGlMapping').validateGlPatch(clean.gl, cur.values.gl); // eslint-disable-line global-require
-  const values = Object.assign({}, cur.values, clean);
+  const prev = await M.HrSettings.findOne({ effectiveMonth: { $lte: effectiveMonth } }).sort({ effectiveMonth: -1, createdAt: -1 }).lean();
+  // Month versions carry no mapping of their own any more (the global one is read for every month).
+  const base = { ...(prev ? prev.values : {}) };
+  delete base.gl;
+  const values = Object.assign(base, clean);
   const doc = await M.HrSettings.create({ effectiveMonth, values, note: str(note), by: ctx.user?._id, byName: userName(ctx.user) });
-  await audit(ctx, 'settings', doc._id, 'update', { effectiveMonth, values: cur.values }, { effectiveMonth, values }, note);
+  const before = { ...cur.values };
+  delete before.gl;
+  await audit(ctx, 'settings', doc._id, 'update', { effectiveMonth, values: before }, { effectiveMonth, values }, note);
   return doc;
 }
 

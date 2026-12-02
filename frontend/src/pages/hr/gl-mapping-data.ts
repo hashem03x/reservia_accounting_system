@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { useLanguage } from "@/context/LanguageContext";
 
-// Data side of HR > ERP link's account mapping (gl-mapping.tsx): GET hr/erp/mapping returns the
-// month's mapping as the real records plus every dropdown option (services/hr/hrGlMapping.js).
+// Data side of HR > ERP link's account mapping (gl-mapping.tsx): GET hr/erp/mapping returns THE
+// mapping (one, global - the same for every payroll month) as the real records plus every dropdown
+// option (services/hr/hrGlMapping.js). It is loaded once, not again on every month change.
 
 export type GlRef = { account: string | null; category: string | null; legacy?: string };
 type AccountOpt = { id: string; code: string; name: string; nameAr?: string | null; type: string; isActive: boolean };
@@ -15,13 +16,13 @@ export type GlRow = {
   legacy?: string; accountError: string | null; categoryError: string | null;
 };
 export type GlMapping = {
-  month: string; groups: { id: string; label: string }[]; mapping: GlRow[]; legacy: boolean; canEdit: boolean;
+  month: string; global?: boolean; savedAt?: string | null; savedBy?: string | null; groups: { id: string; label: string }[]; mapping: GlRow[]; legacy: boolean; canEdit: boolean;
   conversion: { key: string; from: string; resolved: boolean; notes: string[] }[];
   options: { accounts: AccountOpt[]; categories: CategoryOpt[]; eligibleTypes: Record<string, string[]> };
 };
 
-/** Loads the month's mapping + options; `reload` after a save. */
-export function useGlMapping(month: string) {
+/** Loads the global mapping + options (one mapping for every payroll month); `reload` after a save. */
+export function useGlMapping() {
   const privateRequest = usePrivateRequest();
   const { language } = useLanguage();
   const [data, setData] = useState<GlMapping | null>(null);
@@ -31,7 +32,7 @@ export function useGlMapping(month: string) {
     setLoading(true);
     setError("");
     try {
-      const res = await privateRequest({ url: "hr/erp/mapping", params: { month }, language });
+      const res = await privateRequest({ url: "hr/erp/mapping", language });
       setData(res.data as GlMapping);
     } catch (e) {
       setError((e as Error).message || "Could not load the Chart of Accounts.");
@@ -39,7 +40,7 @@ export function useGlMapping(month: string) {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month, language]);
+  }, [language]);
   useEffect(() => {
     reload();
   }, [reload]);

@@ -19,45 +19,201 @@ const { postAutomaticJournalEntry, deterministicSourceId } = require('./accounti
 // services/hr/payrollEngine.js#erpJournal() builds the payload this consumes; each line carries
 // its mapping `key` (cfg.gl). The mapping (HR > ERP link, services/hr/hrGlMapping.js) holds
 // database references - {account: ChartOfAccount id, category: ExpenseCategory id} - chosen from
-// the real records, so nothing here parses text or looks anything up by name or code. (Until
-// 2 Dec 2026 the mapping was free text such as "5100 Salaries and wages", and the prototype's
-// placeholder codes were never accounts of the platform's chart: "account 5100 was not found".)
+// the real records, so nothing here parses text or looks anything up by name or code.
+//
+// 2 Dec 2026 (payroll ERP posting fix):
+//   - the entry is dated with the POST DATE the user chooses ("YYYY-MM-DD"), never today;
+//   - every LIABILITY line of the entry (social insurance, income tax, Martyrs Fund, net salaries
+//     payable) also becomes one liability-type ERP Expense, linked to this entry - the entry already
+//     recognizes it, so the expense posts nothing of its own; it is paid later through Expenses >
+//     Add payment (Dr that liability account / Cr cash), like every liability expense.
+
+const ACCOUNTING_ACTION = 'HR_PAYROLL_POST';
+const SOURCE_TYPE = 'HR_PAYROLL';
+const sourceIdOf = month => deterministicSourceId(`hr-payroll-${month}`);
+
+/** The liability mapping keys that become ERP Expenses, in journal order, with their labels. */
+const LIABILITY_EXPENSE_KEYS = [
+  { key: 'insPay', label: 'Social insurance payable', expenseKey: 'insEr' },
+  { key: 'taxPay', label: 'Income tax payable', expenseKey: 'sal' },
+  { key: 'martyrsPay', label: 'Martyrs Fund payable', expenseKey: 'sal' },
+  { key: 'net', label: 'Net salaries payable', expenseKey: 'sal' },
+];
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
- * Posts (or returns the already-posted) JournalEntry for one HR payroll month's journal payload
- * ({lines: [{key, debit, credit, memo}], ...}) through the month's mapping `gl`. Idempotent per
- * month - calling this again for a month that was already posted returns the SAME entry rather
- * than creating a second one (the (sourceType, sourceId, accountingAction) guarantee).
+ * "YYYY-MM-DD" -> the accounting Date (UTC midnight of that calendar day - the convention every other
+ * ERP date uses, shown as the same day in Cairo). Required: posting never falls back to today.
+ */
+function parsePostDate(value) {
+  const m = DATE_RE.exec(String(value || '').trim());
+  if (!m) throw new ApiError('Choose the post date (the accounting date of the payroll journal entry).', 400);
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) throw new ApiError(`${value} is not a valid date.`, 400);
+  return d;
+}
+const dateText = d => new Date(d).toISOString().slice(0, 10);
+
+/** The posted payroll entry of a month, or null - the one-entry-per-month key. */
+function findPayrollEntry(month, { session } = {}) {
+  // eslint-disable-next-line global-require
+  const JournalEntry = require('../../models/accounting/journalEntryModel');
+  return JournalEntry.findOne({ sourceType: SOURCE_TYPE, sourceId: sourceIdOf(month), accountingAction: ACCOUNTING_ACTION }).session(session || null);
+}
+
+/** Checks every mapping the journal uses against the live records; throws one clear error listing them all. */
+async function assertMappingUsable(payload, gl, session) {
+  // eslint-disable-next-line global-require
+  const { describeGl } = require('../hr/hrGlMapping');
+  const mapping = new Map((await describeGl(gl, { session })).map(d => [d.key, d]));
+  const used = [...new Set(payload.lines.map(l => l.key))];
+  const failures = [];
+  const oldText = [];
+  for (const key of used) {
+    const d = mapping.get(key);
+    if (!d) failures.push(`${key || '(no mapping key)'}: not a payroll mapping.`);
+    else {
+      // Keys still on the pre-reference text format are listed together (one clause, not ten).
+      if (d.legacy && !d.account) oldText.push(`${key} "${d.legacy}"`);
+      else if (d.accountError) failures.push(`${key} (${d.label}): ${d.accountError}`);
+      if (d.categoryError) failures.push(`${key} (${d.label}): ${d.categoryError}`);
+    }
+  }
+  if (oldText.length) failures.unshift(`Still the old text mapping, select the Chart of Accounts account for: ${oldText.join(', ')}.`);
+  if (failures.length) {
+    throw new ApiError(`ERP account mapping incomplete - ${failures.join(' ')} Fix it on HR > ERP link. Nothing was posted.`, 400);
+  }
+  return mapping;
+}
+
+/** Liability amounts per key from a journal payload (lines carry their mapping key). */
+function liabilityAmountsFromPayload(payload, gl) {
+  return LIABILITY_EXPENSE_KEYS.map(s => ({
+    ...s,
+    account: gl[s.key]?.account || null,
+    amount: round2(payload.lines.filter(l => l.key === s.key).reduce((t, l) => t + (l.credit || 0) - (l.debit || 0), 0)),
+  })).filter(x => x.amount > 0);
+}
+
+/**
+ * Liability amounts per key from an ALREADY-POSTED entry (its lines carry no key): each credit line on
+ * a mapped liability account. Refuses when two liability keys share one account (the lines could not
+ * be told apart) or a credit line on a liability account matches no mapping.
+ */
+function liabilityAmountsFromEntry(entry, gl, accountsById) {
+  const byAccount = new Map();
+  for (const s of LIABILITY_EXPENSE_KEYS) {
+    const acc = gl[s.key]?.account;
+    if (!acc) continue;
+    if (byAccount.has(String(acc))) throw new ApiError(`${s.key} and ${byAccount.get(String(acc)).key} are mapped to the same account, so the entry's lines cannot be assigned. Nothing was changed.`, 409);
+    byAccount.set(String(acc), s);
+  }
+  const sums = new Map();
+  for (const line of entry.lines) {
+    const id = String(line.account?._id || line.account);
+    const acc = accountsById.get(id);
+    if (!acc || acc.type !== 'liability') continue;
+    const s = byAccount.get(id);
+    if (!s) throw new ApiError(`Journal entry #${entry.entryNumber}: liability account ${acc.code} ${acc.name} is not one of the mapped payroll liabilities. Nothing was changed.`, 409);
+    sums.set(s.key, round2((sums.get(s.key) || 0) + (line.credit || 0) - (line.debit || 0)));
+  }
+  return LIABILITY_EXPENSE_KEYS.filter(s => (sums.get(s.key) || 0) > 0).map(s => ({ ...s, account: gl[s.key].account, amount: sums.get(s.key) }));
+}
+
+function round2(n) {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * The expense account and category a payroll liability expense is recorded under: the mapping of its
+ * expense side (Salaries and wages; employer insurance for social insurance), else the entry's first
+ * debit account. Every liability expense of a payroll month is linked to that month's entry.
+ */
+function expenseSideOf(item, gl, entry) {
+  const side = gl[item.expenseKey] || {};
+  const firstDebit = entry.lines.find(l => (l.debit || 0) > 0);
+  return {
+    expenseAccount: side.account || gl.sal?.account || (firstDebit && (firstDebit.account?._id || firstDebit.account)) || null,
+    category: side.category || gl.sal?.category || null,
+  };
+}
+
+/**
+ * Creates (idempotently) one liability-type Expense per liability amount, linked to `entry`, dated
+ * `date`. An expense already there for (month, key) is kept - never duplicated - and must carry the
+ * same amount and the same entry, else this refuses (a manual inconsistency to look at, not overwrite).
+ * Posts NO journal entry: the payroll entry already recognizes these amounts.
+ */
+async function createPayrollLiabilityExpenses({ month, entry, items, gl, date, userId, session, dryRun = false }) {
+  // eslint-disable-next-line global-require
+  const Expense = require('../../models/expense/expenseModel');
+  const created = [];
+  const existing = [];
+  for (const item of items) {
+    // eslint-disable-next-line no-await-in-loop
+    const found = await Expense.collection.findOne({ payrollMonth: month, payrollKey: item.key }, { session: session || undefined });
+    if (found) {
+      if (round2(found.amount) !== item.amount || String(found.journalEntry) !== String(entry._id)) {
+        throw new ApiError(`The ${item.label} expense of ${month} already exists with ${found.amount} on another entry (${found.journalEntry}) - expected ${item.amount} on #${entry.entryNumber}. Nothing was changed.`, 409);
+      }
+      existing.push(found);
+      continue;
+    }
+    const { expenseAccount, category } = expenseSideOf(item, gl, entry);
+    if (!expenseAccount || !item.account) throw new ApiError(`${item.label}: no mapped account to record the expense on. Nothing was changed.`, 400);
+    const doc = {
+      expenseType: 'liability',
+      expenseAccount: new mongoose.Types.ObjectId(String(expenseAccount)),
+      liabilityAccount: new mongoose.Types.ObjectId(String(item.account)),
+      category: category ? new mongoose.Types.ObjectId(String(category)) : null,
+      amount: item.amount,
+      vatPercentage: 0,
+      vatAmount: 0,
+      totalAmount: item.amount,
+      grossAmount: item.amount,
+      withholdingTaxCode: null,
+      withholdingTaxPercentage: 0,
+      withholdingTaxAmount: 0,
+      paidAmount: 0,
+      paymentStatus: 'unpaid',
+      date,
+      reference: `HR Payroll ${month} - ${item.label}`,
+      notes: `Payroll ${month}: ${item.label}, recognized by journal entry #${entry.entryNumber}. Pay it here (debits the liability account, credits the payment account).`,
+      journalEntry: entry._id,
+      payments: [],
+      payrollMonth: month,
+      payrollKey: item.key,
+      createdBy: userId || undefined,
+    };
+    if (dryRun) {
+      created.push({ ...doc, _id: null });
+      continue;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    const [expense] = await Expense.create([doc], { session });
+    created.push(expense.toObject());
+  }
+  return { created, existing };
+}
+
+/**
+ * Posts the JournalEntry for one HR payroll month's journal payload ({lines: [{key, debit, credit,
+ * memo}], ...}) through the mapping `gl`, dated `postDate`, plus its liability expenses - all inside
+ * ONE transaction (the caller's `session`, or its own). Never called for a month that already has an
+ * entry (hrPayrollService.js#postToErp refuses first); the (sourceType, sourceId, accountingAction)
+ * unique index is the database backstop against a concurrent duplicate.
  *
  * Every mapping the journal uses is checked against the live records BEFORE anything is written:
  * unmapped, still-legacy-text, deleted, inactive or wrong-type accounts and deleted/inactive
  * expense categories are all reported together, each by its mapping key, and nothing is posted.
  */
-async function postHrPayrollJournal(month, payload, { session, gl } = {}) {
+async function postHrPayrollJournal(month, payload, { session, gl, postDate, userId } = {}) {
   if (!payload?.lines?.length) throw new ApiError('This payroll month has nothing to post - recompute it first.', 400);
-  // eslint-disable-next-line global-require
-  const { describeGl } = require('../hr/hrGlMapping');
+  const date = postDate instanceof Date ? postDate : parsePostDate(postDate);
 
   const run = async activeSession => {
-    const mapping = new Map((await describeGl(gl, { session: activeSession })).map(d => [d.key, d]));
-    const used = [...new Set(payload.lines.map(l => l.key))];
-    const failures = [];
-    const oldText = [];
-    for (const key of used) {
-      const d = mapping.get(key);
-      if (!d) failures.push(`${key || '(no mapping key)'}: not a payroll mapping.`);
-      else {
-        // Keys still on the pre-reference text format are listed together (one clause, not ten).
-        if (d.legacy && !d.account) oldText.push(`${key} "${d.legacy}"`);
-        else if (d.accountError) failures.push(`${key} (${d.label}): ${d.accountError}`);
-        if (d.categoryError) failures.push(`${key} (${d.label}): ${d.categoryError}`);
-      }
-    }
-    if (oldText.length) failures.unshift(`Still the old text mapping, select the Chart of Accounts account for: ${oldText.join(', ')}.`);
-    if (failures.length) {
-      throw new ApiError(`ERP account mapping incomplete - ${failures.join(' ')} Fix it on HR > ERP link. Nothing was posted.`, 400);
-    }
-
+    const mapping = await assertMappingUsable(payload, gl, activeSession);
     const lines = payload.lines.map(line => {
       const d = mapping.get(line.key);
       return {
@@ -69,31 +225,36 @@ async function postHrPayrollJournal(month, payload, { session, gl } = {}) {
       };
     });
 
-    return postAutomaticJournalEntry({
-      accountingAction: 'HR_PAYROLL_POST',
-      sourceType: 'HR_PAYROLL',
-      sourceId: deterministicSourceId(`hr-payroll-${month}`),
-      date: new Date(),
+    const entry = await postAutomaticJournalEntry({
+      accountingAction: ACCOUNTING_ACTION,
+      sourceType: SOURCE_TYPE,
+      sourceId: sourceIdOf(month),
+      date,
       description: `HR Payroll - ${month}`,
       lines,
       session: activeSession,
     });
+    const { created, existing } = await createPayrollLiabilityExpenses({ month, entry, items: liabilityAmountsFromPayload(payload, gl), gl, date, userId, session: activeSession });
+    return { entry, expenses: [...existing, ...created] };
   };
 
   // A caller already inside its own transaction passes `session` straight through (never opens a
-  // second, nested one); otherwise this opens its own - posting a multi-line journal entry is
-  // exactly the kind of multi-document write that must never partially apply.
+  // second, nested one); otherwise this opens its own - the entry and its expenses must never
+  // partially apply.
   if (session) return run(session);
   const newSession = await mongoose.startSession();
   try {
-    let entry;
+    let out;
     await newSession.withTransaction(async () => {
-      entry = await run(newSession);
+      out = await run(newSession);
     });
-    return entry;
+    return out;
   } finally {
     await newSession.endSession();
   }
 }
 
-module.exports = { postHrPayrollJournal };
+module.exports = {
+  ACCOUNTING_ACTION, SOURCE_TYPE, LIABILITY_EXPENSE_KEYS, sourceIdOf, parsePostDate, dateText, findPayrollEntry,
+  postHrPayrollJournal, createPayrollLiabilityExpenses, liabilityAmountsFromPayload, liabilityAmountsFromEntry,
+};

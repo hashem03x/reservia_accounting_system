@@ -37,7 +37,7 @@ exports.state = asyncHandler(async (req, res) => ok(res, 'HR month', await pay.s
 exports.saveSettings = asyncHandler(async (req, res) => {
   const b = req.body || {};
   const doc = await C.saveSettings(b.values || {}, b.effectiveMonth || C.todayCairo().slice(0, 7), ctx(req), b.note);
-  ok(res, 'Settings saved', { effectiveMonth: doc.effectiveMonth });
+  ok(res, 'Settings saved', doc.global ? { global: true } : { effectiveMonth: doc.effectiveMonth });
 });
 exports.settingsHistory = asyncHandler(async (req, res) => {
   C.assertRole(ctx(req), ['md', 'hr', 'finance'], 'see the settings history');
@@ -178,7 +178,8 @@ exports.reopen = flow(pay.reopen);
 // HR > ERP link dropdowns: the month's mapping as real records + the live Chart of Accounts and
 // Expense Categories (HR roles reach this without ERP module permissions; PAY_ROLES only).
 exports.erpMapping = asyncHandler(async (req, res) => ok(res, 'ERP account mapping', await pay.erpMapping(month(req), ctx(req))));
-exports.postErp = asyncHandler(async (req, res) => ok(res, 'ERP post attempted', await pay.postToErp(month(req), ctx(req))));
+exports.postErp = asyncHandler(async (req, res) => ok(res, 'ERP post attempted', await pay.postToErp(month(req), req.body || {}, ctx(req))));
+exports.saveErpMapping = asyncHandler(async (req, res) => ok(res, 'ERP account mapping saved', await pay.saveErpMapping(req.body || {}, ctx(req))));
 exports.email = asyncHandler(async (req, res) => ok(res, 'Payslip emails sent', await pay.emailPayslips(month(req), (req.body?.empIds || []).map(svc.oid), ctx(req))));
 exports.emailLog = asyncHandler(async (req, res) => ok(res, 'Email log', await pay.emailLog(month(req), ctx(req))));
 exports.payslipPdf = asyncHandler(async (req, res) => sendPdf(res, await pay.payslipPdf(month(req), svc.oid(req.params.empId), ctx(req))));

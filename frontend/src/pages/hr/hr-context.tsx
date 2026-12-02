@@ -55,7 +55,7 @@ export type HrState = {
   // Uploaded employee documents per employee and category ("doc:idc", "personnel-file", "exit") -
   // all employees for MD/HR, only the user's own record otherwise (server-side scope).
   docFiles?: Record<string, Record<string, number>>; trnStatus: Record<string, Record<string, { s: string; exp: string }>>;
-  payroll: { status: "draft" | "review" | "approved" | "closed"; log: { s: string; byName: string; at: string; note: string }[]; erp: { at: string; ok: boolean; status?: number; reference?: string; error?: string; byName?: string } | null; version: number; frozen: boolean; rows: PayRow[]; issues: { level: string; view: string; text: string }[] };
+  payroll: { status: "draft" | "review" | "approved" | "closed"; log: { s: string; byName: string; at: string; note: string }[]; erp: { at: string; ok: boolean; status?: number; reference?: string; error?: string; byName?: string; postDate?: string; journalEntry?: string; expenses?: string[]; repairedAt?: string } | null; version: number; frozen: boolean; rows: PayRow[]; issues: { level: string; view: string; text: string }[] };
   history: { month: string; net: number; cost: number; ot: number; site: number; n: number; closed: boolean }[];
   canSeePay: boolean;
 };
@@ -70,6 +70,10 @@ export type ApiResult = { data: any; message?: string };
 
 type Ctx = {
   state: HrState | null;
+  /** The data on hand belongs to another month than the one selected (it is being loaded). */
+  stale: boolean;
+  /** The selected month's data is loaded and no request is in flight - actions may run. */
+  ready: boolean;
   loading: boolean;
   error: string;
   month: string;
@@ -107,23 +111,30 @@ export function HrProvider({ children }: { children: ReactNode }) {
   const [month, setMonthRaw] = useState(readMonth);
   const [history, setHistory] = useState(false);
   const seq = useRef(0);
+  const inflight = useRef<AbortController | null>(null);
 
   // Feedback uses the platform's notifications (Mantine), like every other dashboard.
   const toast = useCallback((t: string) => {
     notifications.show({ message: t, className: "hr-toast", autoClose: 3500, withBorder: true });
   }, []);
 
+  // Month navigation (2 Dec 2026): the previous request is ABORTED and any late answer is ignored
+  // (sequence number), so only the latest selected month ever updates the screen; until it has
+  // arrived the old month's data is "stale" and never shown as the new month's (HrShell).
   const reload = useCallback(async () => {
     const mine = ++seq.current;
+    inflight.current?.abort();
+    const ac = new AbortController();
+    inflight.current = ac;
     setLoading(true);
     try {
-      const res = await privateRequest({ url: "hr/state", params: { month, ...(history ? { history: 1 } : {}) }, language });
+      const res = await privateRequest({ url: "hr/state", params: { month, ...(history ? { history: 1 } : {}) }, language, signal: ac.signal });
       if (mine === seq.current) {
         setState(res.data as HrState);
         setError("");
       }
     } catch (e) {
-      if (mine === seq.current) setError((e as Error).message || "Could not load the HR Portal.");
+      if (mine === seq.current && !ac.signal.aborted) setError((e as Error).message || "Could not load the HR Portal.");
     } finally {
       if (mine === seq.current) setLoading(false);
     }
@@ -192,7 +203,7 @@ export function HrProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <HrContext.Provider value={{ state, loading, error, month, setMonth, reload, call, download, openPdf, toast, wantHistory: setHistory }}>
+    <HrContext.Provider value={{ state, stale: !!state && state.month !== month, ready: !!state && state.month === month && !loading, loading, error, month, setMonth, reload, call, download, openPdf, toast, wantHistory: setHistory }}>
       {children}
     </HrContext.Provider>
   );
