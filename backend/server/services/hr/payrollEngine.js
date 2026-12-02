@@ -64,6 +64,13 @@ const DEFAULTS = Object.freeze({
   otDay: 1.35, otNight: 1.7, otFri: 2.0, otSat: 1.5, otHol: 3.0, nightFrom: 22, nightTo: 6, otBase: 'gross',
   siteGC: 1.5, siteOut: 2.0, perDiem: 250,
   insEmp: 11, insEr: 18.75, insMin: 2700, insMax: 16700,
+  // Owner social insurance (HR.pdf "owner insurance and tax in HR portal payroll", 1 Dec 2026): Law 148
+  // of 2019 art. 2 puts managers and owners of an LLC in the second category - they pay the whole
+  // contribution themselves (art. 19 21% + art. 70 4% = 25%, configurable, to be confirmed by NOSI) on
+  // their insurable income; the company pays nothing on top. The owner minimum / maximum insurable
+  // income are NOT confirmed: null = no limit (never the employee floor / ceiling). The deductible
+  // switch decides whether the owner's insurance reduces the salary-tax base (assumed yes).
+  ownerInsRate: 25, ownerInsMin: null, ownerInsMax: null, ownerInsTaxDeductible: true,
   // HR Portal D5: on (today's existing behavior, matching the verified November 2026 reference
   // payroll) prorates the insurance base by the employed fraction of the month; off charges the
   // full month's insurance even for a partial month.
@@ -296,6 +303,14 @@ function createEngine(data) {
     return { allow, pd, tr, ac, ml, reimb: tr + ac + ml, total: allow + pd + tr + ac + ml, gc, daily };
   }
 
+  /** The owner's insurable income: the override or total fixed wage, held to the OWNER limits only when set. */
+  function ownerInsurableIncome(x) {
+    let v = x;
+    if (typeof c.ownerInsMin === 'number' && Number.isFinite(c.ownerInsMin)) v = Math.max(c.ownerInsMin, v);
+    if (typeof c.ownerInsMax === 'number' && Number.isFinite(c.ownerInsMax)) v = Math.min(c.ownerInsMax, v);
+    return v;
+  }
+
   function calcPay(e, m) {
     const H = hols();
     const dim = daysIn(m);
@@ -360,18 +375,29 @@ function createEngine(data) {
         else addNo += x;
       } else ded += x;
     });
+    // Insurance category (HR.pdf): 'employee' (default - 11% + 18.75% between the floor and ceiling, as
+    // before), 'owner' (25% paid by the person on the insurable income, nothing by the company) or
+    // 'none'. Records saved before the category existed read it from the old "insured" tickbox.
+    const insCategory = insuranceCategoryOf(e);
+    const owner = insCategory === 'owner';
     const insBase =
-      e.insured === false
+      insCategory === 'none'
         ? 0
-        : Math.min(c.insMax, Math.max(c.insMin, +e.insBase > 0 ? +e.insBase : c.insBaseMode === 'basic' ? basic : c.insBaseMode === 'basicother' ? basic + oth : gross));
+        : owner
+          ? ownerInsurableIncome(+e.insBase > 0 ? +e.insBase : gross)
+          : Math.min(c.insMax, Math.max(c.insMin, +e.insBase > 0 ? +e.insBase : c.insBaseMode === 'basic' ? basic : c.insBaseMode === 'basicother' ? basic + oth : gross));
     // HR Portal D5: insurance proration is a setting (`insProrate`, default true = today's always-
     // prorated behavior - the November 2026 reference payroll's own 16/30 figures are this
     // default, so turning the setting on preserves exactly what is already verified correct). An
     // employee's own `insBase` override (above) already means "use the rule" when left blank -
     // this setting only affects whether the computed/overridden base is itself prorated by `f`.
     const insF = c.insProrate === false ? 1 : f;
-    const insEmp = e.insured === false ? 0 : ((insBase * c.insEmp) / 100) * insF;
-    const insEr = e.insured === false ? 0 : ((insBase * c.insEr) / 100) * insF;
+    const insEmp = insCategory === 'employee' ? ((insBase * c.insEmp) / 100) * insF : 0;
+    const insEr = insCategory === 'employee' ? ((insBase * c.insEr) / 100) * insF : 0;
+    // Owner: per month, prorated for a partial month (HR.pdf item 3), paid entirely by the person.
+    const insOwner = owner ? ((insBase * (c.ownerInsRate || 0)) / 100) * f : 0;
+    // What reduces the salary-tax base: the employee share, or the owner's insurance when deductible.
+    const insTaxDeduction = owner ? (c.ownerInsTaxDeductible === false ? 0 : insOwner) : insEmp;
     // Martyrs and Veterans of War Fund: `martyrsFundPct` (default 0.05%) of the gross wages of the
     // month - fixed pay (already prorated), overtime, commission, site allowances and additions,
     // before any deduction. Every employee, insured or not. Travel reimbursements are refunds of
@@ -383,18 +409,19 @@ function createEngine(data) {
     // before the accountant confirms which one is correct (the PDF's own worked example: Yasser,
     // joined 15 Nov, prorated method ~750, full-month-equivalent ~1,304 - both reproduced exactly
     // by the formulas below). `taxMethod` defaults to 'prorated' (today's behavior) until changed.
-    const taxProrated = taxAnnual(Math.max(0, (taxM - insEmp) * 12 - c.exemption)) / 12;
+    const taxProrated = taxAnnual(Math.max(0, (taxM - insTaxDeduction) * 12 - c.exemption)) / 12;
     const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
-    const insEmpFullMonth = e.insured === false ? 0 : (insBase * c.insEmp) / 100;
+    const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * (c.ownerInsRate || 0)) / 100 : 0;
     const taxFullMonthEquivalent = (taxAnnual(Math.max(0, (fullBasis - insEmpFullMonth) * 12 - c.exemption)) / 12) * f;
     const tax = c.taxMethod === 'fullMonthEquivalent' ? taxFullMonthEquivalent : taxProrated;
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
-    const net = earn - absDed - lateDed - ded - insEmp - martyrsAmt - tax;
+    const net = earn - absDed - lateDed - ded - insEmp - insOwner - martyrsAmt - tax;
     return {
       id: e.id, name: e.name, code: e.code, dept: e.dept, role: e.role, email: e.email || '', t, gross, fixed,
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insBase, insEmp, insEr, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? c.ownerInsRate || 0 : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      // Owner and None: employer insurance is 0, so the employer cost is the gross pay.
       cost: earn - 0 + insEr, otHours: t.otD + t.otN + t.otF + t.otS + t.otH,
     };
   }
@@ -502,7 +529,8 @@ function createEngine(data) {
     add('sal', 0, sum(rows, 'absDed'), 'Absence deduction');
     add('sal', 0, sum(rows, 'lateDed'), 'Late arrival deduction');
     add('sal', 0, sum(rows, 'ded'), 'Manual payroll adjustments (deductions)');
-    add('insPay', 0, sum(rows, 'insEmp') + sum(rows, 'insEr'), 'Social insurance payable');
+    // Owner insurance (HR.pdf) is withheld from the owner's pay and owed to NOSI like the employee share.
+    add('insPay', 0, sum(rows, 'insEmp') + sum(rows, 'insEr') + sum(rows, 'insOwner'), 'Social insurance payable');
     // HR Portal D6: only ever a nonzero line once Finance sets a rate - keeps the journal balanced
     // either way (net above is already net of this deduction).
     add('martyrsPay', 0, sum(rows, 'martyrsAmt'), 'Martyrs Fund payable');
@@ -528,7 +556,7 @@ function createEngine(data) {
       lines: J,
       employees: rows.map(r => ({
         code: r.code, name: r.name, dept: r.dept, fixed: r2(r.fixed), commission: r2(r.comm), overtime: r2(r.otPay), site: r2(r.site),
-        reimbursements: r2(r.reimb), deductions: r2(r.absDed + r.lateDed + r.ded), insurance_employee: r2(r.insEmp), insurance_employer: r2(r.insEr),
+        reimbursements: r2(r.reimb), deductions: r2(r.absDed + r.lateDed + r.ded), insurance_employee: r2(r.insEmp), insurance_employer: r2(r.insEr), insurance_owner: r2(r.insOwner || 0), insurance_category: r.insCategory,
         tax: r2(r.tax), net: r2(r.net),
       })),
     };
@@ -544,7 +572,15 @@ function createEngine(data) {
 /** Whole-EGP display rounding used on payslips and the register (spec section 6, Rounding). */
 const fmt = n => Math.round(n || 0).toLocaleString('en-US');
 
+const INS_CATEGORIES = ['employee', 'owner', 'none'];
+/** An employee's insurance category; a record from before the category existed reads the old tickbox. */
+function insuranceCategoryOf(e) {
+  if (e && INS_CATEGORIES.includes(e.insCategory)) return e.insCategory;
+  return e && e.insured === false ? 'none' : 'employee';
+}
+
 module.exports = {
+  INS_CATEGORIES, insuranceCategoryOf,
   createEngine, config, DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
   EXPENSE_TYPES, CERT_KINDS, LEAVE_TYPES, OT_KINDS, FORM_STATUS, LEAVE_CODE,
   pad, ymd, r1, r2, fmt, daysIn, mLabel, mAdd, dAdd, diffDays, addMonthsTo, mins,

@@ -20,14 +20,14 @@ export type Counts = { present: number; absent: number; uleave: number; leave: n
 export type Employee = {
   _id: string; code: string; name: string; role: string; dept: string; status: string; type: string; hire: string; end: string; city: string; mgr: string;
   mgrId: string | null; user: string | null; phone?: string; email?: string; emg?: string; emgp?: string; file?: string; nat?: string; sin?: string; edu?: string;
-  cno?: string; offerDate?: string; cstart?: string; cend?: string; probEnd?: string; paym?: string; insured: boolean;
+  cno?: string; offerDate?: string; cstart?: string; cend?: string; probEnd?: string; paym?: string; insured: boolean; insCategory?: "employee" | "owner" | "none";
   docs?: Record<string, { st: string; date?: string; exp?: string; loc?: string }>; exit?: { last?: string; reason?: string; steps?: Record<string, boolean> } | null; example?: boolean;
   basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number;
 };
 export type PayRow = {
   id: string; name: string; code: string; dept: string; role: string; email: string; t: Counts; gross: number; fixed: number; basic: number; transport: number; incentive: number; other: number;
   comm: number; commBase: number; tgt: number | null; absDed: number; unpaidDays: number; lateDed: number; hr: number; otD: number; otN: number; otF: number; otS: number; otR: number; otH: number;
-  otPay: number; site: number; reimb: number; nVisits: number; nExp: number; addTx: number; addNo: number; ded: number; insBase: number; insEmp: number; insEr: number; tax: number; net: number; earn: number; cost: number; otHours: number;
+  otPay: number; site: number; reimb: number; nVisits: number; nExp: number; addTx: number; addNo: number; ded: number; insBase: number; insEmp: number; insEr: number; insOwner?: number; insCategory?: "employee" | "owner" | "none"; ownerInsRate?: number | null; tax: number; net: number; earn: number; cost: number; otHours: number;
   // HR Portal D4/D6: always computed so the two tax methods can be previewed side by side before
   // the accountant confirms which to use, and the Martyrs Fund levy (0 while unconfigured).
   taxProrated: number; taxFullMonthEquivalent: number; martyrsAmt: number; martyrsBase?: number;
@@ -38,7 +38,7 @@ export type Form = { _id: string; ft: "leave" | "ot" | "visit"; employee: string
 export type Cfg = Record<string, unknown> & {
   stdHours: number; breakH: number; shiftStart: string; grace: number; graceTimes: number; lateDeduct: boolean; annualDays: number; workWeek: number[];
   otDay: number; otNight: number; otFri: number; otSat: number; otHol: number; nightFrom: number; nightTo: number; otBase: string; siteGC: number; siteOut: number; perDiem: number;
-  insEmp: number; insEr: number; insMin: number; insMax: number; exemption: number; brackets: [number | null, number][]; siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
+  insEmp: number; insEr: number; insMin: number; insMax: number; ownerInsRate: number; ownerInsMin: number | null; ownerInsMax: number | null; ownerInsTaxDeductible: boolean; exemption: number; brackets: [number | null, number][]; siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   // HR Portal D4/D5/D6.
   insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];

@@ -1036,7 +1036,7 @@ export function Settings() {
   const ww = (f.v.workWeek || []) as number[];
   const save = () => {
     const values: Record<string, unknown> = {};
-    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "exemption", "brackets", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
+    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "exemption", "brackets", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
@@ -1116,6 +1116,10 @@ export function Settings() {
             {N(translate("Employer share %", "نسبة حصة الشركة %"), "insEr", translate("Law 148 of 2019: 18.75%", "القانون 148 لسنة 2019: 18.75%"), "0.05")}
             {N(translate("Insurable wage floor (EGP a month)", "الحد الأدنى للأجر التأميني (جنيه شهريًا)"), "insMin", translate("Two sources give 2,700 for 2026; one older page gives 2,300", "مصدران يذكران 2,700 لعام 2026؛ وصفحة أقدم تذكر 2,300"), "1")}
             {N(translate("Insurable wage ceiling (EGP a month)", "الحد الأقصى للأجر التأميني (جنيه شهريًا)"), "insMax", translate("Two sources give 16,700 for 2026; one older page gives 14,500", "مصدران يذكران 16,700 لعام 2026؛ وصفحة أقدم تذكر 14,500"), "1")}
+            {N(translate("Owner insurance rate %", "نسبة تأمين المالك %"), "ownerInsRate", translate("Law 148 of 2019 art. 19 (21%) + art. 70 (4%) = 25%, paid by the owner; to be confirmed by NOSI", "القانون 148 لسنة 2019 م19 (21%) + م70 (4%) = 25%، يدفعها المالك؛ تؤكدها هيئة التأمينات"), "0.05")}
+            {N(translate("Owner minimum insurable income (EGP a month)", "الحد الأدنى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMin", translate("Blank = no minimum (not confirmed yet). The employee floor is never used for owners.", "فارغ = بلا حد أدنى (غير مؤكد بعد). لا يُطبَّق الحد الأدنى للموظف على المالك."), "1")}
+            {N(translate("Owner maximum insurable income (EGP a month)", "الحد الأقصى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMax", translate("Blank = no maximum (not confirmed yet). The employee ceiling is never used for owners.", "فارغ = بلا حد أقصى (غير مؤكد بعد). لا يُطبَّق الحد الأقصى للموظف على المالك."), "1")}
+            <Chk label={translate("Owner insurance is deductible for salary tax", "تأمين المالك يُخصم من وعاء ضريبة المرتبات")} k="ownerInsTaxDeductible" f={f} full />
             {N(translate("Personal exemption (EGP a year)", "الإعفاء الشخصي (جنيه سنويًا)"), "exemption", translate("Applied before the brackets", "يُطبَّق قبل الشرائح"), "1")}
             <Sel
               label={translate("Insurable wage is based on", "الأجر التأميني يُحسب على")}

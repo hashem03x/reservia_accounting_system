@@ -50,7 +50,16 @@ async function cleanEmployee(body, existing) {
   if (o.status && !P.EMP_STATUS.includes(o.status)) throw new ApiError('Status is Active, Probation or Left.', 400);
   if (o.dept && !P.DEPTS.includes(o.dept)) throw new ApiError('Unknown department.', 400);
   if (o.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(o.email)) throw new ApiError('The email address is not valid.', 400);
-  if (body.insured !== undefined) o.insured = !!body.insured;
+  // Insurance category (HR.pdf): Employee / Owner / None replaces the "Registered for social insurance"
+  // tickbox; `insured` is kept in step for older readers. A legacy `insured` alone still works.
+  if (body.insCategory !== undefined) {
+    if (!P.INS_CATEGORIES.includes(body.insCategory)) throw new ApiError('Insurance category is Employee, Owner or None.', 400);
+    o.insCategory = body.insCategory;
+    o.insured = body.insCategory !== 'none';
+  } else if (body.insured !== undefined) {
+    o.insured = !!body.insured;
+    o.insCategory = o.insured ? 'employee' : 'none';
+  }
   if (body.mgrId !== undefined) o.mgrId = body.mgrId ? oid(body.mgrId) : null;
   if (body.user !== undefined) o.user = body.user ? oid(body.user) : null;
   // "Reports to" by name (as in the prototype) links the manager record when the name matches one.

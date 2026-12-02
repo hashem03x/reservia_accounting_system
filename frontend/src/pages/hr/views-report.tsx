@@ -9,7 +9,7 @@ import { Empty, Panel, Top } from "./ui";
 // locked register (exactly what was paid); open months appear only when asked for, as the live
 // calculation. Backend: services/hr/hrEmployeeReportService.js (pay roles only; CSV for MD and HR).
 
-type Figures = { fixed: number; otPay: number; comm: number; site: number; reimb: number; additions: number; deductions: number; insEmp: number; martyrsAmt: number; tax: number; net: number; insEr: number; cost: number };
+type Figures = { fixed: number; otPay: number; comm: number; site: number; reimb: number; additions: number; deductions: number; insEmp: number; insOwner?: number; martyrsAmt: number; tax: number; net: number; insEr: number; cost: number };
 type MonthLine = Figures & { month: string; status: string; frozen: boolean; daysPresent: number; unpaidDays: number; otHours: number };
 type EmployeeRow = { id: string; code: string; name: string; dept: string; role: string; status: string; months: MonthLine[]; totals: Figures; monthsPaid: number; averageNet: number };
 type Report = { from: string; to: string; includeOpen: boolean; months: { month: string; status: string; frozen: boolean }[]; departments: string[]; employees: EmployeeRow[]; totals: Figures };
@@ -73,7 +73,7 @@ export function EmployeeReport() {
   const needle = q.trim().toLowerCase();
   const shown = (data?.employees || []).filter((e) => !needle || e.name.toLowerCase().includes(needle) || String(e.code).toLowerCase().includes(needle));
   const totals = shown.reduce(
-    (t, e) => ({ net: t.net + e.totals.net, cost: t.cost + e.totals.cost, tax: t.tax + e.totals.tax, ins: t.ins + e.totals.insEmp }),
+    (t, e) => ({ net: t.net + e.totals.net, cost: t.cost + e.totals.cost, tax: t.tax + e.totals.tax, ins: t.ins + e.totals.insEmp + (e.totals.insOwner || 0) }),
     { net: 0, cost: 0, tax: 0, ins: 0 }
   );
   const canExport = state.role === "md" || state.role === "hr";
@@ -143,7 +143,7 @@ export function EmployeeReport() {
       ) : (
         <Panel
           title={translate(`${shown.length} employees, ${data.months.length} months (${mLabel(data.from)} to ${mLabel(data.to)})`, `${shown.length} موظف، ${data.months.length} شهر`)}
-          small={`${translate("Net paid", "صافي المدفوع")} ${fmt(totals.net)} | ${translate("Employer cost", "تكلفة صاحب العمل")} ${fmt(totals.cost)} | ${translate("Income tax", "ضريبة الدخل")} ${fmt(totals.tax)} | ${translate("Employee insurance", "تأمينات الموظف")} ${fmt(totals.ins)}`}
+          small={`${translate("Net paid", "صافي المدفوع")} ${fmt(totals.net)} | ${translate("Employer cost", "تكلفة صاحب العمل")} ${fmt(totals.cost)} | ${translate("Income tax", "ضريبة الدخل")} ${fmt(totals.tax)} | ${translate("Insurance (employee and owner)", "التأمينات (موظف ومالك)")} ${fmt(totals.ins)}`}
         >
           <div className="tablewrap">
             <table data-testid="emp-report-table">
@@ -181,7 +181,7 @@ export function EmployeeReport() {
                         <td className="num">{e.monthsPaid}</td>
                         <td className="num">{fmt(gross)}</td>
                         <td className="num">{fmt(t.deductions)}</td>
-                        <td className="num">{fmt(t.insEmp + t.martyrsAmt)}</td>
+                        <td className="num">{fmt(t.insEmp + (t.insOwner || 0) + t.martyrsAmt)}</td>
                         <td className="num">{fmt(t.tax)}</td>
                         <td className="num">
                           <b>{fmt(t.net)}</b>
@@ -226,7 +226,7 @@ export function EmployeeReport() {
                                     <td className="num">{fmt(l.reimb)}</td>
                                     <td className="num">{fmt(l.additions)}</td>
                                     <td className="num">{fmt(l.deductions)}</td>
-                                    <td className="num">{fmt(l.insEmp)}</td>
+                                    <td className="num">{fmt(l.insEmp + (l.insOwner || 0))}</td>
                                     <td className="num">{fmt(l.martyrsAmt)}</td>
                                     <td className="num">{fmt(l.tax)}</td>
                                     <td className="num">

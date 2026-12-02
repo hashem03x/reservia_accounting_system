@@ -80,7 +80,11 @@ function validateSettings(patch) {
     if (!SETTING_KEYS.includes(k)) throw new ApiError(`Unknown setting: ${k}.`, 400);
     const def = P.DEFAULTS[k];
     const v = patch[k];
-    if (typeof def === 'number') out[k] = num(v, k, { min: 0, max: 1e7, optional: false });
+    if (k === 'ownerInsMin' || k === 'ownerInsMax') {
+      // Optional owner limits (HR.pdf): blank = no limit - never the employee floor / ceiling.
+      out[k] = v === null || v === undefined || v === '' ? null : num(v, k === 'ownerInsMin' ? 'Owner minimum insurable income' : 'Owner maximum insurable income', { min: 0, max: 1e7, optional: false });
+    } else if (k === 'ownerInsRate') out[k] = num(v, 'Owner insurance rate', { min: 0, max: 100, optional: false });
+    else if (typeof def === 'number') out[k] = num(v, k, { min: 0, max: 1e7, optional: false });
     else if (typeof def === 'boolean') out[k] = !!v;
     else if (typeof def === 'string') {
       out[k] = String(v ?? '').slice(0, 4000);
@@ -213,7 +217,7 @@ function engineEmployee(e) {
   const pay = payOf(e);
   const o = {
     id: String(e._id), code: e.code, name: e.name, role: e.role, dept: e.dept, status: e.status, type: e.type, hire: e.hire, end: e.end || '',
-    city: e.city, mgr: e.mgr, insured: e.insured !== false, docs: docsObj(e.docs), probEnd: e.probEnd, cend: e.cend, email: e.email,
+    city: e.city, mgr: e.mgr, insured: e.insured !== false, insCategory: P.insuranceCategoryOf(e), docs: docsObj(e.docs), probEnd: e.probEnd, cend: e.cend, email: e.email,
   };
   PAY_FIELDS.forEach(k => {
     o[k] = +pay[k] || 0;
@@ -227,7 +231,7 @@ function shapeEmployee(e, role) {
     _id: String(e._id), code: e.code, name: e.name, role: e.role, dept: e.dept, status: e.status, type: e.type, hire: e.hire, end: e.end || '',
     city: e.city, mgr: e.mgr, mgrId: e.mgrId ? String(e.mgrId) : null, user: e.user ? String(e.user) : null, phone: e.phone, email: e.email,
     emg: e.emg, emgp: e.emgp, file: e.file, nat: e.nat, sin: e.sin, sinRegDate: e.sinRegDate, edu: e.edu, cno: e.cno, offerDate: e.offerDate, cstart: e.cstart,
-    cend: e.cend, probEnd: e.probEnd, paym: e.paym, insured: e.insured !== false, docs: docsObj(e.docs),
+    cend: e.cend, probEnd: e.probEnd, paym: e.paym, insured: e.insured !== false, insCategory: P.insuranceCategoryOf(e), docs: docsObj(e.docs),
     exit: e.exit ? { last: e.exit.last, reason: e.exit.reason, steps: docsObj(e.exit.steps) } : null, example: !!e.example,
   };
   // Line managers (both role names) see their team's time, not personal file data or payment details.

@@ -55,7 +55,11 @@ const employeeSchema = new Schema(
     cend: String,
     probEnd: String,
     paym: { type: String, default: 'Bank transfer' },
+    // Kept for older readers; the payroll uses insCategory (HR.pdf, 1 Dec 2026). insured = category is not 'none'.
     insured: { type: Boolean, default: true },
+    // 'employee' (default) | 'owner' (second category, Law 148 art. 2 - 25% paid by the person) | 'none'.
+    // Absent on records saved before it existed: read from `insured` (payrollEngine.insuranceCategoryOf).
+    insCategory: { type: String, enum: ['employee', 'owner', 'none'], default: undefined },
     signedFile: String,
     payBox: { type: String, default: null }, // encrypted { basic, transport, incentive, commission, other, insBase }
     contractHistory: [{ at: Date, by: ref('User'), cno: String, cstart: String, cend: String, payBox: String, _id: false }],

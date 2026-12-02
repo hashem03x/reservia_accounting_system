@@ -159,7 +159,8 @@ function slipRows(r, m, cfg, extras) {
   if (r.absDed) D(`Absence: ${r.unpaidDays} unpaid day${r.unpaidDays > 1 ? 's' : ''}`, r.absDed);
   if (r.lateDed) D(`Late arrival: ${r.t.late} minutes`, r.lateDed);
   (extras.adjustments || []).filter(a => a.type !== 'add').forEach(a => D(a.label, a.amount));
-  D(`Social insurance, employee share ${cfg.insEmp}% on ${fmt(r.insBase)}`, r.insEmp);
+  if (r.insCategory === 'owner') D(`Owner insurance ${r.ownerInsRate ?? cfg.ownerInsRate}% on ${fmt(r.insBase)}`, r.insOwner);
+  else if (r.insCategory !== 'none') D(`Social insurance, employee share ${cfg.insEmp}% on ${fmt(r.insBase)}`, r.insEmp);
   // Martyrs and Veterans of War Fund - martyrsFundPct of the gross wages (0.05% by default).
   if (r.martyrsAmt) D(`Martyrs and Veterans of War Fund, ${cfg.martyrsFundPct}% on ${fmt(r.martyrsBase)}`, r.martyrsAmt);
   D('Income tax', r.tax);
@@ -206,7 +207,8 @@ const REG_COLS = [
   ['Reimb.', 48, r => W(r.reimb), 1],
   ['Adj.', 46, r => W(r.addTx + r.addNo - r.ded), 1],
   ['Absence', 52, r => -W(r.absDed + r.lateDed), 1],
-  ['Ins.', 46, r => -W(r.insEmp), 1],
+  // Employee share, or the owner's own insurance for an owner (HR.pdf) - never labelled employee insurance.
+  ['Ins.', 46, r => -W((r.insEmp || 0) + (r.insOwner || 0)) + (r.insCategory === 'owner' ? ' (O)' : ''), 1],
   ['Tax', 46, r => -W(r.tax), 1],
   ['Net', 58, r => W(r.net), 1],
   ['Er. ins.', 50, r => W(r.insEr), 1],

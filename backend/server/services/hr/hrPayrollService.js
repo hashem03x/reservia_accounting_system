@@ -306,8 +306,8 @@ async function registerPdf(month, ctx) {
 async function registerCsv(month, ctx) {
   assertRole(ctx, ['md', 'hr'], 'export the register');
   const { rows } = await payRows(month);
-  const head = ['Code', 'Name', 'Department', 'Role', 'Days present', 'Unpaid days', 'Fixed pay', 'Absence deduction', 'Late deduction', 'Overtime hours', 'Overtime pay', 'Site allowances', 'Reimbursements', 'Commission', 'Additions', 'Deductions', 'Employee insurance', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
-  return [head].concat(rows.map(r => [r.code, r.name, r.dept, r.role, r.t.present, r.unpaidDays, P.r2(r.fixed), P.r2(r.absDed), P.r2(r.lateDed), P.r1(r.otHours), P.r2(r.otPay), P.r2(r.site), P.r2(r.reimb), P.r2(r.comm), P.r2(r.addTx + r.addNo), P.r2(r.ded), P.r2(r.insEmp), P.r2(r.tax), P.r2(r.net), P.r2(r.insEr), P.r2(r.cost)]));
+  const head = ['Code', 'Name', 'Department', 'Role', 'Days present', 'Unpaid days', 'Fixed pay', 'Absence deduction', 'Late deduction', 'Overtime hours', 'Overtime pay', 'Site allowances', 'Reimbursements', 'Commission', 'Additions', 'Deductions', 'Insurance category', 'Employee insurance', 'Owner insurance', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
+  return [head].concat(rows.map(r => [r.code, r.name, r.dept, r.role, r.t.present, r.unpaidDays, P.r2(r.fixed), P.r2(r.absDed), P.r2(r.lateDed), P.r1(r.otHours), P.r2(r.otPay), P.r2(r.site), P.r2(r.reimb), P.r2(r.comm), P.r2(r.addTx + r.addNo), P.r2(r.ded), r.insCategory === 'owner' ? 'Owner' : r.insCategory === 'none' ? 'None' : 'Employee', P.r2(r.insEmp), P.r2(r.insOwner || 0), P.r2(r.tax), P.r2(r.net), P.r2(r.insEr), P.r2(r.cost)]));
 }
 
 async function journal(month, ctx) {

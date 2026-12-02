@@ -170,7 +170,7 @@ export function Payroll() {
         <Kpi label={translate("Overtime", "العمل الإضافي")} value={fmt(sum(rows, (r) => r.otPay))} sub={translate(`${r1(sum(rows, (r) => r.otHours))} hours`, `${r1(sum(rows, (r) => r.otHours))} ساعة`)} />
         <Kpi label={translate("Commission", "العمولة")} value={fmt(sum(rows, (r) => r.comm))} sub={translate(`targets entered for ${rows.filter((r) => r.tgt != null).length} of ${rows.filter((r) => r.commBase).length} eligible`, `أُدخلت الأهداف لـ ${rows.filter((r) => r.tgt != null).length} من ${rows.filter((r) => r.commBase).length} مؤهلين`)} />
         <Kpi label={translate("Site and travel", "الموقع والسفر")} value={fmt(sum(rows, (r) => r.site) + sum(rows, (r) => r.reimb))} sub={translate(`${sum(rows, (r) => r.nVisits)} visits, ${sum(rows, (r) => r.nExp)} claims`, `${sum(rows, (r) => r.nVisits)} زيارة، ${sum(rows, (r) => r.nExp)} مطالبة`)} />
-        <Kpi label={translate("Insurance and tax withheld", "التأمينات والضرائب المحجوزة")} value={fmt(sum(rows, (r) => r.insEmp) + sum(rows, (r) => r.martyrsAmt) + sum(rows, (r) => r.tax))} sub={translate("for the authorities", "للجهات الرسمية")} />
+        <Kpi label={translate("Insurance and tax withheld", "التأمينات والضرائب المحجوزة")} value={fmt(sum(rows, (r) => r.insEmp + (r.insOwner || 0)) + sum(rows, (r) => r.martyrsAmt) + sum(rows, (r) => r.tax))} sub={translate("for the authorities", "للجهات الرسمية")} />
       </div>
       <div className="tablewrap">
         <table data-testid="pay-table">
@@ -206,7 +206,10 @@ export function Payroll() {
                 <td className="num">{r.site ? fmt(r.site) : ""}</td>
                 <td className="num">{r.reimb ? fmt(r.reimb) : ""}</td>
                 <td className="num">{r.addTx + r.addNo - r.ded ? fmt(r.addTx + r.addNo - r.ded) : ""}</td>
-                <td className="num">-{fmt(r.insEmp)}</td>
+                <td className="num">
+                  -{fmt(r.insEmp + (r.insOwner || 0))}
+                  {r.insCategory === "owner" && <span className="sub"> {translate("owner", "مالك")}</span>}
+                </td>
                 <td className="num">-{fmt(r.tax)}</td>
                 <td className="num">
                   <b>{fmt(r.net)}</b>
@@ -231,7 +234,7 @@ export function Payroll() {
               <td className="num">{fmt(sum(rows, (r) => r.site))}</td>
               <td className="num">{fmt(sum(rows, (r) => r.reimb))}</td>
               <td className="num">{fmt(sum(rows, (r) => r.addTx + r.addNo - r.ded))}</td>
-              <td className="num">-{fmt(sum(rows, (r) => r.insEmp))}</td>
+              <td className="num">-{fmt(sum(rows, (r) => r.insEmp + (r.insOwner || 0)))}</td>
               <td className="num">-{fmt(sum(rows, (r) => r.tax))}</td>
               <td className="num">
                 <b data-testid="pay-total-net">{fmt(sum(rows, (r) => r.net))}</b>
@@ -302,7 +305,11 @@ export function PayDrawer({ id }: { id: string }) {
           {r.absDed ? L(`Absence: ${r.unpaidDays} day${r.unpaidDays > 1 ? "s" : ""} unpaid`, `-${fmt(r.absDed)}`) : null}
           {r.lateDed ? L(`Late arrival: ${r.t.late} min (after the free grace arrivals)`, `-${fmt(r.lateDed)}`) : null}
           {ad.filter((a) => a.type !== "add").map((a) => L(a.label, `-${fmt(a.amount)}`))}
-          {L(`Social insurance, employee ${c.insEmp}% on ${fmt(r.insBase)}`, `-${fmt(r.insEmp)}`)}
+          {r.insCategory === "owner"
+            ? L(`Owner insurance ${r.ownerInsRate ?? c.ownerInsRate}% on ${fmt(r.insBase)}`, `-${fmt(r.insOwner || 0)}`)
+            : r.insCategory === "none"
+              ? null
+              : L(`Social insurance, employee ${c.insEmp}% on ${fmt(r.insBase)}`, `-${fmt(r.insEmp)}`)}
           {r.martyrsAmt ? L(`Martyrs and Veterans of War Fund, ${c.martyrsFundPct}% on ${fmt(r.martyrsBase ?? 0)}`, `-${fmt(r.martyrsAmt)}`) : null}
           {L("Income tax", `-${fmt(r.tax)}`)}
           {L("Net payout", fmt(r.net), "net")}
@@ -413,7 +420,7 @@ export function Erp() {
   add("sal", 0, sum(rows, (r) => r.absDed), "Absence deduction");
   add("sal", 0, sum(rows, (r) => r.lateDed), "Late arrival deduction");
   add("sal", 0, sum(rows, (r) => r.ded), "Manual payroll adjustments (deductions)");
-  add("insPay", 0, sum(rows, (r) => r.insEmp + r.insEr), "Social insurance payable");
+  add("insPay", 0, sum(rows, (r) => r.insEmp + r.insEr + (r.insOwner || 0)), "Social insurance payable");
   // HR Portal D6: mirrors payrollEngine.js#erpJournal exactly - without this line the preview
   // below would not balance once a Martyrs Fund rate is set (net is already net of the levy).
   add("martyrsPay", 0, sum(rows, (r) => r.martyrsAmt), "Martyrs Fund payable");

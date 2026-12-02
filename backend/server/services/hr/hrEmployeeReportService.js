@@ -31,7 +31,7 @@ function monthsBetween(from, to) {
   return out;
 }
 
-const FIGURES = ['fixed', 'otPay', 'comm', 'site', 'reimb', 'additions', 'deductions', 'insEmp', 'martyrsAmt', 'tax', 'net', 'insEr', 'cost'];
+const FIGURES = ['fixed', 'otPay', 'comm', 'site', 'reimb', 'additions', 'deductions', 'insEmp', 'insOwner', 'martyrsAmt', 'tax', 'net', 'insEr', 'cost'];
 
 /** One employee-month line from a payroll row (frozen or live). */
 function lineFrom(r, month, run, frozen) {
@@ -51,6 +51,7 @@ function lineFrom(r, month, run, frozen) {
     additions: n(r.addTx) + n(r.addNo),
     deductions: n(r.absDed) + n(r.lateDed) + n(r.ded),
     insEmp: n(r.insEmp),
+    insOwner: n(r.insOwner),
     martyrsAmt: n(r.martyrsAmt),
     tax: n(r.tax),
     net: n(r.net),
@@ -135,7 +136,7 @@ async function employeeReport(query, ctx) {
   };
 }
 
-const CSV_HEAD = ['Code', 'Name', 'Department', 'Role', 'Employee status', 'Month', 'Payroll status', 'Source', 'Days present', 'Unpaid days', 'Overtime hours', 'Fixed pay', 'Overtime pay', 'Commission', 'Site allowances', 'Reimbursements', 'Additions', 'Deductions', 'Employee insurance', 'Martyrs Fund', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
+const CSV_HEAD = ['Code', 'Name', 'Department', 'Role', 'Employee status', 'Month', 'Payroll status', 'Source', 'Days present', 'Unpaid days', 'Overtime hours', 'Fixed pay', 'Overtime pay', 'Commission', 'Site allowances', 'Reimbursements', 'Additions', 'Deductions', 'Employee insurance', 'Owner insurance', 'Martyrs Fund', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
 const money = v => P.r2(v);
 
 /** CSV of the same filtered report: one row per employee-month, a total row per employee, a grand total. MD or HR (as the register CSV). */
@@ -143,7 +144,7 @@ async function employeeReportCsv(query, ctx) {
   C.assertRole(ctx, ['md', 'hr'], 'export the employee payroll report');
   const rep = await employeeReport(query, ctx);
   const rows = [CSV_HEAD];
-  const figures = l => [money(l.fixed), money(l.otPay), money(l.comm), money(l.site), money(l.reimb), money(l.additions), money(l.deductions), money(l.insEmp), money(l.martyrsAmt), money(l.tax), money(l.net), money(l.insEr), money(l.cost)];
+  const figures = l => [money(l.fixed), money(l.otPay), money(l.comm), money(l.site), money(l.reimb), money(l.additions), money(l.deductions), money(l.insEmp), money(l.insOwner), money(l.martyrsAmt), money(l.tax), money(l.net), money(l.insEr), money(l.cost)];
   for (const e of rep.employees) {
     for (const l of e.months) {
       rows.push([e.code, e.name, e.dept, e.role, e.status, l.month, l.status, l.frozen ? 'Closed register' : 'Live calculation (not closed)', l.daysPresent, l.unpaidDays, P.r1(l.otHours), ...figures(l)]);

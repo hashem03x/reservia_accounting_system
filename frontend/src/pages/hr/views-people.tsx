@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, Employee, fmt, grossOf, mLabel, r1, sum, useHr, diffDays } from "./hr-context";
-import { ArmedButton, Chk, Drawer, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, Top, Txt, useFormVals, useModal } from "./ui";
+import { ArmedButton, Drawer, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, Top, Txt, useFormVals, useModal } from "./ui";
 import RecordFiles from "./record-files";
 
 /** The employee document types (the checklist, plus exit documents) as upload categories. */
@@ -267,17 +267,18 @@ export function EmployeeDrawer({ id }: { id?: string }) {
   const today = state?.today || "";
   const f = useFormVals(
     e
-      ? { ...e, mgrId: e.mgrId || "" }
-      : { status: "Probation", type: "Contract", dept: "Sales", city: "Cairo", paym: "Bank transfer", insured: true, hire: today, cstart: today, cend: addMonths(today, 12), probEnd: addMonths(today, 3), mgr: state?.cfg.mdName || "", nat: "Egyptian" }
+      ? { ...e, mgrId: e.mgrId || "", insCategory: e.insCategory || (e.insured === false ? "none" : "employee") }
+      : { status: "Probation", type: "Contract", dept: "Sales", city: "Cairo", paym: "Bank transfer", insured: true, insCategory: "employee", hire: today, cstart: today, cend: addMonths(today, 12), probEnd: addMonths(today, 3), mgr: state?.cfg.mdName || "", nat: "Egyptian" }
   );
   if (!state || (id && !e)) return null;
   const edit = canEdit(state.role);
   const pay = state.canSeePay;
   const save = async () => {
     const body: Record<string, unknown> = {};
-    ["code", "name", "role", "dept", "status", "type", "hire", "end", "city", "mgr", "phone", "email", "emg", "emgp", "file", "nat", "sin", "sinRegDate", "edu", "cno", "offerDate", "cstart", "cend", "probEnd", "paym", "insured"].forEach((k) => (body[k] = f.v[k] ?? ""));
+    ["code", "name", "role", "dept", "status", "type", "hire", "end", "city", "mgr", "phone", "email", "emg", "emgp", "file", "nat", "sin", "sinRegDate", "edu", "cno", "offerDate", "cstart", "cend", "probEnd", "paym"].forEach((k) => (body[k] = f.v[k] ?? ""));
     if (edit) body.user = f.v.user || null;
-    body.insured = !!f.v.insured;
+    // HR.pdf: the insurance category replaces the "Registered for social insurance" tickbox.
+    body.insCategory = f.v.insCategory || "employee";
     if (pay) {
       ["basic", "transport", "incentive", "commission", "other"].forEach((k) => (body[k] = +f.v[k] || 0));
       // HR Portal D5: a blank override means "use the rule" (null), never the digit 0 - sending 0
@@ -358,7 +359,17 @@ export function EmployeeDrawer({ id }: { id?: string }) {
             <Inp label={translate("Performance commission (at 100% target)", "عمولة الأداء (عند 100% من الهدف)")} k="commission" f={f} type="number" disabled={ro} />
             <Inp label={translate("Other fixed allowances", "بدلات ثابتة أخرى")} k="other" f={f} type="number" disabled={ro} />
             <Sel label={translate("Payment method", "طريقة الدفع")} k="paym" f={f} opts={state.lists.PAY_METHODS.map((s) => [s, translate(s, PAY_METHODS_AR[s] || s)] as [string, string])} disabled={ro} />
-            <Chk label={translate("Registered for social insurance", "مُسجَّل في التأمين الاجتماعي")} k="insured" f={f} />
+            <Sel
+              label={translate("Insurance category", "فئة التأمين")}
+              k="insCategory"
+              f={f}
+              opts={[
+                ["employee", translate("Employee (11% + employer 18.75%)", "موظف (11% + صاحب العمل 18.75%)")],
+                ["owner", translate("Owner (owner insurance, paid by the person)", "مالك (تأمين المالك، يدفعه الشخص)")],
+                ["none", translate("None (no social insurance)", "بدون (لا تأمين اجتماعي)")],
+              ]}
+              disabled={ro}
+            />
             <Inp label={translate("Insurable wage override", "تجاوز الأجر التأميني")} k="insBase" f={f} type="number" placeholder={translate("Blank = rule in Settings", "فارغ = القاعدة في الإعدادات")} disabled={ro} />
             <div className="full sub">
               {translate("Total fixed: ", "الإجمالي الثابت: ")}
