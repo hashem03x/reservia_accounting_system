@@ -34,6 +34,13 @@ const sendErrForProd = (err, res) => {
     response.rules = err.details.rules;
   }
 
+  // Deal Engine delete refused (services/commercial/projectLifecycleService.js): why, and that the
+  // project can be archived instead. Plain reasons only.
+  if (err.details && Array.isArray(err.details.blockers)) {
+    response.blockers = err.details.blockers;
+    response.canArchive = !!err.details.canArchive;
+  }
+
   return res.status(err.statusCode).json(response);
 };
 

@@ -4,6 +4,7 @@ const authController = require('../../controller/user/authController');
 const { requireCommercialAccess, requireCommercialRole } = require('../../middleware/commercialAccess');
 const validatorMiddleware = require('../../middleware/validatorMiddleware');
 const controller = require('../../controller/commercial/projectAttachmentController');
+const requireActiveProject = require('../../middleware/commercialProjectActive');
 
 const projectIdParamValidator = [check('projectId').isMongoId().withMessage('Invalid project id'), validatorMiddleware];
 
@@ -13,7 +14,7 @@ const projectIdParamValidator = [check('projectId').isMongoId().withMessage('Inv
 const router = express.Router({ mergeParams: true });
 router.use(authController.protect, requireCommercialAccess);
 router.get('/', projectIdParamValidator, controller.listAttachments);
-router.post('/', projectIdParamValidator, controller.receiveFiles, controller.uploadAttachments);
+router.post('/', projectIdParamValidator, requireActiveProject('project'), controller.receiveFiles, controller.uploadAttachments);
 
 const byIdRouter = express.Router();
 byIdRouter.use(authController.protect, requireCommercialAccess);

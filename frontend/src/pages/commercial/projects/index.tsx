@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useDisclosure } from "@mantine/hooks";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import dayjs from "dayjs";
-import { ActionIcon, Badge, Button, Select, Table, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, SegmentedControl, Select, Table, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
@@ -34,12 +34,14 @@ export default function CommercialProjects() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [activePage, setActivePage] = useState(parseInt(searchParams.get("page") || "1"));
   const [category, setCategory] = useState<CommercialCategory | "">((searchParams.get("category") as CommercialCategory) || "");
+  // 2 Dec 2026: the Archived projects view (read-only; archive / restore / delete are MD actions on the project page).
+  const [archived, setArchived] = useState(searchParams.get("archived") === "true");
 
   // QA B1: edit an existing project from the list (same form as New Project, writing to that project).
   const [editing, setEditing] = useState<CommercialProject | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const params = { page: activePage.toString(), ...(category ? { category } : {}) };
+  const params = { page: activePage.toString(), ...(category ? { category } : {}), ...(archived ? { archived: "true" } : {}) };
 
   const { privateRequest, loading, setLoading, error, setError, data: paginatedProjects, setData: setPaginatedProjects } = useDataHandler<PaginatedData<CommercialProject>>({
     initialData: null,
@@ -59,7 +61,7 @@ export default function CommercialProjects() {
       canceled.current = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePage, category, reloadKey]);
+  }, [activePage, category, archived, reloadKey]);
 
   const [modalOpened, { open: openModal, close: closeModal }] = useDisclosure(false);
 
@@ -75,6 +77,19 @@ export default function CommercialProjects() {
       }}
     >
       <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-100 p-3 sm:grid-cols-3">
+        <div>
+          <div className="mb-1 text-sm font-medium">{translate("View", "العرض")}</div>
+          <SegmentedControl
+            fullWidth
+            value={archived ? "archived" : "active"}
+            onChange={(v) => (setActivePage(1), setArchived(v === "archived"))}
+            data={[
+              { value: "active", label: translate("Active projects", "المشاريع النشطة") },
+              { value: "archived", label: translate("Archived projects", "المشاريع المؤرشفة") },
+            ]}
+            data-testid="projects-view"
+          />
+        </div>
         <Select
           label={translate("Category", "الفئة")}
           placeholder={translate("All categories", "كل الفئات")}
@@ -90,7 +105,7 @@ export default function CommercialProjects() {
       ) : loading ? (
         <LoadingSection />
       ) : !paginatedProjects?.data.length ? (
-        <EmptySection useDefaultImg message={translate("No commercial projects yet", "لا توجد مشاريع تجارية بعد")} />
+        <EmptySection useDefaultImg message={archived ? translate("No archived projects", "لا توجد مشاريع مؤرشفة") : translate("No commercial projects yet", "لا توجد مشاريع تجارية بعد")} />
       ) : (
         <>
           <DataTableContainer>
@@ -106,6 +121,7 @@ export default function CommercialProjects() {
                   <Table.Th>{translate("Engineering", "الهندسة")}</Table.Th>
                   <Table.Th>{translate("Commercial", "التجاري")}</Table.Th>
                   <Table.Th>{translate("Outcome", "النتيجة")}</Table.Th>
+                  {archived && <Table.Th>{translate("Archived", "تاريخ الأرشفة")}</Table.Th>}
                   <Table.Th>{translate("Created", "تاريخ الإنشاء")}</Table.Th>
                   <Table.Th />
                 </Table.Tr>
@@ -137,10 +153,16 @@ export default function CommercialProjects() {
                         {p.outcome || "Open"}
                       </Badge>
                     </Table.Td>
+                    {archived && (
+                      <Table.Td className="text-xs">
+                        {p.archivedAt ? dayjs(p.archivedAt).format("DD MMM YYYY") : "-"}
+                        {p.archiveReason && <div className="max-w-[220px] truncate text-[11px] text-gray-500" title={p.archiveReason}>{p.archiveReason}</div>}
+                      </Table.Td>
+                    )}
                     <Table.Td>{dayjs(p.createdAt).format("DD MMM YYYY")}</Table.Td>
                     <Table.Td onClick={(e) => e.stopPropagation()}>
                       <Tooltip label={translate("Edit project", "تعديل المشروع")}>
-                        <ActionIcon variant="subtle" color="gray" aria-label={translate("Edit project", "تعديل المشروع")} onClick={() => setEditing(p)}>
+                        <ActionIcon variant="subtle" color="gray" aria-label={translate("Edit project", "تعديل المشروع")} onClick={() => setEditing(p)} disabled={p.archived}>
                           <outlineIcons.Edit />
                         </ActionIcon>
                       </Tooltip>

@@ -1,5 +1,6 @@
 const express = require('express');
 const authController = require('../../controller/user/authController');
+const requireActiveProject = require('../../middleware/commercialProjectActive');
 const { requireCommercialAccess } = require('../../middleware/commercialAccess');
 const approvalController = require('../../controller/commercial/approvalController');
 
@@ -13,7 +14,7 @@ router.use(authController.protect, requireCommercialAccess);
 
 // Before the /:id routes: the signed-in user's own pending approval tasks.
 router.get('/tasks', approvalController.listMyTasks);
-router.patch('/:id/:stage', approvalController.setStageStatus);
+router.patch('/:id/:stage', requireActiveProject('revision'), approvalController.setStageStatus);
 router.get('/:id/log', approvalController.getApprovalLog);
 router.get('/:id/workflow', approvalController.getWorkflow);
 

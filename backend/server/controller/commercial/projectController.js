@@ -19,6 +19,7 @@ const { syncProjectManagerToErp } = require('../../services/commercial/projectSe
 const ProjectManager = require('../../models/project/projectManagerModel');
 const { SOURCES: CRM_SOURCES, GOVERNORATE_NAMES_EN: CRM_GOVERNORATES } = require('../../utils/crm/constants');
 const dealEngineLeadService = require('../../services/commercial/dealEngineLeadService');
+const lifecycle = require('../../services/commercial/projectLifecycleService');
 
 const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map(path => ({ path, select: 'name' }));
 
@@ -121,7 +122,8 @@ async function validateHeader(body, { existing = null } = {}) {
 // which the frontend's PaginatedData<T> type expects.
 // R2/R12: "Projects list (value and GP columns)... Technical/Procurement/Member View (no prices)."
 exports.listProjects = asyncHandler(async (req, res) => {
-  const filter = { archived: false };
+  // ?archived=true: the Archived projects view (read-only for everyone; archive/restore/delete are MD-only).
+  const filter = { archived: req.query.archived === 'true' };
   if (req.query.category) filter.category = req.query.category;
   if (req.query.outcome) filter.outcome = req.query.outcome;
   const countDocuments = await CommercialProject.countDocuments(filter);
@@ -236,10 +238,33 @@ exports.duplicateProject = asyncHandler(async (req, res, next) => {
   res.status(201).json(apiResponse('Project duplicated successfully', true, { project: shapeProjectForRole(project, req.commercialRoles) }));
 });
 
-exports.archiveProject = asyncHandler(async (req, res, next) => {
-  const project = await CommercialProject.findByIdAndUpdate(req.params.id, { archived: true, archivedAt: new Date(), archivedBy: req.user._id }, { new: true });
-  if (!project) return next(new ApiError('Deal Engine project not found.', 404));
-  res.status(200).json(apiResponse('Project archived successfully', true, shapeProjectForRole(project, req.commercialRoles)));
+// MD only (2 Dec 2026) - services/commercial/projectLifecycleService.js. Every action needs a reason;
+// delete also needs the Deal Number typed back as confirmation and is refused (409, with the reasons)
+// whenever anything outside the Deal Engine depends on the project.
+exports.archiveProject = asyncHandler(async (req, res) => {
+  const { project, crm, erp } = await lifecycle.archiveProject(req.params.id, { user: req.user, roles: req.commercialRoles, reason: req.body?.reason });
+  res.status(200).json(apiResponse('Project archived successfully', true, { project: shapeProjectForRole(project.toObject(), req.commercialRoles), crm, erp }));
+});
+
+exports.restoreProject = asyncHandler(async (req, res) => {
+  const { project, crm } = await lifecycle.restoreProject(req.params.id, { user: req.user, roles: req.commercialRoles, reason: req.body?.reason });
+  res.status(200).json(apiResponse('Project restored successfully', true, { project: shapeProjectForRole(project.toObject(), req.commercialRoles), crm }));
+});
+
+exports.deleteCheck = asyncHandler(async (req, res) => {
+  res.status(200).json(apiResponse('Deletion check', true, await lifecycle.deleteCheck(req.params.id, { roles: req.commercialRoles })));
+});
+
+exports.deleteProject = asyncHandler(async (req, res) => {
+  const result = await lifecycle.deleteProject(req.params.id, { user: req.user, roles: req.commercialRoles, reason: req.body?.reason, confirm: req.body?.confirm });
+  res.status(200).json(apiResponse('Project permanently deleted', true, result));
+});
+
+/** The project's archive / restore trail (who, when, why) - visible to every Deal Engine user. */
+exports.getLifecycle = asyncHandler(async (req, res, next) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) return next(new ApiError('Deal Engine project not found.', 404));
+  const rows = await require('../../models/commercial/commercialProjectLifecycleLogModel').find({ project: req.params.id }, { snapshot: 0 }).sort({ at: -1 }).lean(); // eslint-disable-line global-require
+  res.status(200).json(apiResponse('Project lifecycle', true, rows));
 });
 
 exports.listRevisions = asyncHandler(async (req, res) => {

@@ -1,5 +1,6 @@
 const express = require('express');
 const authController = require('../../controller/user/authController');
+const requireActiveProject = require('../../middleware/commercialProjectActive');
 const { requireCommercialAccess } = require('../../middleware/commercialAccess');
 const proposalController = require('../../controller/commercial/proposalController');
 
@@ -8,7 +9,7 @@ const router = express.Router();
 
 router.use(authController.protect, requireCommercialAccess);
 
-router.post('/revision/:revisionId', proposalController.issueProposal);
+router.post('/revision/:revisionId', requireActiveProject('revision'), proposalController.issueProposal);
 // Deal Engine C14/C16: DRAFT preview of the next proposal (customer or internal copy).
 router.get('/revision/:revisionId/preview', proposalController.previewProposal);
 // Deal Engine C20: what blocks the release right now (stale or non-approved supplier prices).

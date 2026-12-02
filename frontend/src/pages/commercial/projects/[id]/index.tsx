@@ -20,6 +20,7 @@ import ApprovalsTab from "./_components/approvals-tab";
 import ProposalTab from "./_components/proposal-tab";
 import OverviewTab from "./_components/overview-tab";
 import CreateProjectModal from "../_components/create-project-modal";
+import ProjectLifecycleActions, { ArchivedBanner } from "./_components/project-lifecycle-actions";
 
 export type RevisionLoaded = CommercialRevision | null;
 
@@ -81,12 +82,17 @@ export default function CommercialProjectDetail() {
         subTitle: `${catLabel(project.category)}${project.subCategory ? ` - ${project.subCategory}` : ""} - ${[project.country, project.region].filter(Boolean).join(", ")}${project.dealNumber ? ` - ${project.dealNumber}` : ""}`,
         backLink: true,
         sideElements: (
-          <Button variant="default" leftSection={<outlineIcons.Edit />} onClick={() => setEditOpen(true)} disabled={project.archived}>
-            {translate("Edit Project", "تعديل المشروع")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="default" leftSection={<outlineIcons.Edit />} onClick={() => setEditOpen(true)} disabled={project.archived}>
+              {translate("Edit Project", "تعديل المشروع")}
+            </Button>
+            {/* 2 Dec 2026: archive / restore / delete - the MD only (the API enforces it too). */}
+            {roles.includes("md") && <ProjectLifecycleActions project={project} onChanged={reload} />}
+          </div>
         ),
       }}
     >
+      <ArchivedBanner project={project} />
       {isDraft && (
         <Alert color="orange" variant="light" mb="md" title={translate("Revision reset to Draft - recalculation required", "تمت إعادة النسخة إلى مسودة - يلزم إعادة الحساب")}>
           <div className="flex flex-wrap items-center justify-between gap-2">

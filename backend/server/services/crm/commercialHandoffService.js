@@ -162,6 +162,8 @@ async function wonReadiness(project) {
 async function wonGateBlockerFor(lead) {
   const project = await findLinkedProject(lead);
   if (!project) return null;
+  // 2 Dec 2026: an archived deal is frozen (services/commercial/projectLifecycleService.js).
+  if (project.archived) return `the Deal Engine deal ${project.dealNumber || project.projectCode} is archived - the MD must restore it before the lead can be marked Won.`;
   return wonReadiness(project);
 }
 
@@ -338,6 +340,15 @@ async function syncLeadEvent(leadId, event, { userId = null, trigger = 'stage_ch
   if (!lead) throw new ApiError('Lead not found.', 404);
 
   let project = null;
+  // 2 Dec 2026: an archived deal is frozen - no CRM event changes it (nor creates a second deal for the
+  // lead). Recorded as a failed sync on the lead, with the reason; the archived project is not touched.
+  const linked = await findLinkedProject(lead);
+  if (linked && linked.archived) {
+    const message = `The Deal Engine deal ${linked.dealNumber || linked.projectCode} is archived - the MD must restore it before the CRM can update it.`;
+    await markLead(lead, null, { event, ok: false, error: message, userId, note: `Deal Engine sync (${event}) not applied: ${message}` }).catch(() => {});
+    await recordEvent({ lead, project: linked, event, status: 'failed', error: message, trigger, userId });
+    return { ok: false, error: message, archived: true };
+  }
   try {
     if (event === 'proposal') {
       const { project: p, created } = await ensureProjectForLead(lead, { userId });

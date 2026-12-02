@@ -429,6 +429,11 @@ export type CommercialProject = {
   engineeringApprovalRollup: "PENDING" | "APPROVED";
   commercialApprovalRollup: "PENDING" | "APPROVED";
   archived: boolean;
+  // MD archive / restore (2 Dec 2026): when, by whom and why the project is archived, and the trail.
+  archivedAt?: string | null;
+  archivedBy?: string | null;
+  archiveReason?: string | null;
+  lifecycle?: { action: "archived" | "restored"; at: string; by?: string | null; byName?: string | null; reason?: string | null }[];
   createdBy: { _id: string; name: string } | null;
   createdAt: string;
   updatedAt: string;
@@ -523,4 +528,14 @@ export type CommercialDashboard = {
   averageMarginPct: number | null;
   projectsByCategory: { category: string; count: number }[];
   recentProjects: { _id: string; projectCode: string; name: string; category: string; createdAt: string; updatedAt: string }[];
+};
+
+/** GET commercial/projects/:id/delete-check (MD) - what is linked, and whether permanent deletion is allowed. */
+export type ProjectDependencyReport = {
+  project: { id: string; dealNumber: string | null; projectCode: string; name: string; outcome: string; archived: boolean };
+  crm: { lead: string; refCode: string | null; name?: string | null; stage?: string; archived?: boolean; linkedBack?: boolean; missing?: boolean } | null;
+  erp: { project: { id: string | null; projectNumber: string | null; exists: boolean } | null; requisitionsFromBoq: number; purchaseOrders?: number; salesOrders?: number; journalEntries?: number; advancePayments?: number; payments?: number; stockTransfers?: number; requisitions?: number };
+  dealEngine: { revisions: number; approvals: number; proposals: number; proposalNumbers: string[]; documents: number; syncEvents: number };
+  blockers: string[];
+  canDelete: boolean;
 };

@@ -47,6 +47,24 @@ const commercialProjectSchema = new Schema(
     archived: { type: Boolean, default: false },
     archivedAt: { type: Date, default: null },
     archivedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    // MD archive / restore (2 Dec 2026, services/commercial/projectLifecycleService.js): the reason of
+    // the CURRENT archive, and the append-only trail of every archive and restore (who, when, why).
+    // Absent on projects never archived through it. The full audit, including permanent deletions,
+    // is also in CommercialProjectLifecycleLog.
+    archiveReason: { type: String, trim: true, maxlength: 500, default: undefined },
+    lifecycle: {
+      type: [
+        {
+          action: { type: String, enum: ['archived', 'restored'], required: true },
+          at: { type: Date, required: true },
+          by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          byName: { type: String, default: null },
+          reason: { type: String, trim: true, maxlength: 500, default: null },
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
 
     // ---- Deal identifier chain (Developer Brief 5/6.1 + the reference build's "Leads and ID

@@ -4,6 +4,7 @@ const { requireCommercialAccess, requireCommercialRole } = require('../../middle
 const projectController = require('../../controller/commercial/projectController');
 const handoffController = require('../../controller/commercial/handoffController');
 const projectAttachmentRoute = require('./projectAttachmentRoute');
+const requireActiveProject = require('../../middleware/commercialProjectActive');
 
 // Mounted at /api/v1/commercial/projects. Central Business Portal SSO (same JWT session as the
 // rest of the app): authController.protect loads the real user and its systemMemberships from the
@@ -19,12 +20,16 @@ router.get('/customers', projectController.searchCustomers);
 router.post('/customers', projectController.createCustomer);
 
 router.route('/').get(projectController.listProjects).post(projectController.createProject);
-router.route('/:id').get(projectController.getProject).patch(projectController.updateProject);
-router.patch('/:id/archive', projectController.archiveProject);
+router.route('/:id').get(projectController.getProject).patch(projectController.updateProject).delete(requireCommercialRole('md'), projectController.deleteProject);
+// MD only (2 Dec 2026, services/commercial/projectLifecycleService.js): archive / restore / delete.
+router.patch('/:id/archive', requireCommercialRole('md'), projectController.archiveProject);
+router.patch('/:id/restore', requireCommercialRole('md'), projectController.restoreProject);
+router.get('/:id/delete-check', requireCommercialRole('md'), projectController.deleteCheck);
+router.get('/:id/lifecycle', projectController.getLifecycle);
 router.post('/:id/duplicate', projectController.duplicateProject);
 router.get('/:id/revisions', projectController.listRevisions);
 // Link the REAL ERP project once the ERP has created it (never fabricated) - MD / Commercial Director.
-router.patch('/:id/erp-project', requireCommercialRole('md', 'commercial_director'), handoffController.linkErpProject);
+router.patch('/:id/erp-project', requireCommercialRole('md', 'commercial_director'), requireActiveProject('project'), handoffController.linkErpProject);
 router.use('/:projectId/attachments', projectAttachmentRoute);
 
 module.exports = router;

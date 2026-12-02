@@ -55,6 +55,11 @@ const commercialLinkSchema = new Schema(
     lastSyncAt: { type: Date, default: null },
     lastError: { type: String, trim: true, maxlength: 500, default: null },
     attempts: { type: Number, default: 0 },
+    // The Deal Engine deal's own state when the MD archived or permanently deleted it (2 Dec 2026,
+    // services/commercial/projectLifecycleService.js); null = active. On a deletion `project` is
+    // cleared and the identifiers above are KEPT as the historical record of the deal.
+    dealState: { type: String, enum: ['archived', 'deleted', null], default: undefined },
+    dealStateAt: { type: Date, default: undefined },
   },
   { _id: false }
 );
