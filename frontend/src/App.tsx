@@ -161,7 +161,7 @@ export default function App() {
 
   return (
     <Router>
-      <Suspense fallback={<LoadingSection className="min-h-screen" />}>
+      <Suspense fallback={<LoadingSection variant="screen" />}>
       <Routes>
         <Route element={<Layout />}>
           {/* Root: send straight into the app - AuthGaurd/RoleGuard below route it to
