@@ -8,6 +8,7 @@ import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import usePricingAccess from "../_shared/usePricingAccess";
+import { useCommercialProjectsChanged } from "../_shared/projectEvents";
 import KpiCard from "@/components/ui/kpi-card";
 import SectionCard from "@/components/ui/section-card";
 import ErrorSection from "@/components/ui/sections/error";
@@ -48,6 +49,14 @@ export default function CommercialDashboardPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A project archived / restored / deleted (here or in another tab), or the tab coming back into
+  // view: quietly re-read the KPIs (no skeleton flash), so the Estimated Project Value is current.
+  useCommercialProjectsChanged(() => {
+    privateRequest({ url: "commercial/dashboard", language })
+      .then((res) => setData(res.data as CommercialDashboard))
+      .catch(() => {}); // a failed background refresh keeps the figures already shown
+  });
 
   if (error) {
     return (

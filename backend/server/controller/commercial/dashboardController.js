@@ -20,7 +20,11 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     CommercialProject.find({ archived: false }).sort({ createdAt: -1 }).limit(10).select('projectCode name category createdAt updatedAt'),
   ]);
 
-  const currentRevisions = await CommercialRevision.find({ isCurrent: true }).select('project pricing boqTotal');
+  // The money KPIs cover the same active portfolio as the counts above: an archived project (and the
+  // orphan revisions of a permanently deleted one) leaves the Estimated Project Value, the material
+  // cost, the gross profit and the average margin (3 Dec 2026).
+  const activeProjectIds = await CommercialProject.find({ archived: false }).distinct('_id');
+  const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal');
   // Gross profit = net price - COGS (commercialPricingService.js#withGrossProfit), also for revisions
   // priced before the definition changed.
   // eslint-disable-next-line global-require

@@ -53,6 +53,7 @@ before(async () => {
   app.use('/api/v1/commercial/revisions', require('../../routes/commercial/revisionRoute'));
   app.use('/api/v1/commercial/approvals', require('../../routes/commercial/approvalRoute'));
   app.use('/api/v1/commercial/proposals', require('../../routes/commercial/proposalRoute'));
+  app.use('/api/v1/commercial/dashboard', require('../../routes/commercial/dashboardRoute'));
   app.use(require('../../middleware/errorMiddleware'));
   server = http.createServer(app);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -316,4 +317,30 @@ test('unsafe deletion is blocked (ERP project with posted entries / purchase req
   assert.equal(await LifecycleLog.countDocuments({ action: 'delete_blocked' }), 3, 'each refusal audited');
   // Archiving instead works for the blocked project.
   assert.equal((await api('PATCH', `/projects/${erp.projectId}/archive`, { user: t.md, body: { reason: 'Archive instead of delete' } })).status, 200);
+});
+
+test('dashboard: an archived project leaves the Estimated Project Value (and the other money KPIs); restore brings it back', async () => {
+  const t = await team();
+  const a = await seedDeal({ n: 1 });
+  const b = await seedDeal({ n: 2 });
+  const gross = { [String(a.revisionId)]: 1140000, [String(b.revisionId)]: 570000 };
+  for (const d of [a, b]) {
+    // eslint-disable-next-line no-await-in-loop
+    await db().collection('commercialrevisions').updateOne({ _id: d.revisionId }, { $set: { isCurrent: true, boqTotal: 50000, pricing: { netExclVat: gross[String(d.revisionId)] / 1.14, grossInclVat: gross[String(d.revisionId)] } } });
+  }
+  const kpis = async () => (await api('GET', '/dashboard', { user: t.md })).body.data;
+  let k = await kpis();
+  assert.equal(k.totalProjects, 2);
+  assert.equal(k.totalEstimatedProjectValue, 1710000);
+  assert.equal(k.totalEstimatedMaterialCost, 100000);
+
+  assert.equal((await api('PATCH', `/projects/${a.projectId}/archive`, { user: t.md, body: { reason: 'Customer postponed' } })).status, 200);
+  k = await kpis();
+  assert.equal(k.totalProjects, 1);
+  assert.equal(k.totalEstimatedProjectValue, 570000, 'the archived deal is no longer in the Estimated Project Value');
+  assert.equal(k.totalEstimatedMaterialCost, 50000);
+
+  assert.equal((await api('PATCH', `/projects/${a.projectId}/restore`, { user: t.md, body: { reason: 'Back on' } })).status, 200);
+  k = await kpis();
+  assert.equal(k.totalEstimatedProjectValue, 1710000, 'restored: counted again');
 });

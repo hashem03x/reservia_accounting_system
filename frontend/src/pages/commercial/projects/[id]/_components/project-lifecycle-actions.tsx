@@ -9,6 +9,7 @@ import errorMessage from "@/utils/helpers/error-message";
 import paths from "@/utils/constants/paths";
 import { navIcons } from "@/components/icons";
 import { CommercialProject, ProjectDependencyReport } from "@/types/commercial";
+import { notifyCommercialProjectsChanged } from "../../../_shared/projectEvents";
 
 // Deal Engine - the MD's Archive / Restore / Delete (2 Dec 2026). Shown to the MD only; the API refuses
 // every other role (services/commercial/projectLifecycleService.js). Every action asks for a reason;
@@ -73,16 +74,19 @@ export default function ProjectLifecycleActions({ project, onChanged }: { projec
         await privateRequest({ url: `commercial/projects/${project._id}/archive`, method: "PATCH", data: { reason }, language });
         notifySuccess({ language, message: translate(`Deal ${label} archived`, `تمت أرشفة الصفقة ${label}`) });
         setMode(null);
+        notifyCommercialProjectsChanged(); // the dashboard totals (Estimated Project Value) refresh at once
         onChanged();
       } else if (mode === "restore") {
         await privateRequest({ url: `commercial/projects/${project._id}/restore`, method: "PATCH", data: { reason }, language });
         notifySuccess({ language, message: translate(`Deal ${label} restored`, `تمت استعادة الصفقة ${label}`) });
         setMode(null);
+        notifyCommercialProjectsChanged(); // the dashboard totals (Estimated Project Value) refresh at once
         onChanged();
       } else if (mode === "delete") {
         await privateRequest({ url: `commercial/projects/${project._id}`, method: "DELETE", data: { reason, confirm }, language });
         notifySuccess({ language, message: translate(`Deal ${label} permanently deleted`, `تم حذف الصفقة ${label} نهائياً`) });
         setMode(null);
+        notifyCommercialProjectsChanged();
         navigate(`/${paths.commercial}/${paths.commercialProjects}`);
       }
     } catch (e) {
