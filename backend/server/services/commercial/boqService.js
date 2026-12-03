@@ -121,6 +121,7 @@ async function runOnGridOrUtility({ category, engineeringInput: rawInput, countr
   const engineeringInput = normalizeEngineeringInput(category, rawInput);
   const catalog = await buildOnGridCatalog(country, region);
   const module_ = await priceBook.resolvePvModule(catalog.PV_MODULES, engineeringInput.pvModuleModel, engineeringInput.pvModuleKey);
+  priceBook.assertUsablePvModulePrice(module_);
   const siteCosts = engineeringInput.siteCrew > 0 && engineeringInput.siteDays > 0
     ? {
       crew: engineeringInput.siteCrew,
@@ -379,6 +380,7 @@ async function runAgriculturePumping({ engineeringInput, manualOverrides }) {
   const pvItems = await priceBook.getItemsByCategory('PV Modules');
   const pvModules = priceBook.toPvModuleShape(pvItems);
   const module_ = await priceBook.resolvePvModule(pvModules, engineeringInput.pvModuleModel || 'JKM670N-66QL6-BDV', engineeringInput.pvModuleKey);
+  priceBook.assertUsablePvModulePrice(module_);
   const pv = pumping.sizePvForMotor({ motorKw: motor.kw, module: module_ });
   const modulesPerString = engineeringInput.modulesPerString || pv.modulesRequired;
   const strings = pumping.sizeStrings({ modulesRequired: pv.modulesRequired, modulesPerString, module: module_ });
@@ -809,4 +811,26 @@ async function verifyAcCableSizing(revision, project) {
   return { applicable: true, ok: !problems.length, problems };
 }
 
-module.exports = { HYBRID_BOQ_STRUCTURE, buildBoq, runHybrid, priceBoq,computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog };
+/**
+ * Final numeric gate before a revision's BOQ lines are persisted (createRevision/
+ * recomputeCurrentRevision in revisionService.js both run every line through this). A line that is
+ * genuinely not yet priced carries `unitPrice: null` with a `flag` explaining why (every engine in
+ * this file uses that exact convention for a manual-entry placeholder) - that is allowed. What must
+ * NEVER reach MongoDB is NaN, Infinity, undefined, or any other non-finite value: those mean a
+ * calculation produced garbage, not that pricing is honestly pending, and Mongoose's own response to
+ * them (a bare "Cast to Number failed for value NaN") names neither the product nor the reason.
+ * Collects every bad line in one pass - Phase 4's "validate all of them before committing the revision",
+ * not a fail-fast-on-the-first-one that hides the rest.
+ */
+function assertValidBoqLinePrices(lines) {
+  const bad = (lines || []).filter(l => l.unitPrice !== null && !(typeof l.unitPrice === 'number' && Number.isFinite(l.unitPrice) && l.unitPrice >= 0));
+  if (!bad.length) return;
+  const detail = bad.map(l => `${l.component || l.description || 'a BOQ line'} (${l.unitPrice})`).join('; ');
+  throw new ApiError(
+    `Unable to calculate pricing: ${bad.length} BOQ line${bad.length > 1 ? 's have' : ' has'} no valid price - ${detail}. Please update the supplier Price Book or configure a reference price for the affected item${bad.length > 1 ? 's' : ''}.`,
+    400,
+    { invalidBoqLines: bad.map(l => ({ component: l.component || null, materialItemKey: l.materialItemKey || null, unitPrice: l.unitPrice })) }
+  );
+}
+
+module.exports = { HYBRID_BOQ_STRUCTURE, buildBoq, runHybrid, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog, assertValidBoqLinePrices };

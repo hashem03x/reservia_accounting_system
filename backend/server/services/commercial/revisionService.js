@@ -287,10 +287,17 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     category: project.category, engineeringInput, pricing, boqTotal: built.boqTotal, kWp: built.kWp, engineeringResult: built.engineeringResult, engineSettings, region: project.region,
   });
 
+  const finalBoqLines = carryForwardVendors(withLineSelling(leveredLines, levers), revision?.boqLines);
+  // Phase 4 safety net: every line's unitPrice is checked here, in the ONE place both createRevision
+  // and recomputeCurrentRevision funnel through - never let a bad number (NaN/Infinity/undefined)
+  // reach CommercialRevision.create/.save(), where Mongoose's own cast error names neither the
+  // product nor the reason.
+  boqService.assertValidBoqLinePrices(finalBoqLines);
+
   return {
     engineeringInput,
     engineeringResult: built.engineeringResult,
-    boqLines: carryForwardVendors(withLineSelling(leveredLines, levers), revision?.boqLines),
+    boqLines: finalBoqLines,
     boqTotal: built.boqTotal,
     supplierSummary: supplierSummary(built.lines),
     pricing,

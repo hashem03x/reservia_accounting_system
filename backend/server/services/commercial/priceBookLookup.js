@@ -36,7 +36,19 @@ async function currentFxRates() {
 function withEffectivePrice(item, suppliers, now = new Date(), fxRates = null) {
   const info = effectivePrice(item, suppliers, now, fxRates);
   const out = { ...item, unitPrice: info.unitPrice, priceInfo: info };
-  if (info.source === 'supplier' && item.attrs && item.attrs.pmaxW > 0 && item.attrs.pricePerWatt != null) {
+  // Root cause of "boqLines.0.unitPrice: Cast to Number failed for value NaN" for a supplier-only
+  // PV module (e.g. Jinko JKM730N-66HL5-BDV / El Marwa / SUP-0008): this used to only recompute
+  // pricePerWatt when `item.attrs.pricePerWatt != null` - i.e. only when the item ALREADY had one.
+  // A Price Book item created purely from a supplier upload (no reference price ever entered) has
+  // no attrs.pricePerWatt at creation time, so that guard always failed for it: the correctly
+  // resolved supplier price (info.unitPrice, 6278 here) never reached attrs.pricePerWatt, which
+  // stayed `undefined` and produced NaN (undefined * pmaxW) in onGridEngine.js#sizePvModules and
+  // boqService.js's pumping module pricing - three layers downstream of where the real price was
+  // actually known. pricePerWatt must always be derived from the price just resolved above,
+  // whatever its source, not only when the item happened to already carry one; the finite/positive
+  // check keeps a bad resolved price from producing a different bad pricePerWatt (the Priority-3
+  // validation at the call sites below catches that case with a clear, actionable message instead).
+  if (item.attrs && item.attrs.pmaxW > 0 && typeof info.unitPrice === 'number' && Number.isFinite(info.unitPrice) && info.unitPrice > 0) {
     out.attrs = { ...item.attrs, pricePerWatt: info.unitPrice / item.attrs.pmaxW };
   }
   return out;
@@ -137,6 +149,23 @@ async function resolvePvModule(modules, model, key = null) {
   );
 }
 
+/**
+ * Priority 3 of the Price Book pricing rule ("never allow NaN/Infinity/undefined/null to reach the
+ * BOQ"): the PV module the engine is about to multiply by (sizePvModules/buildPumpingBoqLines use
+ * `module.pricePerWatt * module.pmaxW` directly, with no validation of their own - they are pure,
+ * ported-from-workbook formulas that trust their caller) must have a real, finite, positive
+ * per-watt price before it reaches them. Called right after resolvePvModule, for every category
+ * that prices PV modules this way (On-Grid, Utility Scale, Agriculture Pumping).
+ */
+function assertUsablePvModulePrice(moduleItem) {
+  if (typeof moduleItem.pricePerWatt === 'number' && Number.isFinite(moduleItem.pricePerWatt) && moduleItem.pricePerWatt > 0) return;
+  const name = `${moduleItem.brand || ''} ${moduleItem.model || ''}`.trim() || moduleItem.key || 'the selected PV module';
+  throw new ApiError(
+    `Unable to calculate PV module pricing: No valid supplier price or reference price is available for ${name}. Please update the supplier Price Book or configure a reference price.`,
+    400
+  );
+}
+
 /** Reshapes 'PV Modules' CommercialMaterialItem docs into onGridEngine.js's PV_MODULES shape. */
 function toPvModuleShape(items) {
   return items.map(it => ({ brand: it.brand, model: it.model, pmaxW: it.attrs.pmaxW, vmp: it.attrs.vmp, imp: it.attrs.imp, voc: it.attrs.voc, isc: it.attrs.isc, vocTempCoeffPctPerC: it.attrs.vocTempCoeffPctPerC, maxDcV: it.attrs.maxDcV, pricePerWatt: it.attrs.pricePerWatt, key: it.key, priceInfo: it.priceInfo }));
@@ -187,5 +216,6 @@ function toAcDistributionBoardShape(items) {
 
 module.exports = {
   getItemsByCategory, getItemByKey, findLiveItemByKey, getEquivalentItems, PRICEABLE, findPricedItem, withEffectivePrice, supplierStatuses, currentFxRates, resolvePvModule,
+  assertUsablePvModulePrice,
   toPvModuleShape, toGridInverterShape, toDcCableShape, toAcBreakerShape, toAcDistributionBoardShape, toAcCableShape, toCableLugShape,
 };

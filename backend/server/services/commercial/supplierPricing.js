@@ -74,7 +74,10 @@ function scoreOffer(sp, sup, item, now, fxRates) {
   const offerUnit = normalizeUnit(sp.unit);
   const itemUnit = normalizeUnit(item.unit);
   if (offerUnit && itemUnit && offerUnit !== itemUnit) issues.push(`quoted per "${sp.unit}" but the item is priced per "${item.unit}" - not comparable`);
-  if (!(conv.egp > 0)) issues.push('no usable price');
+  // Number.isFinite rejects Infinity/-Infinity too, not just NaN/0/negative - `conv.egp > 0` alone
+  // let an Infinity price (a corrupted import/manual entry) through as "usable" with no issue at
+  // all, since `Infinity > 0` is true in JS.
+  if (!(typeof conv.egp === 'number' && Number.isFinite(conv.egp) && conv.egp > 0)) issues.push('no usable price');
   const st = staleness({ checkedAt: sp.checkedAt, validUntil: sp.validUntil }, now);
   return {
     supplier: String(sp.supplier),
@@ -100,9 +103,19 @@ function scoreOffer(sp, sup, item, now, fxRates) {
   };
 }
 
-/** Ranking tier of a scored offer (lower is better), or null when it may never price. */
+const hasUsablePrice = o => typeof o.unitPrice === 'number' && Number.isFinite(o.unitPrice) && o.unitPrice > 0;
+
+/**
+ * Ranking tier of a scored offer (lower is better), or null when it may never price - either
+ * because the supplier itself may not price (Candidate/Suspended/Removed) or because there is no
+ * real number behind the quote (NaN/Infinity/zero/negative: a corrupted import or manual entry).
+ * The second check matters on its own: "stale" or "wrong currency" are legitimate numbers a human
+ * can knowingly use anyway (tier 2, flagged for review, below); a non-finite/non-positive price is
+ * never one of those - without this check it could still become `best` by being the only eligible
+ * offer at all, putting NaN/Infinity straight onto a BOQ line exactly like the reported bug.
+ */
 function offerTier(o) {
-  if (!o.eligible) return null;
+  if (!o.eligible || !hasUsablePrice(o)) return null;
   return (o.valid ? 0 : 2) + (o.supplierStatus === 'Approved' ? 0 : 1);
 }
 const byRank = (a, b) => offerTier(a) - offerTier(b) || a.unitPrice - b.unitPrice || String(a.supplierCode || '').localeCompare(String(b.supplierCode || '')) || a.supplier.localeCompare(b.supplier);
@@ -161,16 +174,27 @@ function offerPriceInfo(o, extraNotes = []) {
  */
 function effectivePrice(item, suppliersById, now = new Date(), fxRates = null) {
   const comparison = compareOffers(item, suppliersById, now, fxRates);
-  // Prices from a supplier that may not price (Candidate, Suspended, Removed) are kept on the item but
-  // never used - said on the line, so "I uploaded a price and nothing changed" has a visible answer.
+  // Prices from a supplier that may not price (Candidate, Suspended, Removed), or that carry no
+  // real number at all (NaN/Infinity/zero/negative), are kept on the item but never used - said on
+  // the line, so "I uploaded a price and nothing changed" has a visible answer either way.
   const notUsed = comparison.offers
-    .filter(o => !o.eligible)
-    .map(o => `${o.supplierCode}${o.supplierName ? ` (${o.supplierName})` : ''} quoted ${o.unitPrice} EGP but is ${o.supplierStatus || 'not on the supplier list'} - only Approved or Conditional suppliers price the BOQ`);
+    .filter(o => !o.eligible || !hasUsablePrice(o))
+    .map(o => !o.eligible
+      ? `${o.supplierCode}${o.supplierName ? ` (${o.supplierName})` : ''} quoted ${o.unitPrice} EGP but is ${o.supplierStatus || 'not on the supplier list'} - only Approved or Conditional suppliers price the BOQ`
+      : `${o.supplierCode}${o.supplierName ? ` (${o.supplierName})` : ''} has no usable price (${o.unitPrice}) - never used, not even flagged for review`);
   if (comparison.best) return withComparison(offerPriceInfo(comparison.best, notUsed), comparison);
   const checkedAt = item.referenceCheckedAt || item.effectiveDate || null;
   const st = staleness({ checkedAt, validUntil: item.referenceValidUntil || null }, now);
+  // Priority 2 of the Price Book pricing rule: the Reference price fallback must itself be a valid
+  // finite positive number - an item created purely from a supplier upload (no reference price ever
+  // entered) has unitPrice undefined/0/NaN here, which must never be carried forward as a seemingly
+  // legitimate 'reference' price. `null` is this codebase's own established "not priced yet, needs
+  // manual entry" signal (every manual-BOQ-line/placeholder convention already uses exactly this),
+  // so the gap is reported the same way every other missing price already is - never a fabricated
+  // or silently-wrong number.
+  const hasReferencePrice = typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0;
   return withComparison({
-    unitPrice: item.unitPrice,
+    unitPrice: hasReferencePrice ? item.unitPrice : null,
     source: 'reference',
     supplierId: null,
     supplierCode: null,
@@ -184,7 +208,7 @@ function effectivePrice(item, suppliersById, now = new Date(), fxRates = null) {
     validUntil: item.referenceValidUntil || null,
     stale: st.stale,
     staleReason: st.reason,
-    note: notUsed.join('; ') || null,
+    note: [notUsed.join('; ') || null, hasReferencePrice ? null : 'No valid supplier price or reference price is available for this item.'].filter(Boolean).join('; ') || null,
   }, comparison);
 }
 
