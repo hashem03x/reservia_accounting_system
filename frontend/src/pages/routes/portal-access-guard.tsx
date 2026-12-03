@@ -20,6 +20,6 @@ import LoadingSection from "@/components/ui/sections/loading";
 export default function PortalAccessGuard() {
   const { isStaff, loading } = useIsStaffMember();
 
-  if (loading) return <LoadingSection className="h-screen" />;
+  if (loading) return <LoadingSection variant="screen" />;
   return isStaff ? <Outlet /> : <Navigate to={`/${paths.profile}`} replace />;
 }

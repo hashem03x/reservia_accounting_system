@@ -42,12 +42,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Inter (Latin/English) + Cairo (Arabic) - replaces Tajawal. Both loaded together (one
-         stylesheet request) since the app switches between them at runtime based on the current
-         language/direction rather than at build time - see src/index.css and
-         src/context/LanguageContext.tsx. -->
+    <!-- Inter (Latin/English) + Cairo (Arabic), each as ONE variable font file covering the weights
+         the design system uses (400-700) instead of six static files per family. Loaded together
+         (one stylesheet request) since the app switches between them at runtime by direction - see
+         src/index.css (which also defines the metric-matched "Inter Fallback" that avoids a layout
+         shift while the font loads) and src/context/LanguageContext.tsx. -->
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Cairo:wght@300;400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=Cairo:wght@400..700&display=swap"
       rel="stylesheet"
     />
     <meta name="description" content="Reservia Integrated Energy - inventory, sales, and finance management dashboard." />

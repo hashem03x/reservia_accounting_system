@@ -38,17 +38,80 @@ const theme = createTheme({
   // in src/index.css (LanguageContext sets `dir` on <html>), which also reach portaled components.
   fontFamily: tokens.font.latin,
   fontFamilyMonospace: tokens.font.mono,
-  headings: { fontFamily: tokens.font.latin, fontWeight: "700" },
+  // Enterprise type scale (comfortable for a full working day): body 14px, secondary 13px, small 12px.
+  fontSizes: { xs: "12px", sm: "13px", md: "14px", lg: "16px", xl: "18px" },
+  lineHeights: { xs: "1.4", sm: "1.45", md: "1.55", lg: "1.55", xl: "1.6" },
+  headings: {
+    fontFamily: tokens.font.latin,
+    fontWeight: "600",
+    sizes: {
+      h1: { fontSize: "26px", lineHeight: "1.3", fontWeight: "700" },
+      h2: { fontSize: "20px", lineHeight: "1.35" },
+      h3: { fontSize: "17px", lineHeight: "1.4" },
+      h4: { fontSize: "15px", lineHeight: "1.45" },
+      h5: { fontSize: "14px", lineHeight: "1.5" },
+      h6: { fontSize: "13px", lineHeight: "1.5" },
+    },
+  },
+  // Soft, layered elevation - present but never heavy.
+  shadows: {
+    xs: "0 1px 2px rgba(16, 24, 40, 0.05)",
+    sm: "0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04)",
+    md: "0 4px 12px -2px rgba(16, 24, 40, 0.10), 0 2px 4px -2px rgba(16, 24, 40, 0.06)",
+    lg: "0 12px 24px -6px rgba(16, 24, 40, 0.14), 0 4px 8px -4px rgba(16, 24, 40, 0.06)",
+    xl: "0 20px 40px -12px rgba(16, 24, 40, 0.22)",
+  },
   other: { tokens },
   components: {
     Button: { defaultProps: { radius: "md" } },
-    // Badge keeps Mantine's pill shape: status chips read as pills in every dashboard convention.
+    ActionIcon: { defaultProps: { radius: "md" } },
+    // Badge keeps Mantine's pill shape (status chips read as pills everywhere) but in sentence case
+    // and a calmer weight - the uppercase default shouts in dense tables.
+    Badge: { styles: { root: { textTransform: "none", fontWeight: 600, letterSpacing: 0 } } },
     Table: {
       defaultProps: {
         verticalSpacing: "sm",
         horizontalSpacing: "md",
       },
+      styles: { th: { fontSize: "12.5px", fontWeight: 600, color: "var(--rsv-text-secondary)", whiteSpace: "nowrap" } },
     },
+    Card: { defaultProps: { radius: "md", withBorder: true, shadow: "xs" } },
+    Paper: { defaultProps: { radius: "md" } },
+    // Forms: label above the field, medium weight; helper and error text one step smaller.
+    InputWrapper: {
+      styles: {
+        label: { fontWeight: 500, marginBottom: 4, color: "var(--rsv-text)" },
+        description: { fontSize: "12px", marginBottom: 6 },
+        error: { fontSize: "12px", marginTop: 4 },
+      },
+    },
+    Input: { styles: { input: { transition: "border-color 120ms ease, box-shadow 120ms ease" } } },
+    // Every dropdown: in a portal (never clipped by a modal, drawer, table or scroll container),
+    // a soft shadow, a short subtle transition, a bounded height and a clear empty search result.
+    Select: { defaultProps: { comboboxProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } }, maxDropdownHeight: 300, nothingFoundMessage: "No results · لا توجد نتائج" } },
+    MultiSelect: { defaultProps: { comboboxProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } }, maxDropdownHeight: 300, nothingFoundMessage: "No results · لا توجد نتائج" } },
+    Autocomplete: { defaultProps: { comboboxProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } }, maxDropdownHeight: 300 } },
+    TagsInput: { defaultProps: { comboboxProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } }, maxDropdownHeight: 300 } },
+    Combobox: { defaultProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } } },
+    Popover: { defaultProps: { shadow: "md", radius: "md" } },
+    Menu: { defaultProps: { shadow: "md", radius: "md", transitionProps: { transition: "pop", duration: 120 } } },
+    Tooltip: { defaultProps: { openDelay: 250, transitionProps: { duration: 100 } }, styles: { tooltip: { fontSize: "12px" } } },
+    // Calendars: a soft popover in a portal, today marked, a short transition.
+    DatePickerInput: { defaultProps: { highlightToday: true, popoverProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } } } },
+    DateInput: { defaultProps: { highlightToday: true, popoverProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } } } },
+    MonthPickerInput: { defaultProps: { popoverProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } } } },
+    DateTimePicker: { defaultProps: { highlightToday: true, popoverProps: { shadow: "md", transitionProps: { transition: "pop", duration: 120 } } } },
+    DatePicker: { defaultProps: { highlightToday: true } },
+    // Dialogs: a calm dimmed backdrop, a short scale-in, a clear title.
+    Modal: {
+      defaultProps: { overlayProps: { backgroundOpacity: 0.45, blur: 2 }, transitionProps: { transition: "pop", duration: 150 }, shadow: "xl" },
+      styles: { title: { fontSize: "16px", fontWeight: 600 } },
+    },
+    Drawer: { defaultProps: { overlayProps: { backgroundOpacity: 0.4, blur: 2 } }, styles: { title: { fontSize: "16px", fontWeight: 600 } } },
+    Notification: { defaultProps: { radius: "md", withBorder: true }, styles: { title: { fontWeight: 600 } } },
+    Tabs: { styles: { tab: { fontWeight: 500 } } },
+    Skeleton: { defaultProps: { radius: "sm" } },
+    Pagination: { defaultProps: { radius: "md" } },
   },
 });
 

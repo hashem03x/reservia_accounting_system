@@ -12,7 +12,7 @@ export default function AuthGaurd({ requireLoggedIn }: { requireLoggedIn: boolea
   // RememberUser already blocks rendering until session restoration finishes in the normal app
   // tree, but this guard is reused standalone in a couple of places - checking isInitializing here
   // too means it never redirects based on a `user` that just hasn't finished loading yet.
-  if (isInitializing) return <LoadingSection className="h-screen" />;
+  if (isInitializing) return <LoadingSection variant="screen" />;
 
   if (requireLoggedIn) {
     if (!user) return <Navigate to={`/${paths.login}`} state={{ from: location.pathname + location.search }} replace={true} />;
@@ -33,7 +33,7 @@ export default function AuthGaurd({ requireLoggedIn }: { requireLoggedIn: boolea
   // Pre-launch audit (22 Nov 2026): used to be `isCustomer(user.role) ? profile : portal` - wrong
   // now that a CRM/Deal-Engine/HR/Website-only staff member also has role: 'user'. See
   // useIsStaffMember's own header comment; PortalAccessGuard uses the identical signal.
-  if (staffLoading) return <LoadingSection className="h-screen" />;
+  if (staffLoading) return <LoadingSection variant="screen" />;
   return <Navigate to={isStaff ? SystemWorkerDistination : WebsiteCustomerDistination} replace={true} />;
 }
 

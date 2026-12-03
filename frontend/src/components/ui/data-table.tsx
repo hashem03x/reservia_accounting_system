@@ -73,7 +73,7 @@ export function DataTableContainer({ children, maxHeight }: { children: ReactNod
   const { topRef, bottomRef, scrollWidth, hasOverflow, onTopScroll, onBottomScroll } = useSyncedHorizontalScroll();
 
   return (
-    <div className="overflow-hidden rounded-lg border border-gray-100">
+    <div className="overflow-hidden rounded-lg border border-line bg-surface">
       {hasOverflow && (
         <div ref={topRef} onScroll={onTopScroll} className="overflow-x-auto overflow-y-hidden" style={{ height: 14 }}>
           <div style={{ width: scrollWidth, height: 1 }} />
@@ -98,4 +98,4 @@ export function DataTable({ children, className = "", ...props }: TableProps) {
 }
 
 // Apply to every DataTable's <Table.Thead> - matches Chart of Accounts' header treatment exactly.
-export const dataTableHeadClassName = "bg-gray-50 text-gray-700";
+export const dataTableHeadClassName = "bg-surface-subtle text-ink-secondary";

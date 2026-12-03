@@ -52,7 +52,7 @@ function RememberUser({ children }: { children: React.ReactNode }) {
     })();
   }, [accessToken, remember, refreshAccessToken, logout, setIsInitializing]);
 
-  if (isInitializing) return <LoadingSection className="h-screen" />;
+  if (isInitializing) return <LoadingSection variant="screen" />;
 
   return children;
 }

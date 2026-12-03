@@ -80,6 +80,17 @@ html.dark .shadow-xl {
   box-shadow: var(--tw-shadow, var(--rsv-shadow));
 }
 
+/* Metric-matched fallback for Inter (Arial resized to Inter's metrics) - text keeps its size and line
+   breaks while the web font loads, so the page does not shift when Inter swaps in. */
+@font-face {
+  font-family: "Inter Fallback";
+  src: local("Arial");
+  ascent-override: 90.44%;
+  descent-override: 22.52%;
+  line-gap-override: 0%;
+  size-adjust: 107.12%;
+}
+
 /* Typography: Inter for Latin/English, Cairo for Arabic/RTL - one family for the whole platform,
    swapped by the `dir` attribute LanguageContext sets on <html>. Redefining
    --mantine-font-family(-headings) reaches Mantine's components too, including portaled ones
@@ -95,9 +106,17 @@ html[dir="rtl"] {
   --mantine-font-family-headings: var(--rsv-font-arabic);
 }
 
+/* Type scale (premium enterprise, comfortable for long sessions): page titles 24-26px / 600-700,
+   section headings 18-20px / 600, card titles 15-16px / 600, body 13-14px / 400. No oversized or
+   extra-bold headings; a slight negative tracking on titles only (Inter's own recommendation). */
 @layer base {
   * {
     font-family: inherit;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
   h1,
   h2,
@@ -105,19 +124,77 @@ html[dir="rtl"] {
   h4,
   h5,
   h6 {
-    @apply font-bold text-gray-800;
+    @apply font-semibold text-gray-800;
+    line-height: 1.3;
   }
   h1 {
-    @apply text-2xl sm:text-3xl;
+    @apply text-[22px] sm:text-[26px];
+    font-weight: 700;
+    letter-spacing: -0.015em;
   }
   h2 {
-    @apply text-xl sm:text-2xl;
+    @apply text-lg sm:text-xl;
+    letter-spacing: -0.01em;
   }
   h3 {
-    @apply text-lg sm:text-xl;
+    @apply text-[15px] sm:text-base;
+  }
+  h4,
+  h5,
+  h6 {
+    @apply text-sm;
   }
   p {
-    @apply text-xs text-gray-600 sm:text-sm lg:text-base;
+    @apply text-[13px] text-gray-600 sm:text-sm;
+    line-height: 1.55;
+  }
+}
+
+/* Numbers: tabular figures wherever amounts, quantities, percentages and balances are shown - so
+   columns align and a changing figure never shifts its neighbours. Applied to every table, every
+   input (prices, quantities, dates) and the explicit .tabular-nums / [data-numeric] hooks. */
+table,
+input,
+.tabular-nums,
+[data-numeric] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard focus is always visible (mouse clicks stay clean): one ring for links, buttons and
+   anything focusable that does not draw its own (Mantine inputs/buttons have theirs). */
+a:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--mantine-color-primary-4);
+  outline-offset: 2px;
+}
+
+/* Native date inputs (TextInput type="date" in some forms): the calendar icon reads as a control. */
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="month"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 120ms ease;
+}
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="month"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+html.dark input[type="date"]::-webkit-calendar-picker-indicator,
+html.dark input[type="month"]::-webkit-calendar-picker-indicator,
+html.dark input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.85);
+}
+
+/* Content that replaces a loading skeleton appears with a short fade (no movement). */
+.rsv-fade-in {
+  animation: fade-in 160ms ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rsv-fade-in {
+    animation: none;
   }
 }
 

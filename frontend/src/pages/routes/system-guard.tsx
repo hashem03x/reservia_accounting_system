@@ -17,7 +17,7 @@ export default function SystemGuard({ systemId }: { systemId: SystemId }) {
   const { translate } = useLanguage();
   const { systems, loading, error, reFetch } = useSystemAccess();
 
-  if (loading) return <LoadingSection className="h-screen" />;
+  if (loading) return <LoadingSection variant="screen" />;
 
   if (systems?.[systemId]?.active) return <Outlet />;
 
