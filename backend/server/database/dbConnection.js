@@ -55,6 +55,33 @@ function classifyConnectionError(err) {
   return `${name || 'unknown error'} - not one of the classified cases above; the error's own name/code were logged, but its message was not (it may contain the connection string)`;
 }
 
+// Performance observability (3 Dec 2026): any MongoDB command slower than SLOW_QUERY_MS (default
+// 500) is logged as one structured line - command name, collection and duration only, never the
+// filter or document values. Needs the driver's command monitoring (monitorCommands below); the
+// cost is one small event per command.
+const SLOW_QUERY_MS = Number(process.env.SLOW_QUERY_MS) || 500;
+const IGNORED_COMMANDS = new Set(['hello', 'isMaster', 'ping', 'endSessions', 'saslStart', 'saslContinue']);
+let slowQueryMonitorRegistered = false;
+function registerSlowQueryMonitor(client) {
+  if (slowQueryMonitorRegistered || !client) return;
+  slowQueryMonitorRegistered = true;
+  const started = new Map();
+  client.on('commandStarted', e => {
+    if (IGNORED_COMMANDS.has(e.commandName)) return;
+    const target = e.command?.[e.commandName];
+    started.set(e.requestId, { command: e.commandName, collection: typeof target === 'string' ? target : undefined, at: Date.now() });
+  });
+  const finish = (e, failed) => {
+    const s = started.get(e.requestId);
+    if (!s) return;
+    started.delete(e.requestId);
+    const ms = Date.now() - s.at;
+    if (ms >= SLOW_QUERY_MS) console.warn(JSON.stringify({ type: 'slow_db_command', command: s.command, collection: s.collection, ms, failed: failed || undefined }));
+  };
+  client.on('commandSucceeded', e => finish(e, false));
+  client.on('commandFailed', e => finish(e, true));
+}
+
 function connectDB() {
   registerConnectionListeners();
 
@@ -73,9 +100,15 @@ function connectDB() {
 
   connectDB._pending = mongoose
     .connect(process.env.DB_URI, {
+      monitorCommands: true, // for the slow-command log above
+      // Serverless (Vercel): one request at a time per function instance, so a small pool is plenty
+      // (it still covers the parallel reads of the busiest endpoints) and many warm instances do
+      // not each hold up to 100 Atlas connections. The persistent server keeps the driver default.
+      ...(process.env.VERCEL ? { maxPoolSize: Number(process.env.DB_MAX_POOL_SIZE) || 10 } : {}),
       serverSelectionTimeoutMS: 15000, // secondary safety margin for a cold serverless start's DNS+TLS+auth round trip - NOT the fix for the buffering-timeout bug (see ensureDbConnected.js for that), just a bit more headroom now that queries correctly wait for this to finish instead of racing it.
     })
     .then(conn => {
+      registerSlowQueryMonitor(conn.connection.getClient());
       console.log(`[STARTUP] Database connection: OK (host: ${conn.connection.host}, db: ${conn.connection.name})`);
       return conn;
     })

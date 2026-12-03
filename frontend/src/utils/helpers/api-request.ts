@@ -18,6 +18,7 @@ export default async function apiRequest({
   // The parsed JSON body of any endpoint - each caller knows its own response shape.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 }: ApiRequestOptions): Promise<any> {
+  let requestId = "";
   try {
     // Serialize and append params to URL if any
     if (Object.keys(params).length) {
@@ -43,6 +44,14 @@ export default async function apiRequest({
     // Add Accept-Language header if language is provided
     if (language) {
       finalHeaders = { ...finalHeaders, "Accept-Language": language.slice(0, 2) };
+    }
+
+    // A request id the backend echoes and logs (backend middleware/requestTiming.js), so a failed
+    // call can be traced in the server logs. Only on authenticated calls: those are already
+    // CORS-preflighted, so the extra header never adds a preflight to a public request.
+    if (Object.keys(finalHeaders).some((h) => h.toLowerCase() === "authorization")) {
+      requestId = newRequestId();
+      finalHeaders = { ...finalHeaders, "X-Request-Id": requestId };
     }
 
     // Prepare final options
@@ -77,11 +86,17 @@ export default async function apiRequest({
     // If it's ok, return the response as an object
     return await response.json();
   } catch (error) {
-    logError("apiRequest", error);
+    logError(requestId ? `apiRequest [request id ${requestId}]` : "apiRequest", error);
     if (error instanceof TypeError && error.message === "Failed to fetch")
       throw new Error(translate(language, "Oops! Something went wrong while connecting.", "عذرًا! حدث خطأ أثناء الاتصال."));
     throw error;
   }
+}
+
+// =============================================================
+
+function newRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 // =============================================================

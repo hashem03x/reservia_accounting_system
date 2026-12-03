@@ -62,6 +62,9 @@ console.log(
 
 const app = express();
 
+// First: a request id on every response and a log line for slow/failed requests (middleware/requestTiming.js).
+app.use(require('./middleware/requestTiming'));
+
 // The public website lead-intake route (/api/v1/crm/public/*) has its OWN, non-credentialed CORS
 // policy and origin allow-list (routes/crm/publicLeadRoute.js, WEBSITE_ALLOWED_ORIGINS). The
 // global policy below must not answer that route's preflights first: `cors` ends every OPTIONS
@@ -93,8 +96,12 @@ app.use(
     // retried submission is never processed twice - must be explicitly allowed, exactly like
     // Content-Type/Authorization, or the browser blocks the request at the preflight stage before
     // it ever reaches the server.
-    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
-    exposedHeaders: ['set-cookie', 'Content-Disposition'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key', 'X-Request-Id'],
+    exposedHeaders: ['set-cookie', 'Content-Disposition', 'X-Request-Id'],
+    // Performance (3 Dec 2026): browsers may reuse a preflight answer for 2 hours (Chrome's cap)
+    // instead of the 5-second default - without it nearly every authenticated call (Authorization
+    // header = non-simple request) paid an extra OPTIONS round trip first (~0.45 s measured).
+    maxAge: 7200,
   }))
 );
 

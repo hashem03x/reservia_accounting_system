@@ -62,13 +62,13 @@ function issues(engine, month, rawAttendance) {
 /* ---------- the month view (one call per screen refresh) ---------- */
 async function state(month, ctx, { withHistory = false } = {}) {
   assertMonth(month);
-  const visible = await C.visibleEmployeeIds(ctx);
-  const L = await C.loadMonth(month);
+  // Performance: the caller's scope, the month data and the caller's own employee record are
+  // independent reads - fetched together (one database round trip instead of three in a row).
+  const [visible, L, me] = await Promise.all([C.visibleEmployeeIds(ctx), C.loadMonth(month), C.myEmployee(ctx)]);
   const { engine, raw } = L;
   const seePay = C.canSeePay(ctx.role);
   const isVisible = id => !visible || visible.includes(String(id));
   const employees = raw.employees.filter(e => isVisible(e._id)).map(e => C.shapeEmployee(e, ctx.role));
-  const me = await C.myEmployee(ctx);
   const year = month.slice(0, 4);
   const inMonth = engine.empsIn(month).filter(e => isVisible(e.id));
   const H = engine.hols();
@@ -87,7 +87,18 @@ async function state(month, ctx, { withHistory = false } = {}) {
     time[e.id] = { t: r.t, otHours: r.otHours, otD: r.otD, otN: r.otN, otR: r.otR, otH: r.otH, days, approval: a?.approval?.at ? a.approval : null, lastReopen: a?.lastReopen?.at ? a.lastReopen : null };
   });
 
-  const { rows, frozen, run } = seePay ? await payRows(month, L) : { rows: [], frozen: false, run: await M.HrPayrollRun.findOne({ month }).lean() };
+  const full = C.EDIT_ROLES.includes(ctx.role);
+  // Performance: the remaining reads do not depend on each other - fetched together (same role
+  // gates as before: pay rows only for pay roles, assets/performance/candidates only for MD/HR).
+  const [{ rows, frozen, run }, docFiles, assets, performance, candidates] = await Promise.all([
+    seePay ? payRows(month, L) : M.HrPayrollRun.findOne({ month }).lean().then(r => ({ rows: [], frozen: false, run: r })),
+    // HR documents: which employee documents have uploaded files ({ empId: { category: count } }) -
+    // all employees for MD/HR, only their own record for anyone else (services/hr/hrService.js).
+    require('./hrService').employeeDocumentFiles(ctx), // eslint-disable-line global-require
+    full ? M.HrAsset.find({}).lean() : [],
+    full ? M.HrPerformance.find({}).lean() : [],
+    full ? M.HrCandidate.find({}).lean() : [],
+  ]);
   const status = run?.status || 'draft';
   const vis = raw.visits.filter(v => isVisible(v.employee));
   const visitsShaped = vis.map(v => {
@@ -121,10 +132,6 @@ async function state(month, ctx, { withHistory = false } = {}) {
       trnStatus[e.id] = Object.fromEntries(engine.cfg.req.map((rq, i) => [i, (({ s, exp }) => ({ s, exp: exp || '' }))(engine.trnStatus(e, rq))]));
     });
   }
-  const full = C.EDIT_ROLES.includes(ctx.role);
-  // HR documents: which employee documents have uploaded files ({ empId: { category: count } }) -
-  // all employees for MD/HR, only their own record for anyone else (services/hr/hrService.js).
-  const docFiles = await require('./hrService').employeeDocumentFiles(ctx); // eslint-disable-line global-require
   const out = {
     docFiles,
     month, today: L.today, role: ctx.role, me: me ? String(me._id) : null, cfg: engine.cfg, cfgVersion: L.cfgVersion,
@@ -138,9 +145,9 @@ async function state(month, ctx, { withHistory = false } = {}) {
     targets: seePay ? raw.targets.map(t => ({ empId: String(t.employee), pct: t.pct })) : [],
     adjustments: seePay ? raw.adjustments.map(a => ({ _id: String(a._id), empId: String(a.employee), label: a.label, type: a.type, amount: a.amount, taxable: a.taxable })) : [],
     trainings: full || ctx.role === 'finance' ? raw.trainings : [],
-    assets: full ? await M.HrAsset.find({}).lean() : [],
-    performance: full ? await M.HrPerformance.find({}).lean() : [],
-    candidates: full ? await M.HrCandidate.find({}).lean() : [],
+    assets,
+    performance,
+    candidates,
     leave,
     docStatus,
     trnStatus,

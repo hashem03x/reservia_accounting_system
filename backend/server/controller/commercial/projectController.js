@@ -126,10 +126,11 @@ exports.listProjects = asyncHandler(async (req, res) => {
   const filter = { archived: req.query.archived === 'true' };
   if (req.query.category) filter.category = req.query.category;
   if (req.query.outcome) filter.outcome = req.query.outcome;
-  const countDocuments = await CommercialProject.countDocuments(filter);
+  // Performance: count and page query are independent - run together (one round trip, not two).
   const mongooseQuery = CommercialProject.find(filter);
-  const { mongooseQuery: query, paginationResult } = new ApiFeatures(mongooseQuery, req.query).paginate(countDocuments).sort().filter(filter).limitFields();
-  const projects = await query;
+  const { mongooseQuery: query } = new ApiFeatures(mongooseQuery, req.query).paginate(0).sort().filter(filter).limitFields();
+  const [countDocuments, projects] = await Promise.all([CommercialProject.countDocuments(filter), query]);
+  const paginationResult = ApiFeatures.paginationResultFor(req.query, countDocuments);
   const data = projects.map(p => shapeProjectForRole(p.toObject(), req.commercialRoles));
   res.status(200).json({ results: data.length, paginationResult, data });
 });

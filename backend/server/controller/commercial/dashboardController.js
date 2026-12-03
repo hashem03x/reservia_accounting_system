@@ -10,7 +10,11 @@ const { canSeePricing, canSeeCosts, assertCanAccessEnginePage } = require('../..
 exports.getDashboard = asyncHandler(async (req, res) => {
   // 30 Nov 2026 (Part B3): the Deal Engine dashboard is hidden from Sales and the Marketing Coordinator.
   assertCanAccessEnginePage(req.commercialRoles, 'dashboard', 'view');
-  const [totalProjects, draftProjects, byCategory, pendingEngineering, pendingCommercial, approved, recentProjects] = await Promise.all([
+  // The money KPIs cover the same active portfolio as the counts: an archived project (and the
+  // orphan revisions of a permanently deleted one) leaves the Estimated Project Value, the material
+  // cost, the gross profit and the average margin (3 Dec 2026). Performance: the active project ids
+  // are read in the same parallel batch as the counts (one round trip fewer).
+  const [totalProjects, draftProjects, byCategory, pendingEngineering, pendingCommercial, approved, recentProjects, activeProjectIds] = await Promise.all([
     CommercialProject.countDocuments({ archived: false }),
     CommercialProject.countDocuments({ archived: false, currentRevision: null }),
     CommercialProject.aggregate([{ $match: { archived: false } }, { $group: { _id: '$category', count: { $sum: 1 } } }]),
@@ -18,12 +22,9 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     CommercialProject.countDocuments({ archived: false, commercialApprovalRollup: 'PENDING' }),
     CommercialProject.countDocuments({ archived: false, engineeringApprovalRollup: 'APPROVED', commercialApprovalRollup: 'APPROVED' }),
     CommercialProject.find({ archived: false }).sort({ createdAt: -1 }).limit(10).select('projectCode name category createdAt updatedAt'),
+    CommercialProject.find({ archived: false }).distinct('_id'),
   ]);
 
-  // The money KPIs cover the same active portfolio as the counts above: an archived project (and the
-  // orphan revisions of a permanently deleted one) leaves the Estimated Project Value, the material
-  // cost, the gross profit and the average margin (3 Dec 2026).
-  const activeProjectIds = await CommercialProject.find({ archived: false }).distinct('_id');
   const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal');
   // Gross profit = net price - COGS (commercialPricingService.js#withGrossProfit), also for revisions
   // priced before the definition changed.

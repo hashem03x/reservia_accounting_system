@@ -73,10 +73,11 @@ exports.listMaterials = asyncHandler(async (req, res) => {
   if (!canSeeCosts(req.commercialRoles)) stripPriceQuery(req.query);
   const filter = { archived: false, ...req.filterObject };
   if (req.query.category) filter.category = req.query.category;
-  const countDocuments = await MaterialItem.countDocuments(filter);
+  // Performance: count and page query are independent - run together (one round trip, not two).
   const mongooseQuery = MaterialItem.find(filter);
-  const { mongooseQuery: query, paginationResult } = new ApiFeatures(mongooseQuery, req.query).paginate(countDocuments).sort().filter(filter).search('MaterialItem').limitFields();
-  const materials = await query;
+  const { mongooseQuery: query } = new ApiFeatures(mongooseQuery, req.query).paginate(0).sort().filter(filter).search('MaterialItem').limitFields();
+  const [countDocuments, materials] = await Promise.all([MaterialItem.countDocuments(filter), query]);
+  const paginationResult = ApiFeatures.paginationResultFor(req.query, countDocuments);
   res.status(200).json({ results: materials.length, paginationResult, data: (await withSupplierNames(materials.map(withSpecStatus))).map(m => materialForRole(m, req.commercialRoles)) });
 });
 

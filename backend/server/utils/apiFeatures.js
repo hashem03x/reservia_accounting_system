@@ -195,9 +195,14 @@ class ApiFeatures {
   //   return this;
   // }
 
-  paginate(countDocuments) {
-    const page = this.queryString.page * 1 || 1; // Convert to number
-    const limit = this.queryString.limit * 1 || 50;
+  /**
+   * The pagination block of a list response, from the query string and the total count. Pure (no
+   * query involved), so a caller can run the count and the page query concurrently and build this
+   * afterwards - see handlersFactory.getAll.
+   */
+  static paginationResultFor(queryString, countDocuments) {
+    const page = queryString.page * 1 || 1; // Convert to number
+    const limit = queryString.limit * 1 || 50;
     const skip = (page - 1) * limit;
     const endIndex = page * limit;
 
@@ -216,8 +221,15 @@ class ApiFeatures {
     if (skip > 0) {
       pagination.prev = page - 1;
     }
+    return pagination;
+  }
 
-    this.paginationResult = pagination;
+  paginate(countDocuments) {
+    const page = this.queryString.page * 1 || 1; // Convert to number
+    const limit = this.queryString.limit * 1 || 50;
+    const skip = (page - 1) * limit;
+
+    this.paginationResult = ApiFeatures.paginationResultFor(this.queryString, countDocuments);
 
     // Ensure mongooseQuery is a Mongoose query object
     if (this.mongooseQuery && typeof this.mongooseQuery.skip === 'function' && typeof this.mongooseQuery.limit === 'function') {

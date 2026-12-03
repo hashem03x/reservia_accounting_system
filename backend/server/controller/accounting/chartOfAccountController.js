@@ -51,16 +51,19 @@ const getAccounts = asyncHandler(async (req, res) => {
   req.query.lang = accept ? accept.split(',')[0].split('-')[0] : 'en';
   const { sort, ...queryString } = req.query;
 
-  const countDocuments = await ChartOfAccount.countDocuments(req.filterObject);
+  // Performance: count and page query are independent - run together (one round trip, not two).
   const features = new ApiFeatures(ChartOfAccount.find(req.filterObject), queryString)
-    .paginate(countDocuments)
+    .paginate(0)
     .search('ChartOfAccount')
     .filter(req.filterObject)
     .limitFields();
 
-  const accounts = await features.mongooseQuery.sort(ACCOUNT_CODE_SORT).collation(ACCOUNT_CODE_COLLATION);
+  const [countDocuments, accounts] = await Promise.all([
+    ChartOfAccount.countDocuments(req.filterObject),
+    features.mongooseQuery.sort(ACCOUNT_CODE_SORT).collation(ACCOUNT_CODE_COLLATION),
+  ]);
 
-  res.status(200).json({ results: accounts.length, paginationResult: features.paginationResult, data: accounts });
+  res.status(200).json({ results: accounts.length, paginationResult: ApiFeatures.paginationResultFor(queryString, countDocuments), data: accounts });
 });
 
 // Not factory.getOne() - also reports whether this account is referenced by any Project's Average

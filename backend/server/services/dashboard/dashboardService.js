@@ -38,6 +38,16 @@ async function getDashboardSummaryData() {
   sixMonthsAgo.setDate(1);
   sixMonthsAgo.setHours(0, 0, 0, 0);
 
+  // Projected Cash Flow (docs section "Dashboard Integration") - a short, fixed-horizon summary
+  // of the same read-only forecast the dedicated Cash Flow Forecast page computes; this call
+  // never writes anything, same guarantee as every other figure in this function.
+  // Performance: it depends on nothing below, so it starts now and runs alongside the KPI queries
+  // (its own reads overlap theirs instead of following them); awaited where it was used before.
+  const today = new Date();
+  const horizonEnd = new Date(today.getTime() + DASHBOARD_FORECAST_HORIZON_DAYS * 24 * 60 * 60 * 1000);
+  const forecastPromise = getConsolidatedForecast({ from: today, to: horizonEnd });
+  forecastPromise.catch(() => {}); // a rejection is still thrown by the await below - this only avoids an "unhandled" warning while the KPI queries run
+
   const [activeProjects, salesTotalsRaw, purchaseTotalsRaw, salesTrendRaw, cashAccounts, trialBalance] = await Promise.all([
     // Small collection (one row per real project, not per transaction) - a plain find is fine, no
     // aggregation needed just to sum a handful of documents' contractValue.
@@ -123,12 +133,7 @@ async function getDashboardSummaryData() {
   const salesTotals = salesTotalsRaw[0] || { total: 0, count: 0 };
   const purchaseTotals = purchaseTotalsRaw[0] || { total: 0, count: 0 };
 
-  // Projected Cash Flow (docs section "Dashboard Integration") - a short, fixed-horizon summary
-  // of the same read-only forecast the dedicated Cash Flow Forecast page computes; this call
-  // never writes anything, same guarantee as every other figure in this function.
-  const today = new Date();
-  const horizonEnd = new Date(today.getTime() + DASHBOARD_FORECAST_HORIZON_DAYS * 24 * 60 * 60 * 1000);
-  const forecastData = await getConsolidatedForecast({ from: today, to: horizonEnd });
+  const forecastData = await forecastPromise;
 
   return {
     projects: {

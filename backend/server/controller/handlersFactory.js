@@ -111,16 +111,17 @@ exports.getAll = (Model, modelName = '', populateOpt = ' ', key = false, transfo
 
     req.query.lang = lang;
 
-    // Build query
-    const countDocments = await Model.countDocuments(req.filterObject);
-
+    // Build query. Performance: the total count and the page query are independent (skip/limit
+    // come from the query string, not the count; neither filter() nor search() changes
+    // req.filterObject), so both run together - one database round trip instead of two in a row.
+    // The pagination block is then built from the count exactly as before.
     const mongoosequery = Model.find(req.filterObject);
 
-    const apiFeatures = new ApiFeatures(mongoosequery, req.query).paginate(countDocments).sort().search(modelName).filter(req.filterObject).limitFields();
+    const apiFeatures = new ApiFeatures(mongoosequery, req.query).paginate(0).sort().search(modelName).filter(req.filterObject).limitFields();
 
     // Execute query
-    const { mongooseQuery, paginationResult } = apiFeatures;
-    const document = await mongooseQuery;
+    const [countDocments, document] = await Promise.all([Model.countDocuments(req.filterObject), apiFeatures.mongooseQuery]);
+    const paginationResult = ApiFeatures.paginationResultFor(req.query, countDocments);
 
     let localizedDocs = document;
 

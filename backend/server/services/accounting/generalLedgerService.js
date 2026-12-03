@@ -352,11 +352,14 @@ async function getGeneralLedgerLines({ page = 1, limit = 50 } = {}) {
   const limitNum = Math.max(1, parseInt(limit, 10) || 50);
   const skip = (pageNum - 1) * limitNum;
 
-  const countDocuments = await JournalEntry.countDocuments({ status: { $in: LEDGER_STATUSES } });
-  const entries = await JournalEntry.find({ status: { $in: LEDGER_STATUSES } })
-    .sort({ date: 1, entryNumber: 1 })
-    .skip(skip)
-    .limit(limitNum);
+  // Performance: count and page query are independent - run together (one round trip, not two).
+  const [countDocuments, entries] = await Promise.all([
+    JournalEntry.countDocuments({ status: { $in: LEDGER_STATUSES } }),
+    JournalEntry.find({ status: { $in: LEDGER_STATUSES } })
+      .sort({ date: 1, entryNumber: 1 })
+      .skip(skip)
+      .limit(limitNum),
+  ]);
 
   const [subAccountByEntryId, runningBalanceByKey] = await Promise.all([
     resolveSubAccountsForEntries(entries),
