@@ -70,7 +70,8 @@ export default function Expenses() {
     const executeFetch = async () => {
       const response = await privateRequest({
         url: "expenses",
-        params: { limit: EXPENSES_PER_PAGE, sort: "-createdAt", ...params },
+        // By the expense date, newest first (then by entry time within the same day) - not by when it was entered.
+        params: { limit: EXPENSES_PER_PAGE, sort: "-date,-createdAt", ...params },
         signal: controller.signal,
         language,
       });

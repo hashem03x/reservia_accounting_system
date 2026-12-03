@@ -59,6 +59,8 @@ exports.getExpenses = (req, res, next) => {
   if ((from && !day.test(from)) || (to && !day.test(to))) return next(new ApiError('Dates must be in YYYY-MM-DD format.', 400));
   if (from || to) filter.date = { ...(from ? { $gte: new Date(`${from}T00:00:00.000Z`) } : {}), ...(to ? { $lte: new Date(`${to}T23:59:59.999Z`) } : {}) };
   ['category', 'from', 'to'].forEach(k => delete req.query[k]);
+  // The list is in EXPENSE DATE order (newest first; same day by entry time) unless the caller asks otherwise.
+  if (!req.query.sort) req.query.sort = '-date,-createdAt';
   req.filterObject = filter;
   return listExpenses(req, res, next);
 };
