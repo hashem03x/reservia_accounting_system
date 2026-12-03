@@ -165,7 +165,21 @@ const userSchema = mongoose.Schema(
       },
     ],
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    // Security (3 Dec 2026): a user document is never sent to a client with its credentials. GET
+    // /users/getMe and POST /auth/login returned the whole document, bcrypt password hash and
+    // password-reset code included. Only JSON output is affected - server code reading
+    // `user.password` (login, password change) works on the document itself, unchanged.
+    toJSON: {
+      transform(doc, ret) {
+        delete ret.password;
+        delete ret.passwordResetCode;
+        delete ret.passwordResetCodeExpires;
+        return ret;
+      },
+    },
+  }
 );
 
 userSchema.index(
