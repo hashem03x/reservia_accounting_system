@@ -19,13 +19,15 @@ type Line = {
   lineNo: string | number | null; component: string; description: string; unit: string; qty: number | null;
   supplierOffers: Offer[]; bestSupplier: { supplierCode: string; supplierName: string | null; unitPrice: number } | null;
   selectedSupplier: { supplierCode: string; supplierName: string | null; status: string | null } | null;
-  unitCost: number | null; lineCost: number | null; markupAmt: number | null;
+  unitCost: number | null; lineCost: number | null; listCost: number | null;
+  supplierDiscountPct: number | null; supplierDiscountAmt: number | null;
+  markupAmt: number | null;
   categoryAdditionPct: number; categoryAdditionAmt: number | null; discountPct: number; discountAmt: number | null;
   finalLineTotal: number | null; sellingTotal: number | null; grossProfit: number | null; grossProfitPct: number | null; belowCost: boolean;
 };
 type Breakdown = {
   lines: Line[];
-  totals: { lineCost: number; markupAmt: number; categoryAdditionAmt: number; discountAmt: number; finalLineTotal: number; sellingTotal: number; grossProfit: number; unpricedLines: string[] };
+  totals: { lineCost: number; listCost: number; supplierDiscountAmt: number; markupAmt: number; categoryAdditionAmt: number; discountAmt: number; finalLineTotal: number; sellingTotal: number; grossProfit: number; unpricedLines: string[] };
   project: SummaryPricing & { markupMultiplier?: number | null };
 };
 
@@ -72,9 +74,11 @@ export default function PricingTab({ project, revision }: { project: CommercialP
               <Table.Th className="text-right">{translate("Qty", "الكمية")}</Table.Th>
               <Table.Th>{translate("Supplier prices", "أسعار الموردين")}</Table.Th>
               <Table.Th>{translate("Selected supplier", "المورد المختار")}</Table.Th>
-              <Table.Th className="text-right">{translate("Unit cost", "تكلفة الوحدة")}</Table.Th>
-              <Table.Th className="text-right">{translate("Line cost", "تكلفة البند")}</Table.Th>
-              <Table.Th className="text-right">{translate(`Markup (m x line cost${typeof p.markupMultiplier === "number" ? `, m = ${p.markupMultiplier.toFixed(4)}` : ""})`, "الهامش (m × تكلفة البند)")}</Table.Th>
+              <Table.Th className="text-right">{translate("Unit cost (list)", "تكلفة الوحدة (القائمة)")}</Table.Th>
+              <Table.Th className="text-right">{translate("List cost", "تكلفة القائمة")}</Table.Th>
+              <Table.Th className="text-right">{translate("Supplier discount", "خصم المورد")}</Table.Th>
+              <Table.Th className="text-right">{translate("Line cost (net)", "تكلفة البند (الصافية)")}</Table.Th>
+              <Table.Th className="text-right">{translate(`Markup (m x net cost${typeof p.markupMultiplier === "number" ? `, m = ${p.markupMultiplier.toFixed(4)}` : ""})`, "الهامش (m × التكلفة الصافية)")}</Table.Th>
               <Table.Th className="text-right">{translate("CA", "إضافة الفئة")}</Table.Th>
               <Table.Th className="text-right">{translate("D", "الخصم")}</Table.Th>
               <Table.Th className="text-right">{translate("Selling", "سعر البيع")}</Table.Th>
@@ -108,6 +112,11 @@ export default function PricingTab({ project, revision }: { project: CommercialP
                 </Table.Td>
                 <Table.Td className="text-xs">{l.selectedSupplier ? `${l.selectedSupplier.supplierName || ""} (${l.selectedSupplier.supplierCode})` : "-"}</Table.Td>
                 <Table.Td className="text-right tabular-nums">{money(l.unitCost)}</Table.Td>
+                <Table.Td className="text-right tabular-nums">{l.listCost == null ? <span className="text-xs text-red-600">{translate("No price", "بدون سعر")}</span> : money(l.listCost)}</Table.Td>
+                <Table.Td className="text-right tabular-nums">
+                  {money(l.supplierDiscountAmt)}
+                  <div className="text-[11px] text-gray-500">{pct(l.supplierDiscountPct)}</div>
+                </Table.Td>
                 <Table.Td className="text-right tabular-nums">{l.lineCost == null ? <span className="text-xs text-red-600">{translate("No price", "بدون سعر")}</span> : money(l.lineCost)}</Table.Td>
                 <Table.Td className="text-right tabular-nums">{money(l.markupAmt)}</Table.Td>
                 <Table.Td className="text-right tabular-nums">
@@ -136,6 +145,8 @@ export default function PricingTab({ project, revision }: { project: CommercialP
               <Table.Td colSpan={5} className="text-right">
                 {translate("Total", "الإجمالي")}
               </Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(data.totals.listCost)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(data.totals.supplierDiscountAmt)}</Table.Td>
               <Table.Td className="text-right tabular-nums">{money(data.totals.lineCost)}</Table.Td>
               <Table.Td className="text-right tabular-nums">{money(data.totals.markupAmt)}</Table.Td>
               <Table.Td className="text-right tabular-nums">{money(data.totals.categoryAdditionAmt)}</Table.Td>

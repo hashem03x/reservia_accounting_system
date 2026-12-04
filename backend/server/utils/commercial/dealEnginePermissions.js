@@ -225,18 +225,25 @@ const COST_INPUT_KEYS = PRICE_INPUT_KEYS.filter(k => !SELLING_INPUT_KEYS.include
 const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'finalLineTotal', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote'];
 /** BOQ line fields that carry SELLING information (per-line pricing, Part A3). */
 const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategoryAddition', 'unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
+// 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): negotiated supplier terms - MORE sensitive
+// than a plain unit cost (a list-vs-net gap reveals exactly what was negotiated with THIS
+// supplier), so it is held to the SAME boundary as selling/margin information, not the wider
+// "cost role" one `unitPrice`/`total`/`netTotal` already get. `listUnitPrice`/`listTotal` are
+// included too - showing list alongside net would reveal the discount amount by subtraction even
+// with the % itself hidden.
+const BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS = ['supplierDiscountPct', 'supplierDiscountAmt', 'supplierDiscountSource', 'listUnitPrice', 'listTotal'];
 
-/** A BOQ line with costs but no selling information (the Technical Engineer's BOQ). */
+/** A BOQ line with costs but no selling (or supplier-discount) information (the Technical Engineer's BOQ). */
 function costBoqLine(line) {
   const out = { ...line };
-  for (const k of BOQ_LINE_SELLING_FIELDS) delete out[k];
+  for (const k of [...BOQ_LINE_SELLING_FIELDS, ...BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS]) delete out[k];
   return out;
 }
 
 /** A BOQ line with quantities and specifications only (the technical BOQ). */
 function technicalBoqLine(line) {
   const out = { ...line };
-  for (const k of [...BOQ_LINE_PRICE_FIELDS, ...BOQ_LINE_SELLING_FIELDS]) delete out[k];
+  for (const k of [...BOQ_LINE_PRICE_FIELDS, ...BOQ_LINE_SELLING_FIELDS, ...BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS]) delete out[k];
   for (const k of ['description', 'notes', 'flag']) if (out[k]) out[k] = scrubMoneyText(out[k]);
   return out;
 }
@@ -637,6 +644,7 @@ module.exports = {
   assertCanSeeCosts,
   costBoqLine,
   BOQ_LINE_SELLING_FIELDS,
+  BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS,
   SELLING_INPUT_KEYS,
   COST_INPUT_KEYS,
   commercialRolesOf,

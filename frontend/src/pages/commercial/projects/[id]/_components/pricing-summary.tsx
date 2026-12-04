@@ -11,6 +11,9 @@ import { formatAmount } from "@/utils/helpers/format-amount";
 export type SummaryPricing = {
   pricingMethod?: string | null;
   cogs?: number | null;
+  listCogs?: number | null;
+  supplierDiscountPct?: number | null;
+  supplierDiscountAmt?: number | null;
   grossProfit?: number | null; grossProfitPct?: number | null;
   salesBonusPct?: number | null; salesBonusAmt?: number | null;
   engineeringIncentivePct?: number | null; engineeringIncentiveAmt?: number | null;
@@ -28,7 +31,21 @@ export default function PricingSummary({ pricing, currency, testId = "pricing-su
   const money = (v: number | null | undefined) => formatAmount(typeof v === "number" ? Math.round(v * 100) / 100 : v, currency);
   const ofGp = pricing.pricingMethod === "gp";
   const basis = ofGp ? translate("of GP", "من إجمالي الربح") : translate("of the markup pool (v12)", "من مجمع الهامش (v12)");
+  // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): only break the list cost / supplier discount
+  // out of COGS when there's an actual supplier discount on this revision - a pre-feature revision
+  // (listCogs == null) renders exactly as before.
+  const hasSupplierDiscount = typeof pricing.listCogs === "number" && typeof pricing.supplierDiscountAmt === "number" && pricing.supplierDiscountAmt > 1e-9;
   const rows: { key: string; label: string; value: string; strong?: boolean; sub?: boolean }[] = [
+    ...(hasSupplierDiscount
+      ? [
+          { key: "listCogs", label: translate("Gross list cost", "التكلفة الإجمالية (القائمة)"), value: money(pricing.listCogs) },
+          {
+            key: "supplierDiscount",
+            label: `${translate("Less supplier discount", "خصم المورد")} (${pct(pricing.supplierDiscountPct)})`,
+            value: `-${money(pricing.supplierDiscountAmt)}`,
+          },
+        ]
+      : []),
     { key: "cogs", label: translate("COGS", "تكلفة البضاعة المباعة"), value: money(pricing.cogs) },
     { key: "gp", label: `${translate("GP (net - COGS)", "إجمالي الربح (الصافي - التكلفة)")} - ${pct(pricing.grossProfitPct)} ${translate("of net", "من الصافي")}`, value: money(pricing.grossProfit), strong: true },
     { key: "sb", label: `${translate("Sales bonus", "عمولة المبيعات")} (${pct(pricing.salesBonusPct)} ${basis})`, value: money(pricing.salesBonusAmt) },

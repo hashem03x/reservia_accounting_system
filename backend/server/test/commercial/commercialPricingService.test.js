@@ -12,9 +12,9 @@ const offGrid = require('../../services/commercial/offGridEngine');
 
 const STANDARD = { ...pricing.BRIEF_DEFAULT_LEVERS, vatPct: 0.14 };
 
-test('brief 3.3 defaults: overhead 10%, contingency 2%, profit 10%, sales bonus 5.5% of pool, incentive 5% of pool, category 19%, discount 0%', () => {
+test('brief 3.3 defaults: overhead 10%, contingency 2%, profit 10%, sales bonus 5.5% of pool, incentive 5% of pool, category 19%, discount 0%, supplier discount 0% (4 Dec 2026 - did not exist under the brief)', () => {
   assert.deepEqual({ ...pricing.BRIEF_DEFAULT_LEVERS }, {
-    overheadPct: 0.1, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.055, engineeringIncentivePct: 0.05, categoryAdditionPct: 0.19, discountPct: 0,
+    overheadPct: 0.1, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.055, engineeringIncentivePct: 0.05, categoryAdditionPct: 0.19, discountPct: 0, supplierDiscountPct: 0,
   });
 });
 

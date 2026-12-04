@@ -26,6 +26,14 @@ const { loadMatchingContext, matchLineToProduct } = require('./boqProductMatchin
 const BOQ_VENDOR_ROLES = ['md', 'commercial_director', 'procurement', 'bdm', 'sales'];
 const ELIGIBLE_SUPPLIER_STATUSES = ['Approved', 'Conditional'];
 
+// 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): a Purchase Order drafted from a BOQ line must
+// carry the NET purchasing cost (after any supplier discount already applied in the Deal Engine),
+// never the list price - falls back to unitPrice for a line calculated before this feature existed
+// (netUnitPrice absent), which already IS the cost for such a line. This is the ONLY place a
+// supplier discount already folded into the Deal Engine price would otherwise be taken twice: the PR
+// uses this net figure as-is, nothing here applies a second discount on top of it.
+const netLineUnitPrice = l => (typeof l.netUnitPrice === 'number' ? l.netUnitPrice : l.unitPrice);
+
 function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
@@ -86,7 +94,7 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   const line = revision.boqLines.find(l => l.component === component);
   if (!line) throw new ApiError(`BOQ line "${component}" not found on this revision.`, 404);
-  if (!(line.qty > 0) || !(line.unitPrice > 0)) throw new ApiError('This BOQ line has no priced quantity to procure.', 400);
+  if (!(line.qty > 0) || !(netLineUnitPrice(line) > 0)) throw new ApiError('This BOQ line has no priced quantity to procure.', 400);
 
   const project = await CommercialProject.findById(revision.project).select('erpProject dealNumber');
   if (!project) throw new ApiError('Deal Engine project not found.', 404);
@@ -176,7 +184,7 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
       // Pricing confidentiality (26 Nov 2026): the BOQ price is carried into the Purchase Order only
       // when a PRICING role creates it - a PO raised by Procurement would otherwise hand it the BOQ
       // price in the ERP. Purchasing enters the agreed supplier price on the PO itself.
-      items: [{ product: product._id, description: scrubMoneyText(line.description || line.component), quantity: requestedQty, unit: line.unit || null, unitPrice: withPrice ? line.unitPrice : 0 }],
+      items: [{ product: product._id, description: scrubMoneyText(line.description || line.component), quantity: requestedQty, unit: line.unit || null, unitPrice: withPrice ? netLineUnitPrice(line) : 0 }],
       notes: `Created from Deal Engine ${project.dealNumber || ''} BOQ line "${component}".${withPrice ? '' : ' Unit price not carried from the Deal Engine - enter the agreed supplier price.'}`.trim(),
       dealEngineSource: { commercialProject: project._id, revision: revision._id, boqComponent: component },
     });

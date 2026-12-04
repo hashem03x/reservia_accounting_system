@@ -176,9 +176,12 @@ exports.refreshPrices = asyncHandler(async (req, res) => {
 
 /**
  * Part A3: PATCH /commercial/revisions/:id/line-pricing { lines: [{ component, categoryAdditionPct?,
- * discountPct? }] } (fractions). MD, BDM, Sales Engineer, Technical Engineer (PROJECT_TAB_MATRIX
- * .boqMarkup). Re-prices the revision in place, resets its sign-offs, and answers with the revision
- * shaped for the caller's role - the Technical Engineer gets the percentages back, never a selling price.
+ * discountPct?, supplierDiscountPct? }] } (fractions). MD, BDM, Sales Engineer, Technical Engineer
+ * (PROJECT_TAB_MATRIX.boqMarkup). Re-prices the revision in place, resets its sign-offs, and answers
+ * with the revision shaped for the caller's role - the Technical Engineer gets the percentages back,
+ * never a selling price or a supplier discount (BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS is held to the
+ * same confidentiality tier as margin, not the wider "cost role" unitPrice/total/netTotal already
+ * get - see dealEnginePermissions.js#shapeRevisionForRole/costBoqLine).
  */
 /**
  * Project Pricing Config tab: POST /commercial/revisions/:id/apply-pricing-config - re-prices the

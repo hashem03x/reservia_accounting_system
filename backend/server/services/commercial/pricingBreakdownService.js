@@ -56,7 +56,14 @@ async function pricingBreakdown(revisionId, { roles }) {
       selectedSupplier: l.supplierCode ? { supplierCode: l.supplierCode, supplierName: l.supplierName || null, status: cmp?.status || null } : null,
       priceSource: l.priceSource || null,
       unitCost: l.unitPrice ?? null,
-      lineCost: costed ? r2(l.total) : null,
+      // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): lineCost is the NET cost (after the
+      // supplier discount) - the same basis category addition, discount, markup and Final Line Total
+      // already use below, so the row stays internally consistent. listCost (gross, pre-discount) is
+      // broken out separately for transparency; the two are equal when there's no supplier discount.
+      lineCost: costed ? r2(p.cost) : null,
+      listCost: costed ? r2(p.listCost) : null,
+      supplierDiscountPct: p.supplierDiscountPct ?? 0,
+      supplierDiscountAmt: costed ? r2(p.supplierDiscountAmt) : null,
       markupAmt: costed ? r2(p.markupAmt) : null,
       categoryAdditionPct: p.categoryAdditionPct,
       categoryAdditionAmt: costed ? r2(p.categoryAdditionAmt) : null,
@@ -76,6 +83,8 @@ async function pricingBreakdown(revisionId, { roles }) {
     lines: out,
     totals: {
       lineCost: sum('lineCost'),
+      listCost: sum('listCost'),
+      supplierDiscountAmt: sum('supplierDiscountAmt'),
       markupAmt: sum('markupAmt'),
       categoryAdditionAmt: sum('categoryAdditionAmt'),
       discountAmt: sum('discountAmt'),
@@ -91,6 +100,8 @@ async function pricingBreakdown(revisionId, { roles }) {
       pricingMethod: pricing.pricingMethod || 'pool',
       markupMultiplier: (() => { try { return markupMultiplier(levers, levers.pricingMethod); } catch { return null; } })(),
       cogs: pricing.cogs ?? null,
+      listCogs: pricing.listCogs ?? null,
+      supplierDiscountPct: pricing.supplierDiscountPct ?? null, supplierDiscountAmt: pricing.supplierDiscountAmt ?? null,
       grossProfit: pricing.grossProfit ?? null, grossProfitPct: pricing.grossProfitPct ?? null,
       salesBonusPct: pricing.salesBonusPct ?? null, salesBonusAmt: pricing.salesBonusAmt ?? null,
       engineeringIncentivePct: pricing.engineeringIncentivePct ?? null, engineeringIncentiveAmt: pricing.engineeringIncentiveAmt ?? null,

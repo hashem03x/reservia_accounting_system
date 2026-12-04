@@ -102,6 +102,35 @@ function withLineLevers(lines, { priorLines = null, legacy = null, defaultCatego
   });
 }
 
+/**
+ * 4 Dec 2026 ("Supplier Discount & Net COGS Pricing") - a line's supplier discount survives a
+ * recalculation exactly like its category addition/discount above: carried forward from the
+ * revision it supersedes (matched by component), never silently reset to the Pricing Configuration
+ * default just because the engineering/BOQ was recalculated. `source` records WHY the line has the
+ * value it does - 'override' (a user typed it on the BOQ tab, explicit priority 1), 'inherited'
+ * (falling through to the project/global configuration default, priority 2/3 - resolved by
+ * priceLines itself via the levers argument, not stored as a per-line number here), or null (no
+ * line-level value at all yet). Supplier-quotation-driven auto-population (priority 2 of the four
+ * listed in the brief, "when a supplier quotation contains an explicit discount") is NOT implemented
+ * in this pass - no Price Book supplier price carries a discount field today (see the delivery
+ * report) - so this function only ever carries forward an EXPLICIT prior override.
+ */
+function withLineSupplierDiscount(lines, { priorLines = null, bulk = {} } = {}) {
+  const prior = new Map((priorLines || []).filter(l => typeof l.supplierDiscountPct === 'number').map(l => [l.component, l]));
+  const num = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+  return lines.map(l => {
+    const p = prior.get(l.component);
+    const bulkValue = num(bulk[l.component]?.supplierDiscountPct ?? bulk.supplierDiscountPct);
+    const carried = bulkValue ?? (p ? num(p.supplierDiscountPct) : null);
+    if (carried == null) return l; // no line-level value - priceLines falls back to the configuration's own default
+    // A bulk/explicit value passed into THIS call is a real override; a value carried forward from
+    // the prior revision keeps whatever it already was (an earlier override stays 'override'; an
+    // earlier auto-inherited default - source null - stays null, never upgraded to 'override' just
+    // by surviving a recalculation it was never touched by).
+    return { ...l, supplierDiscountPct: carried, supplierDiscountSource: bulkValue != null ? 'override' : (p?.supplierDiscountSource ?? null) };
+  });
+}
+
 /** Part A3: writes each line's selling figures (unit selling price, line selling total, margin, below cost). */
 function withLineSelling(lines, levers) {
   const priced = priceLines(lines, levers);
@@ -112,7 +141,20 @@ function withLineSelling(lines, levers) {
       ...l,
       categoryAdditionPct: p.categoryAdditionPct,
       discountPct: p.discountPct,
-      // 2 Dec 2026: line cost + category addition - discount, both on the cost (no markup).
+      // 4 Dec 2026: the list cost (L, unchanged meaning of `total`/`unitPrice` above), the supplier
+      // discount actually applied (the line's own override, or the configuration's inherited
+      // default - priceLines resolves which), and the resulting net cost (N) and net unit cost -
+      // the "Final Line Item Cost" used by COGS, category addition, customer discount and markup
+      // from here on. `source` is left as whatever withLineSupplierDiscount set ('override') or
+      // null (inherited - no line-level value stored).
+      supplierDiscountPct: priceable ? p.supplierDiscountPct : (l.supplierDiscountPct ?? null),
+      supplierDiscountSource: l.supplierDiscountSource ?? null,
+      listUnitPrice: l.unitPrice,
+      listTotal: priceable ? p.listCost : l.total,
+      supplierDiscountAmt: priceable ? p.supplierDiscountAmt : null,
+      netUnitPrice: priceable && l.qty ? p.cost / l.qty : null,
+      netTotal: priceable ? p.cost : null,
+      // 2 Dec 2026: line cost + category addition - discount, both on the (net) cost (no markup).
       finalLineTotal: priceable ? p.finalLineTotal : null,
       unitAfterCategoryAddition: priceable ? p.unitAfterCategoryAddition : null,
       lineAfterCategoryAddition: priceable ? p.lineAfterCategoryAddition : null,
@@ -276,12 +318,15 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   }
   // Part A3: every line carries its own category addition % and discount % (kept by component across
   // recalculations; a legacy revision's revision-level values seed its lines so its price is unchanged).
-  const leveredLines = withLineLevers(built.lines, {
-    priorLines: revision?.boqLines,
-    legacy: revision ? { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct } : null,
-    defaultCategoryAdditionPct: applied.levers?.categoryAdditionPct ?? levers.categoryAdditionPct ?? 0,
-    bulk: overrideLevers,
-  });
+  const leveredLines = withLineSupplierDiscount(
+    withLineLevers(built.lines, {
+      priorLines: revision?.boqLines,
+      legacy: revision ? { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct } : null,
+      defaultCategoryAdditionPct: applied.levers?.categoryAdditionPct ?? levers.categoryAdditionPct ?? 0,
+      bulk: overrideLevers,
+    }),
+    { priorLines: revision?.boqLines }
+  );
   const pricing = boqService.priceBoq({ boqTotal: built.boqTotal, kWp: built.kWp, vatPct, levers, discountAuthorityPct: applied.discountAuthorityPct ?? config.discountAuthorityPct, lines: leveredLines });
   const { feasibility, dieselComparison } = boqService.computeFeasibility({
     category: project.category, engineeringInput, pricing, boqTotal: built.boqTotal, kWp: built.kWp, engineeringResult: built.engineeringResult, engineSettings, region: project.region,
@@ -576,13 +621,14 @@ async function selectBoqLineSupplier(revisionId, component, supplierId, { roles 
 }
 
 /**
- * Part A3: sets the category addition % and/or discount % of one or more BOQ lines and re-prices the
- * revision IN PLACE - the stored costs and quantities are kept (no engine run, no live Price Book
- * read), only the selling figures, the price summary and the feasibility (which reads the final
- * price) are recalculated. Any change resets every sign-off on the revision (Part C); a line whose
- * discount takes it below cost is flagged and needs the MD's sign-off (approvalService).
+ * Part A3: sets the category addition % and/or discount % (and, 4 Dec 2026, the supplier discount %)
+ * of one or more BOQ lines and re-prices the revision IN PLACE - the stored costs and quantities are
+ * kept (no engine run, no live Price Book read), only the selling figures, the price summary and the
+ * feasibility (which reads the final price) are recalculated. Any change resets every sign-off on the
+ * revision (Part C); a line whose discount takes it below (net) cost is flagged and needs the MD's
+ * sign-off (approvalService).
  *
- * @param {Array<{component: string, categoryAdditionPct?: number, discountPct?: number}>} changes - fractions
+ * @param {Array<{component: string, categoryAdditionPct?: number, discountPct?: number, supplierDiscountPct?: number}>} changes - fractions
  * @param {object} opts - { roles, userId, userName, salesLimits, personalLimits }
  */
 async function setLinePricing(revisionId, changes, { roles = [], userId = null, userName = null, salesLimits = null, personalLimits = null } = {}) {
@@ -590,6 +636,13 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
     throw new ApiError('Setting a BOQ line\'s category addition or discount is for the MD, BDM, Sales Engineer or Technical Engineer.', 403);
   }
   if (!Array.isArray(changes) || !changes.length) throw new ApiError('Send the lines to change: [{ component, categoryAdditionPct, discountPct }].', 400);
+  // 4 Dec 2026: a supplier discount is held to the SAME boundary as selling price/margin
+  // (boqSelling), not the wider boqMarkup one above - the Technical Engineer may set category
+  // addition/discount but never a negotiated supplier term, same as they never see one on read
+  // (BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS, costBoqLine).
+  if (changes.some(c => c && c.supplierDiscountPct !== undefined) && !canEdit(widestLevel(PROJECT_TAB_MATRIX.boqSelling, roles))) {
+    throw new ApiError('Setting a BOQ line\'s supplier discount is for the MD.', 403);
+  }
   if (changes.length > 500) throw new ApiError('Too many lines in one request.', 400);
   const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
@@ -613,10 +666,17 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
   for (const c of changes) {
     const line = byComponent.get(c && c.component);
     if (!line) throw new ApiError(`BOQ line "${c && c.component}" not found on this revision.`, 404);
-    const was = { ca: line.categoryAdditionPct, d: line.discountPct };
+    const was = { ca: line.categoryAdditionPct, d: line.discountPct, sd: line.supplierDiscountPct ?? 0 };
     if (c.categoryAdditionPct !== undefined) line.categoryAdditionPct = fraction(c.categoryAdditionPct, `"${line.component}" category addition`, max.categoryAdditionPct ?? 0.5);
     if (c.discountPct !== undefined) line.discountPct = fraction(c.discountPct, `"${line.component}" discount`, max.discountPct ?? 0.5);
-    if (Math.abs(was.ca - line.categoryAdditionPct) > 1e-12 || Math.abs(was.d - line.discountPct) > 1e-12) changedComponents.push(line.component);
+    // 4 Dec 2026: an explicit line-level supplier discount is priority 1 of the inheritance order -
+    // it always wins over the project/global default once set here, and survives future
+    // recalculations via withLineSupplierDiscount's carry-forward.
+    if (c.supplierDiscountPct !== undefined) {
+      line.supplierDiscountPct = fraction(c.supplierDiscountPct, `"${line.component}" supplier discount`, max.supplierDiscountPct ?? 1);
+      line.supplierDiscountSource = 'override';
+    }
+    if (Math.abs(was.ca - line.categoryAdditionPct) > 1e-12 || Math.abs(was.d - line.discountPct) > 1e-12 || Math.abs(was.sd - (line.supplierDiscountPct ?? 0)) > 1e-12) changedComponents.push(line.component);
   }
   const storedHadLineValues = lines.every(l => typeof l.categoryAdditionPct === 'number');
   if (!changedComponents.length && storedHadLineValues) {

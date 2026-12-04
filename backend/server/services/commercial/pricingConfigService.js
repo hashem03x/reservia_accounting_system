@@ -12,7 +12,10 @@ const KEY = 'default';
 
 // Upper bounds a Finance edit is checked against - generous, but they stop an obvious typo (19
 // entered as 1900%) from reaching a quote. Fractions (0.19 = 19%).
-const LEVER_MAX = { overheadPct: 0.5, contingencyPct: 0.25, profitPct: 0.5, salesBonusPct: 0.5, engineeringIncentivePct: 0.5, categoryAdditionPct: 0.5, discountPct: 0.5 };
+// supplierDiscountPct's own ceiling is deliberately 1 (100%), not 0.5 like the others: a supplier
+// giving a product away outright is a real (if rare) negotiated term, not a typo - it legitimately
+// zeroes the line's net cost (never negative) and must be allowed to save.
+const LEVER_MAX = { overheadPct: 0.5, contingencyPct: 0.25, profitPct: 0.5, salesBonusPct: 0.5, engineeringIncentivePct: 0.5, categoryAdditionPct: 0.5, discountPct: 0.5, supplierDiscountPct: 1 };
 const VAT_MAX = 0.3;
 
 /** The live configuration, created from the brief section 3.3 defaults on first use. */
@@ -31,7 +34,12 @@ async function getActiveConfig() {
 function normalize(doc) {
   const vat = doc.vatPctByCountry instanceof Map ? Object.fromEntries(doc.vatPctByCountry) : { ...(doc.vatPctByCountry || {}) };
   const pricingMethod = methodOf(doc.pricingMethod);
-  return { ...doc, pricingMethod, ...leverResult(doc.levers, pricingMethod), vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc) };
+  // A config document saved before 4 Dec 2026 ("Supplier Discount & Net COGS Pricing") has no
+  // levers.supplierDiscountPct at all - .lean() reads bypass the schema's own `default: 0`, so it
+  // would otherwise read back as undefined (never invented as anything but 0, the one honest value
+  // for "this configuration predates the field").
+  const levers = { ...doc.levers, supplierDiscountPct: doc.levers?.supplierDiscountPct ?? 0 };
+  return { ...doc, levers, pricingMethod, ...leverResult(levers, pricingMethod), vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc) };
 }
 
 /** The markup multiplier and the resulting GP % (no category addition or discount) of a set of levers. */

@@ -14,7 +14,16 @@ const leversSchema = new Schema(
     salesBonusPct: { type: Number, min: 0, max: 1, required: true },
     engineeringIncentivePct: { type: Number, min: 0, max: 1, required: true },
     categoryAdditionPct: { type: Number, min: 0, max: 1, required: true },
+    // "Customer Discount %" from here on - the ONLY discount a Sales/BDM role ever sets, taken on
+    // the NET cost (after supplierDiscountPct below). Field name kept for backward compatibility
+    // with every existing revision/export/report that already reads `discountPct`.
     discountPct: { type: Number, min: 0, max: 1, required: true },
+    // 4 Dec 2026 (MD instruction, "Supplier Discount & Net COGS Pricing") - negotiated with the
+    // supplier/vendor, SEPARATE from the customer discount above; reduces COGS first (N = L x (1 -
+    // supplierDiscountPct)). Not `required` (unlike every other lever) and defaults to 0 so every
+    // EXISTING configuration document - which predates this field - keeps behaving exactly as
+    // before the next time it is loaded or saved, never failing validation on a field it never had.
+    supplierDiscountPct: { type: Number, min: 0, max: 1, default: 0 },
   },
   { _id: false }
 );

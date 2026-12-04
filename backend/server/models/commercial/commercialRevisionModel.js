@@ -60,7 +60,32 @@ const boqLineSchema = new Schema(
     // MD, BDM, Sales or Technical Engineer; and the selling figures they produce (calculated, never
     // typed; hidden from the Technical Engineer). null on lines priced before per-line pricing.
     categoryAdditionPct: { type: Number, default: null },
+    // Customer discount from here on - the only discount a Sales/BDM role ever sets, taken on the
+    // NET cost (after supplierDiscountPct below). Field name/meaning unchanged for every existing
+    // reader (exports, proposals, reports).
     discountPct: { type: Number, default: null },
+    // 4 Dec 2026 (MD instruction, "Supplier Discount & Net COGS Pricing") - negotiated with the
+    // supplier/vendor, SEPARATE from the customer discount: null = no line-level value (the
+    // Pricing Configuration's inherited default applies - resolved at calculation time, never
+    // stored as a 0 that would look like a deliberate "no discount" choice). `unitPrice`/`total`
+    // KEEP their existing meaning (the list/resolved Price Book cost, L) for every existing reader
+    // (ERP handover, Purchase Orders, exports, orderedQty) - they are never silently repurposed to
+    // mean the net cost; `listUnitPrice`/`listTotal` below are the same figures under new, explicit
+    // names for the BOQ tab's own "List Cost" column, and `netUnitPrice`/`netTotal` are the new N -
+    // wonToErpService.js/createPrService.js were updated to read `netTotal`/`netUnitPrice` instead.
+    supplierDiscountPct: { type: Number, min: 0, max: 1, default: null },
+    // Where the line's supplierDiscountPct came from - 'override' (a user set it explicitly on this
+    // line) or null (inherited from the project/global configuration default, resolved at
+    // calculation time - not a stored per-line fact). Supplier-quotation-driven population
+    // ('quote') is not implemented in this pass - see the delivery report.
+    supplierDiscountSource: { type: String, enum: ['override', 'quote', null], default: null },
+    supplierDiscountAmt: { type: Number, default: null },
+    listUnitPrice: { type: Number, default: null },
+    listTotal: { type: Number, default: null },
+    // N - "Final Line Item Cost": COGS, category addition, customer discount and markup all use
+    // this, never the list cost above.
+    netUnitPrice: { type: Number, default: null },
+    netTotal: { type: Number, default: null },
     // A4/A5 (30 Nov 2026): set by Refresh prices - the line's Price Book item no longer exists (its
     // stored price is kept and the line is named, never zeroed), or a cheaper valid quote exists for
     // an OVERRIDE line ({ unitPrice, supplierCode, supplierName, materialItemKey, validUntil }).
@@ -229,7 +254,14 @@ const commercialRevisionSchema = new Schema(
       // before v13 = 'pool': such a revision keeps recalculating with its own method.
       pricingMethod: { type: String, enum: ['pool', 'gp', null], default: null },
       markupMultiplier: { type: Number, default: null },
+      // 4 Dec 2026: `cogs` is the NET figure (after every line's supplier discount) - unchanged
+      // field name/meaning for every existing reader (GP, EBITDA, ERP handover all already read
+      // this field and now correctly get the net figure with zero code changes of their own).
+      // `listCogs` is the gross/list total before any supplier discount, new, reporting-only.
       cogs: { type: Number, default: null },
+      listCogs: { type: Number, default: null },
+      supplierDiscountPct: { type: Number, default: 0 },
+      supplierDiscountAmt: { type: Number, default: 0 },
       overheadPct: { type: Number, default: 0 },
       overheadAmt: { type: Number, default: 0 },
       contingencyPct: { type: Number, default: 0 },

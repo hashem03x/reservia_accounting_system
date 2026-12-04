@@ -95,7 +95,8 @@ export type PricingLevers = {
   salesBonusPct: number;
   engineeringIncentivePct: number;
   categoryAdditionPct: number;
-  discountPct: number;
+  discountPct: number; // customer discount - the only one a Sales/BDM role ever sets
+  supplierDiscountPct: number; // negotiated with the supplier, reduces COGS first - never shown to the customer
 };
 
 // Deal Engine Changes Required Rev 02, R6/R7 - a null limit means "not yet set" (the MD has not
@@ -186,6 +187,19 @@ export type BoqLine = {
   // Part A3: per-line category addition / discount (fractions) and the selling figures (selling roles only).
   categoryAdditionPct?: number | null;
   discountPct?: number | null;
+  // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing") - negotiated with the supplier, taken
+  // before category addition/discount/markup. Selling-tier visibility (same as margin - never the
+  // Technical Engineer, never a customer document). `unitPrice`/`total` keep their existing meaning
+  // (the list cost, L) for every reader that already used them (ERP, exports, orderedQty);
+  // `listUnitPrice`/`listTotal` are the same figures under explicit names for this column, and
+  // `netUnitPrice`/`netTotal` are the new N - the figure used throughout the rest of the stack.
+  supplierDiscountPct?: number | null;
+  supplierDiscountAmt?: number | null;
+  supplierDiscountSource?: "override" | "quote" | null;
+  listUnitPrice?: number | null;
+  listTotal?: number | null;
+  netUnitPrice?: number | null;
+  netTotal?: number | null;
   // 1 Dec 2026: the BOQ-tab line this line was built from, and whether the placeholder line's item was picked.
   manualLineId?: string | null;
   itemPicked?: boolean;
@@ -333,6 +347,11 @@ export type CommercialPricing = {
   ebitdaPctOfGp?: number | null;
   ebitdaPctOfNet?: number | null;
   cogs: number | null;
+  /** Gross list cost before the supplier discount - reporting-only; null on a revision priced before this field existed. */
+  listCogs?: number | null;
+  /** Effective (uniform-or-weighted) supplier discount %, and the amount it removed from the gross list cost. COGS above is already net. */
+  supplierDiscountPct?: number | null;
+  supplierDiscountAmt?: number | null;
   overheadPct: number; overheadAmt: number;
   contingencyPct: number; contingencyAmt: number;
   profitPct: number; profitAmt: number;

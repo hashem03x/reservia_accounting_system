@@ -65,6 +65,14 @@ async function findCogsAccountByName(name, session) {
  * - Profit and category addition are explicitly NOT cost (W11) - never included here.
  * @returns {{lines: {account, amount}[], warnings: string[]}}
  */
+// 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): the ERP must consume N (the NET cost, after
+// any supplier discount), never the list cost - `netTotal`/`netUnitPrice` are the new fields that
+// carry it. Falls back to `total`/`unitPrice` for a line calculated before this feature existed
+// (netTotal absent) - for those, total already IS the (undiscounted) cost, so the fallback is exact,
+// not an approximation. Never reads list/net twice: a line with a real netTotal uses ONLY that.
+const netLineTotal = l => (typeof l.netTotal === 'number' ? l.netTotal : l.total);
+const netLineUnitPrice = l => (typeof l.netUnitPrice === 'number' ? l.netUnitPrice : l.unitPrice);
+
 async function buildAverageCostLines(revision, config, session) {
   const warnings = [];
   const lines = [];
@@ -104,12 +112,12 @@ async function buildAverageCostLines(revision, config, session) {
   for (const l of revision.boqLines || []) {
     const hit = BOQ_GROUP_TO_ACCOUNT_NAME.find(([rx]) => rx.test(l.component));
     if (hit) continue; // handled below by exact name
-    rawMaterialsTotal += l.total || 0;
+    rawMaterialsTotal += netLineTotal(l) || 0;
   }
   await add('Raw Materials', rawMaterialsTotal);
 
   for (const [rx, accountName] of BOQ_GROUP_TO_ACCOUNT_NAME) {
-    const total = (revision.boqLines || []).filter(l => rx.test(l.component)).reduce((s, l) => s + (l.total || 0), 0);
+    const total = (revision.boqLines || []).filter(l => rx.test(l.component)).reduce((s, l) => s + (netLineTotal(l) || 0), 0);
     // eslint-disable-next-line no-await-in-loop
     await add(accountName, total);
   }
@@ -150,7 +158,8 @@ async function buildErpBoqLines(boqLines, session) {
   const context = await loadMatchingContext(boqLines, session);
 
   for (const l of boqLines || []) {
-    if (!(l.total > 0) || !(l.qty > 0)) continue; // unpriced/zero-qty lines have nothing to compare
+    const lineTotal = netLineTotal(l);
+    if (!(lineTotal > 0) || !(l.qty > 0)) continue; // unpriced/zero-qty lines have nothing to compare
 
     const { product: match, ambiguous, reason } = matchLineToProduct(l, context);
 
@@ -171,11 +180,11 @@ async function buildErpBoqLines(boqLines, session) {
     const existing = byProduct.get(id);
     if (existing) {
       existing.quantity += l.qty;
-      existing.total += l.total;
+      existing.total += lineTotal;
       existing.unitPrice = round2(existing.total / existing.quantity);
       existing.notes = [existing.notes, l.description].filter(Boolean).join('; ') || null;
     } else {
-      byProduct.set(id, { product: match._id, quantity: l.qty, total: l.total, unit: l.unit || null, unitPrice: l.unitPrice || 0, currency: 'EGP', notes: l.description || null });
+      byProduct.set(id, { product: match._id, quantity: l.qty, total: lineTotal, unit: l.unit || null, unitPrice: netLineUnitPrice(l) || 0, currency: 'EGP', notes: l.description || null });
     }
   }
   const lines = [...byProduct.values()].map(({ total, ...line }) => line);

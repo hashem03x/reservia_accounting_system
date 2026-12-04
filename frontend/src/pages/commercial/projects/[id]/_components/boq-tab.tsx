@@ -60,8 +60,13 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const showMarkup = canView(markup);
   const canSetMarkup = canEdit(markup);
   const selling = canView(projectTabAccess(roles, "boqSelling"));
+  // 4 Dec 2026: supplier discount is held to the SAME boundary as selling price/margin above - never
+  // the Technical Engineer, and editable by the MD only (boqSelling's own edit level), not the wider
+  // boqMarkup list category addition/discount use.
+  const canViewSupplierDiscount = selling;
+  const canEditSupplierDiscount = canEdit(projectTabAccess(roles, "boqSelling"));
   // Edited values in PERCENT (the API takes fractions).
-  const [linePct, setLinePct] = useState<Record<string, { categoryAdditionPct?: number; discountPct?: number }>>({});
+  const [linePct, setLinePct] = useState<Record<string, { categoryAdditionPct?: number; discountPct?: number; supplierDiscountPct?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
 
   // Feature 2 - the Approved/Conditional supplier list to pick a procurement vendor from.
@@ -142,7 +147,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
     });
   }
 
-  function setPct(component: string, field: "categoryAdditionPct" | "discountPct", value: number | string) {
+  type PctField = "categoryAdditionPct" | "discountPct" | "supplierDiscountPct";
+  function setPct(component: string, field: PctField, value: number | string) {
     setLinePct((prev) => ({ ...prev, [component]: { ...prev[component], [field]: value === "" ? undefined : Number(value) } }));
   }
   // Part A3: re-prices the revision in place (costs kept) and resets its sign-offs.
@@ -152,6 +158,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         component,
         ...(v.categoryAdditionPct !== undefined ? { categoryAdditionPct: v.categoryAdditionPct / 100 } : {}),
         ...(v.discountPct !== undefined ? { discountPct: v.discountPct / 100 } : {}),
+        ...(v.supplierDiscountPct !== undefined ? { supplierDiscountPct: v.supplierDiscountPct / 100 } : {}),
       }))
       .filter((l) => Object.keys(l).length > 1);
     if (!lines.length) return;
@@ -167,34 +174,60 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       }
     });
   }
-  const pctValue = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") => {
+  const pctValue = (line: BoqLine, field: PctField) => {
     const edited = linePct[line.component]?.[field];
     if (edited !== undefined) return edited;
     const stored = line[field];
     return typeof stored === "number" ? Math.round(stored * 10000) / 100 : "";
   };
 
-  // 1 Dec 2026: unsaved category addition / discount edits. The selling columns show the FINAL prices
-  // (after both) - for an edited line, a preview of what saving will store (the stored price re-scaled by
-  // the new percentages, exactly the server formula), marked "unsaved" so a stale price is never shown
-  // as final. Recalculating / refreshing / saving overrides is held until the edits are saved or discarded
-  // (they would otherwise be dropped silently and the discount would look lost).
+  // 1 Dec 2026: unsaved category addition / discount edits (4 Dec 2026: + supplier discount). The
+  // selling columns show the FINAL prices (after all three) - for an edited line, a preview of what
+  // saving will store (the stored price re-scaled by the new percentages, exactly the server
+  // formula), marked "unsaved" so a stale price is never shown as final. Recalculating / refreshing /
+  // saving overrides is held until the edits are saved or discarded (they would otherwise be dropped
+  // silently and the discount would look lost).
   const pricingDirty = Object.keys(linePct).length > 0;
-  const storedPct = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") =>
-    typeof line[field] === "number" ? (line[field] as number) : field === "categoryAdditionPct" ? revision.pricing?.categoryAdditionPct ?? 0 : revision.pricing?.discountPct ?? 0;
-  const editedPct = (line: BoqLine, field: "categoryAdditionPct" | "discountPct") => {
+  const storedPct = (line: BoqLine, field: PctField) =>
+    typeof line[field] === "number"
+      ? (line[field] as number)
+      : field === "categoryAdditionPct"
+        ? revision.pricing?.categoryAdditionPct ?? 0
+        : field === "discountPct"
+          ? revision.pricing?.discountPct ?? 0
+          : revision.pricing?.supplierDiscountPct ?? 0;
+  const editedPct = (line: BoqLine, field: PctField) => {
     const e = linePct[line.component]?.[field];
     return e !== undefined && Number.isFinite(e) ? e / 100 : storedPct(line, field);
   };
-  // Final Line Total = line total + category addition - discount, both on the line total (no markup) - the
-  // server's stored value, or the same rule on an unsaved percentage edit.
+  // Net cost N = list cost x (1 - supplier discount) - the ONE basis category addition, customer
+  // discount and markup all use from here on (4 Dec 2026, "Supplier Discount & Net COGS Pricing").
+  // `listTotal` is the same figure `total` already was before this feature (list cost, unchanged);
+  // falls back to `total` for a line calculated before netTotal existed (where total already IS net).
+  function netCostOf(line: BoqLine): number | null {
+    const list = typeof line.listTotal === "number" ? line.listTotal : line.total;
+    if (typeof list !== "number") return null;
+    const sd = editedPct(line, "supplierDiscountPct");
+    const edited = !!linePct[line.component] && Math.abs(sd - storedPct(line, "supplierDiscountPct")) > 1e-12;
+    if (!edited && typeof line.netTotal === "number") return line.netTotal;
+    return list * (1 - sd);
+  }
+  // Final Line Total = NET cost + category addition - discount, both on the NET cost (no markup) -
+  // the server's stored value, or the same rule on an unsaved percentage edit (category addition,
+  // customer discount, OR supplier discount - any of the three can move this preview).
   function finalOf(line: BoqLine): { total: number | null; preview: boolean } {
-    if (typeof line.total !== "number") return { total: null, preview: false };
+    const net = netCostOf(line);
+    if (net == null) return { total: null, preview: false };
     const ca = editedPct(line, "categoryAdditionPct");
     const d = editedPct(line, "discountPct");
-    const preview = !!linePct[line.component] && (Math.abs(ca - storedPct(line, "categoryAdditionPct")) > 1e-12 || Math.abs(d - storedPct(line, "discountPct")) > 1e-12);
+    const sd = editedPct(line, "supplierDiscountPct");
+    const preview =
+      !!linePct[line.component] &&
+      (Math.abs(ca - storedPct(line, "categoryAdditionPct")) > 1e-12 ||
+        Math.abs(d - storedPct(line, "discountPct")) > 1e-12 ||
+        Math.abs(sd - storedPct(line, "supplierDiscountPct")) > 1e-12);
     if (!preview && typeof line.finalLineTotal === "number") return { total: line.finalLineTotal, preview: false };
-    return { total: line.total * (1 + ca - d), preview };
+    return { total: net * (1 + ca - d), preview };
   }
   const finalSum = revision.boqLines.reduce((t, l) => t + (finalOf(l).total ?? 0), 0);
   // 1 Dec 2026 (requirement 6): lines added on the BOQ tab, and the DC Circuit Breaker's Price Book item.
@@ -392,14 +425,26 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               <Table.Th>{translate("Unit", "الوحدة")}</Table.Th>
               {costs && <Table.Th>{translate("Best price", "أفضل سعر")}</Table.Th>}
               {costs && <Table.Th>{translate("Selected supplier", "المورد المختار")}</Table.Th>}
-              {costs && <Table.Th className="text-right">{translate("Unit price", "سعر الوحدة")}</Table.Th>}
-              {costs && <Table.Th className="text-right">{translate("Line total", "إجمالي البند")}</Table.Th>}
+              {costs && <Table.Th className="text-right">{translate("List unit price", "سعر الوحدة (القائمة)")}</Table.Th>}
+              {costs && <Table.Th className="text-right">{translate("List cost", "تكلفة القائمة")}</Table.Th>}
+              {canViewSupplierDiscount && (
+                <Table.Th className="text-right">
+                  {translate("Supplier discount %", "خصم المورد %")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("negotiated with the supplier - never shown to the customer", "متفاوض عليه مع المورد - لا يُعرض للعميل أبداً")}</div>
+                </Table.Th>
+              )}
+              {costs && (
+                <Table.Th className="text-right">
+                  {translate("Net unit cost", "التكلفة الصافية للوحدة")}
+                  <div className="text-[10px] font-normal text-gray-500">{translate("list price after the supplier discount - the real cost from here on", "سعر القائمة بعد خصم المورد - التكلفة الفعلية من هنا")}</div>
+                </Table.Th>
+              )}
               {showMarkup && <Table.Th className="text-right">{translate("Category addition %", "إضافة الفئة %")}</Table.Th>}
               {showMarkup && <Table.Th className="text-right">{translate("Discount %", "الخصم %")}</Table.Th>}
               {costs && (
                 <Table.Th className="text-right">
                   {translate("Final Line Total", "الإجمالي النهائي للبند")}
-                  <div className="text-[10px] font-normal text-gray-500">{translate("line total + category addition - discount", "إجمالي البند + إضافة الفئة - الخصم")}</div>
+                  <div className="text-[10px] font-normal text-gray-500">{translate("net cost + category addition - discount", "التكلفة الصافية + إضافة الفئة - الخصم")}</div>
                 </Table.Th>
               )}
               <Table.Th>{translate("Procurement", "التوريد")}</Table.Th>
@@ -575,7 +620,28 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   )}
                   {costs && (
                     <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-total">
-                      {line.total == null ? <span className="text-xs font-normal text-red-600">{translate("No price", "بدون سعر")}</span> : money(line.total, project.currency)}
+                      {line.total == null ? <span className="text-xs font-normal text-red-600">{translate("No price", "بدون سعر")}</span> : money(line.listTotal ?? line.total, project.currency)}
+                    </Table.Td>
+                  )}
+                  {canViewSupplierDiscount && (
+                    <Table.Td className="text-right align-top">
+                      <NumberInput
+                        size="xs"
+                        w={90}
+                        min={0}
+                        max={100}
+                        decimalScale={2}
+                        suffix="%"
+                        value={pctValue(line, "supplierDiscountPct")}
+                        onChange={(v) => setPct(line.component, "supplierDiscountPct", v)}
+                        disabled={!canEditSupplierDiscount || isLocked || line.total == null}
+                        data-testid="boq-line-supplier-discount"
+                      />
+                    </Table.Td>
+                  )}
+                  {costs && (
+                    <Table.Td className="text-right align-top font-medium tabular-nums" data-testid="boq-line-net-total">
+                      {netCostOf(line) == null ? <span className="text-xs font-normal text-red-600">{translate("No price", "بدون سعر")}</span> : money(netCostOf(line), project.currency)}
                     </Table.Td>
                   )}
                   {showMarkup && (
@@ -599,6 +665,10 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       )}
                     </Table.Td>
                   )}
+                  {/* 3 Dec 2026 (MD): the BOQ table itself has no selling columns - selling price/GP
+                      live on the MD's Pricing tab and the price summary panel below, never per-line
+                      here (see boq-line-pricing.test.tsx). The supplier-discount feature does not
+                      change that: no selling-price cell is added alongside Final Line Total. */}
 
                   <Table.Td className="align-top" data-testid="boq-line-procurement">
                     <div data-testid="boq-line-vendor">
@@ -649,6 +719,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                 <Table.Td className="text-right tabular-nums" data-testid="boq-total">
                   {money(revision.boqTotal, project.currency)}
                 </Table.Td>
+                {canViewSupplierDiscount && <Table.Td />}
+                <Table.Td />
                 {showMarkup && <Table.Td colSpan={2} />}
                 <Table.Td className={`text-right tabular-nums ${pricingDirty ? "text-amber-700" : ""}`} data-testid="boq-final-lines-total">
                   {money(finalSum, project.currency)}

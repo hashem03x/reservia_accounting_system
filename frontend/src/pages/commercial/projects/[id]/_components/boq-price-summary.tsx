@@ -19,7 +19,21 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
   const below = lines.filter((l) => l.belowCost);
   const money = (v: number | null | undefined) => formatAmount(typeof v === "number" ? Math.round(v * 100) / 100 : v, currency);
   const kwp = pricing.designKwp ? ` (${pricing.designKwp} kWp)` : "";
+  // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): Gross List Cost / Less Supplier Discount only
+  // show once there's a real supplier discount on this revision - a pre-feature revision has
+  // listCogs == null (same figure as cogs, nothing to break out) and is shown exactly as before.
+  const hasSupplierDiscount = typeof pricing.listCogs === "number" && typeof pricing.supplierDiscountAmt === "number" && pricing.supplierDiscountAmt > 1e-9;
   const rows: { key: string; label: string; value: string; strong?: boolean }[] = [
+    ...(hasSupplierDiscount
+      ? [
+          { key: "listCogs", label: translate("Gross list cost", "التكلفة الإجمالية (القائمة)"), value: money(pricing.listCogs) },
+          {
+            key: "supplierDiscount",
+            label: `${translate("Less supplier discount", "خصم المورد")} (${pct(pricing.supplierDiscountPct)})`,
+            value: `-${money(pricing.supplierDiscountAmt)}`,
+          },
+        ]
+      : []),
     { key: "cogs", label: translate("Cost of goods sold (COGS)", "تكلفة البضاعة المباعة"), value: money(pricing.cogs) },
     { key: "gp", label: `${translate("Gross profit", "إجمالي الربح")} (${pct(pricing.grossProfitPct)} ${translate("of net", "من الصافي")})`, value: money(pricing.grossProfit) },
     { key: "net", label: translate("Net price excl. VAT", "السعر الصافي بدون ضريبة"), value: money(pricing.netExclVat), strong: true },

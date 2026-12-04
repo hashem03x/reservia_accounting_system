@@ -42,7 +42,11 @@ const LEVERS: { key: keyof PricingLevers; en: string; ar: string; hint: string; 
   { key: "salesBonusPct", en: "Sales bonus", ar: "مكافأة المبيعات", hint: "% of the markup pool (v12 method)", gpHint: "% of GP (net - COGS)" },
   { key: "engineeringIncentivePct", en: "Engineering incentive", ar: "حافز الهندسة", hint: "% of the markup pool (v12 method)", gpHint: "% of GP (net - COGS)" },
   { key: "categoryAdditionPct", en: "Category addition", ar: "إضافة الفئة", hint: "% of the line cost (default per line)" },
-  { key: "discountPct", en: "Discount", ar: "الخصم", hint: "% of the line cost" },
+  { key: "discountPct", en: "Customer discount", ar: "خصم العميل", hint: "% of the NET line cost (after the supplier discount below)" },
+  // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing") - negotiated with the supplier, SEPARATE
+  // from the customer discount above: reduces COGS first (N = list cost x (1 - this %)); category
+  // addition, customer discount and markup are then all taken on N, never on the list cost.
+  { key: "supplierDiscountPct", en: "Supplier discount", ar: "خصم المورد", hint: "% of the list cost - reduces COGS first, before anything else" },
 ];
 
 type AuditRow = {

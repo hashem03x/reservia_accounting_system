@@ -39,7 +39,7 @@ test('getActiveConfig: a brand-new configuration has the real, already-agreed de
   // method with the document's initial levers - category addition 0% default per line (was 19%).
   assert.equal(config.salesLimits.categoryAdditionDefaultPct, 0, 'Config v13: category addition 0% default per line');
   assert.equal(config.pricingMethod, 'gp');
-  assert.deepEqual(config.levers, { overheadPct: 0.34, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.08, engineeringIncentivePct: 0.02, categoryAdditionPct: 0, discountPct: 0 });
+  assert.deepEqual(config.levers, { overheadPct: 0.34, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.08, engineeringIncentivePct: 0.02, categoryAdditionPct: 0, discountPct: 0, supplierDiscountPct: 0 });
   assert.equal(config.salesLimits.categoryAdditionMinPct, null, 'genuinely undecided - never a guessed number');
   assert.equal(config.salesLimits.categoryAdditionMaxPct, null, 'genuinely undecided - never a guessed number');
   assert.equal(config.salesLimits.concessionCeilingPct, null, 'genuinely undecided - never a guessed number');

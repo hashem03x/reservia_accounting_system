@@ -62,6 +62,9 @@ const BRIEF_DEFAULT_LEVERS = Object.freeze({
   engineeringIncentivePct: 0.05,
   categoryAdditionPct: 0.19,
   discountPct: 0,
+  // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing") - did not exist under the Rev03 brief; 0 is
+  // the only honest default for a lever this document never had.
+  supplierDiscountPct: 0,
 });
 
 const LEVER_KEYS = Object.keys(BRIEF_DEFAULT_LEVERS);
@@ -75,6 +78,7 @@ const V13_DEFAULT_LEVERS = Object.freeze({
   engineeringIncentivePct: 0.02,
   categoryAdditionPct: 0,
   discountPct: 0,
+  supplierDiscountPct: 0,
 });
 
 const PRICING_METHODS = ['pool', 'gp'];
@@ -114,28 +118,38 @@ function pricingLeversOf(pricing = {}) {
 }
 
 /**
- * Part A3 (30 Nov 2026) - per-line selling prices; 2 Dec 2026 - addition and discount on the line cost.
- * The markup build (overhead, contingency, profit on cost, then sales bonus and engineering incentive
- * on that pool) comes from the Pricing Configuration only and is the same factor for every line; each
- * line then carries its OWN category addition % and discount %, both taken on the line's ORIGINAL cost
- * (quantity x unit cost), additive:
- *   category addition  = line cost x category addition %
- *   discount           = line cost x discount %
- *   Final Line Total   = line cost + category addition - discount
- *   markup             = line cost x (markup factor - 1)
- *   line selling total = Final Line Total + markup     (unit selling price = line selling total / qty)
- * A line with a discount whose selling total falls below its cost is `belowCost` (MD sign-off).
- * Summed over the lines this is exactly priceCommercialRevision's stack, so with the same two
- * percentages on every line the result equals the revision-level calculation.
+ * Part A3 (30 Nov 2026) - per-line selling prices; 2 Dec 2026 - addition and discount on the line cost;
+ * 4 Dec 2026 (MD instruction, "Supplier Discount & Net COGS Pricing") - a SEPARATE supplier discount,
+ * taken first, before anything else: COGS and every downstream figure use the NET cost, never the
+ * original list cost.
+ *   List Cost (L)      = the line's original cost (qty x unit cost, i.e. the pre-existing `total` -
+ *                         unchanged meaning, now reported as `listCost` alongside the net figures)
+ *   supplier discount  = L x supplier discount %           (sd - negotiated with the supplier/vendor,
+ *                         NEVER the customer-facing discount below - see the module header)
+ *   Net Cost (N)       = L - supplier discount = L x (1 - sd)   ("Final Line Item Cost" from here on)
+ *   category addition  = N x category addition %
+ *   customer discount  = N x discount %                    (d - unchanged meaning/cap, now taken on N
+ *                         instead of L; this is the ONLY discount a Sales/BDM role ever sets)
+ *   Final Line Total   = N + category addition - customer discount
+ *   markup             = N x (markup factor - 1)
+ *   line selling total = Final Line Total + markup         (unit selling price = line selling total / qty)
+ * A line whose selling total falls below its NET cost is `belowCost` (MD sign-off) - a supplier
+ * discount can never itself create a below-cost line (it already reduced the cost side first).
+ * Summed over the lines this is exactly priceCommercialRevision's stack (COGS = sum of N), so with the
+ * same percentages on every line the result equals the revision-level calculation.
  *
- * @param {Array<{component, qty, unitPrice, total, categoryAdditionPct, discountPct}>} lines
- * @param {object} levers - the five policy levers (+ categoryAdditionPct/discountPct as defaults for a line without its own)
+ * @param {Array<{component, qty, unitPrice, total, categoryAdditionPct, discountPct, supplierDiscountPct}>} lines
+ * @param {object} levers - the five policy levers (+ categoryAdditionPct/discountPct/supplierDiscountPct
+ *   as defaults for a line without its own - supplierDiscountPct defaults to 0, never invented)
  */
 function priceLines(lines, levers = {}) {
   // 'pool' (v12): 1 + (OH + C + P)(1 + SB + EI); 'gp' (v13): 1 + (OH + C + P) / (1 - SB - EI).
   const markupFactor = 1 + markupMultiplier(levers, levers.pricingMethod);
   return (lines || []).map(l => {
-    const cost = typeof l.total === 'number' && Number.isFinite(l.total) ? l.total : 0;
+    const listCost = typeof l.total === 'number' && Number.isFinite(l.total) ? l.total : 0;
+    const sd = typeof l.supplierDiscountPct === 'number' ? l.supplierDiscountPct : levers.supplierDiscountPct || 0;
+    const cost = listCost * (1 - sd); // N - the net cost: COGS, category addition, discount, markup ALL use this from here on
+    const supplierDiscountAmt = listCost - cost;
     const ca = typeof l.categoryAdditionPct === 'number' ? l.categoryAdditionPct : levers.categoryAdditionPct || 0;
     const d = typeof l.discountPct === 'number' ? l.discountPct : levers.discountPct || 0;
     const base = cost * markupFactor;
@@ -149,8 +163,13 @@ function priceLines(lines, levers = {}) {
     const lineMargin = lineSellingTotal - cost;
     return {
       component: l.component,
+      listCost,
+      supplierDiscountPct: sd,
+      supplierDiscountAmt,
       categoryAdditionPct: ca,
       discountPct: d,
+      // `cost` keeps its pre-existing name/meaning for every caller that already reads it (it IS the
+      // line's cost, as always) - it is now the NET cost N, the one and only COGS figure from here on.
       cost,
       base,
       categoryAdditionAmt,
@@ -173,47 +192,65 @@ function priceLines(lines, levers = {}) {
 
 /**
  * @param {object} input
- * @param {number} input.cogs - materials + install + transport + travel/personnel (from the BOQ)
+ * @param {number} input.cogs - materials + install + transport + travel/personnel (from the BOQ) - the
+ *   LIST total when `lines` is also given (the lines' own net costs, after their supplier discount,
+ *   become the real COGS below; this scalar is then only the fallback used when no lines are given)
  * @param {number} [input.kWp] - DESIGN kWp, for the per-kWp figures; null-safe if not applicable
  * @param {number} input.vatPct - required; the caller resolves it for the project's country
- * @param {Array} [input.lines] - Part A3: the BOQ lines with their own category addition / discount;
- *   when given, those two amounts are the sums over the lines and the two percentages are reported as
- *   the effective (weighted) values. Without lines: the revision-level calculation, unchanged.
+ * @param {number} [input.supplierDiscountPct] - revision-level default (no lines, or a line without
+ *   its own value) - 0 unless the Pricing Configuration sets one. Never the customer-facing discount.
+ * @param {Array} [input.lines] - Part A3: the BOQ lines with their own category addition / discount /
+ *   supplier discount; when given, COGS becomes the sum of their NET costs (4 Dec 2026, "Supplier
+ *   Discount & Net COGS Pricing" - COGS must always use N, never the original list cost), and the
+ *   three percentages are reported as the effective (weighted) values. Without lines: the revision-
+ *   level calculation, unchanged except `cogs` is then assumed ALREADY net (the caller's job).
  */
 function priceCommercialRevision({
   cogs, kWp = null,
   overheadPct = 0, contingencyPct = 0, profitPct = 0,
   salesBonusPct = 0, engineeringIncentivePct = 0, categoryAdditionPct = 0,
-  discountPct = 0, vatPct, lines = null, pricingMethod = 'pool',
+  discountPct = 0, supplierDiscountPct = 0, vatPct, lines = null, pricingMethod = 'pool',
 }) {
   if (!(vatPct >= 0)) throw new Error('vatPct is required');
   const method = methodOf(pricingMethod);
   const levers = { overheadPct, contingencyPct, profitPct, salesBonusPct, engineeringIncentivePct, pricingMethod: method };
-  const overheadAmt = cogs * overheadPct;
-  const contingencyAmt = cogs * contingencyPct;
-  const profitAmt = cogs * profitPct; // brief 3.3: profit is taken on COGS, never on COGS + overhead + contingency
-  const poolAmt = overheadAmt + contingencyAmt + profitAmt;
-  const m = markupMultiplier(levers, method);
-  // The price before category addition and discount: COGS x (1 + m).
-  const basePrice = cogs * (1 + m);
   let categoryAdditionAmt;
   let discountAmt;
+  let listCogs = cogs;
+  let supplierDiscountAmt = 0;
   if (Array.isArray(lines) && lines.length) {
-    const priced = priceLines(lines, { ...levers, categoryAdditionPct, discountPct });
+    const priced = priceLines(lines, { ...levers, categoryAdditionPct, discountPct, supplierDiscountPct });
     categoryAdditionAmt = priced.reduce((s, l) => s + l.categoryAdditionAmt, 0);
     discountAmt = priced.reduce((s, l) => s + l.discountAmt, 0);
+    // COGS is the sum of the lines' NET costs (post supplier discount) - never the list total, even
+    // when a `cogs` scalar was also passed in (the engineering/BOQ builder's raw list sum): the lines
+    // are the authoritative, per-line-accurate figure once a supplier discount exists on any of them.
+    listCogs = priced.reduce((s, l) => s + l.listCost, 0);
+    cogs = priced.reduce((s, l) => s + l.cost, 0);
+    supplierDiscountAmt = listCogs - cogs;
     // Effective percentages over the whole BOQ (reporting, Sales-limit and concession checks): the
     // exact value when every costed line has the same one (no floating-point noise), else weighted by
-    // line cost - both percentages are percentages OF COST.
+    // line cost - all three percentages are percentages OF (the relevant) COST.
     const costed = priced.filter(l => l.cost);
     const uniform = key => (costed.length && costed.every(l => l[key] === costed[0][key]) ? costed[0][key] : null);
     categoryAdditionPct = uniform('categoryAdditionPct') ?? (cogs ? categoryAdditionAmt / cogs : categoryAdditionPct);
     discountPct = uniform('discountPct') ?? (cogs ? discountAmt / cogs : 0);
+    supplierDiscountPct = uniform('supplierDiscountPct') ?? (listCogs ? supplierDiscountAmt / listCogs : supplierDiscountPct);
   } else {
-    // Both on the original cost (COGS), before markup - never compounded.
+    // No lines: `cogs` is assumed ALREADY net (the caller's responsibility - e.g. a pre-net-COGS
+    // figure stored on an old revision). `listCogs` is reconstructed only for reporting.
     categoryAdditionAmt = cogs * categoryAdditionPct;
     discountAmt = cogs * discountPct;
+    listCogs = supplierDiscountPct < 1 ? cogs / (1 - supplierDiscountPct) : cogs;
+    supplierDiscountAmt = listCogs - cogs;
   }
+  const overheadAmt = cogs * overheadPct;
+  const contingencyAmt = cogs * contingencyPct;
+  const profitAmt = cogs * profitPct; // brief 3.3: profit is taken on (net) COGS, never on COGS + overhead + contingency
+  const poolAmt = overheadAmt + contingencyAmt + profitAmt;
+  const m = markupMultiplier(levers, method);
+  // The price before category addition and discount: (net) COGS x (1 + m).
+  const basePrice = cogs * (1 + m);
   const preDiscount = basePrice + categoryAdditionAmt;
   const netExclVat = preDiscount - discountAmt;
   const vatAmt = netExclVat * vatPct;
@@ -234,7 +271,12 @@ function priceCommercialRevision({
 
   return {
     pricingMethod: method, markupMultiplier: m,
-    cogs, overheadPct, overheadAmt, contingencyPct, contingencyAmt, profitPct, profitAmt, poolAmt,
+    // `cogs` is the NET figure (COGS must always use N, never the list cost) - `listCogs` is the
+    // gross/list total before any supplier discount, kept only for the "Gross List Cost" /
+    // "Less Supplier Discount" reporting rows; nothing downstream (GP, EBITDA, bonuses, VAT) ever
+    // reads listCogs - they all use the net `cogs`, exactly as before this feature existed.
+    cogs, listCogs, supplierDiscountPct, supplierDiscountAmt,
+    overheadPct, overheadAmt, contingencyPct, contingencyAmt, profitPct, profitAmt, poolAmt,
     salesBonusPct, salesBonusAmt, engineeringIncentivePct, engineeringIncentiveAmt, basePrice,
     categoryAdditionPct, categoryAdditionAmt, discountPct, discountAmt,
     // Sum of the BOQ Final Line Totals (cost + category addition - discount), before markup.
