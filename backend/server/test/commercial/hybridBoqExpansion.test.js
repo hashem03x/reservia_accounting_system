@@ -61,7 +61,9 @@ async function seed() {
   return {
     supA, supB,
     inverter: await material('Hybrid Inverter', 'Deye', 'SUN-12K-SG04LP3', 85000, { ratedKw: 12 }),
-    battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100 }),
+    // Deal Engine Change: Hybrid Sizing and Feasibility Rules (6 Dec 2026) - ratedDischargeKw and
+    // dodPct are the two new battery technical-data fields the sizing engine reads (hybridSizingEngine.js).
+    battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100, ratedDischargeKw: 5, dodPct: 80 }),
     module: await material('PV Modules', 'Jinko', 'JKM575N', 6000, { pmaxW: 575, isc: 13.98, imp: 13.5, vmp: 42.6, voc: 51.1 }),
     dc4: await material('DC Cable', 'HIS', 'PV1-F 4mm2', 60, { sizeMm2: 4 }, { unit: 'm', spec: '4mm2', supplierPrices: [offer(supA, 55), offer(supB, 52)] }),
     dc6: await material('DC Cable', 'HIS', 'PV1-F 6mm2', 80, { sizeMm2: 6 }, { unit: 'm', spec: '6mm2' }),
@@ -71,8 +73,15 @@ async function seed() {
   };
 }
 
+// Deal Engine Change: Hybrid Sizing and Feasibility Rules (6 Dec 2026) - hybridInverterQty/
+// batteryQty/pvModuleQty are no longer typed inputs: the sizing engine computes all three from the
+// mandatory engineering inputs below (criticalLoadKw drives the inverter minimum and the battery
+// usable/nameplate capacity; dailyEnergyKwh/nightSharePct/yield drive the PV target). Chosen so the
+// 12 kW inverter still needs exactly 1 unit (minKw = 9 x 1.25 = 11.25 <= 12).
 const fullInput = pb => ({
-  hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 3, pvModuleKey: pb.module.key, pvModuleQty: 20,
+  hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key, pvModuleKey: pb.module.key,
+  dailyEnergyKwh: 100, peakLoadKw: 15, dataSource: 'Bills', criticalLoadKw: 9, nightSharePct: 30, siteType: 'Commercial site',
+  dieselPriceEgpPerLitre: 20, generatorLitresPerKwh: 0.3, generatorSizeKva: 20, availableAreaM2: 1000,
   structureType: 'Rooftop', modulesPerString: 10, acPhases: 3, acLengthM: 20, siteCrew: 2, siteDays: 3, dcProtectionPrice: 2500,
 });
 const build = (pb, input, extra = {}) => boqService.buildBoq({ category: 'Hybrid', engineeringInput: input, country: 'Egypt', region: REGION, ...extra });
@@ -90,8 +99,15 @@ test('the Hybrid BOQ is complete: picks + PV side (On-Grid and Off-Grid items) +
   ]);
   assert.equal(new Set(names).size, names.length, 'no duplicate lines');
   const L = byName(built.lines);
-  const kWp = 11.5; // 20 x 575 W
+  // Deal Engine Change: Hybrid Sizing and Feasibility Rules (6 Dec 2026) - the PV module count (and
+  // therefore kWp) is now COMPUTED from the mandatory engineering inputs (dailyEnergyKwh 100,
+  // nightSharePct 30, criticalLoadKw 9 -> backup 4h -> usable 36 kWh, yield 4.75 default) rather than
+  // a typed pvModuleQty: daytime 70 + usable 36 = 106 kWh target / 4.75 = 22.32 kWp -> ceil(22315/575)
+  // = 39 modules -> 39 x 575 W = 22.425 kWp. Verified against hybridSizingEngine.test.js's own unit
+  // tests of the same formulas - not re-derived independently here.
+  const kWp = 22.425;
   assert.equal(built.kWp, kWp);
+  assert.equal(L['Solar PV Modules'].qty, 39);
   // PV side, from the module and the Rates matrix (8 m/kWp route, Rooftop rate).
   assert.equal(L['DC Solar Cable'].qty, Math.ceil(kWp * 8));
   assert.match(L['DC Solar Cable'].description, /4 mm2/, 'Isc 13.98 A x 1.25 -> 4 mm2');
@@ -100,7 +116,7 @@ test('the Hybrid BOQ is complete: picks + PV side (On-Grid and Off-Grid items) +
   assert.equal(L['DC Solar Cable'].materialItemKey, pb.dc4.key);
   assert.equal(L['Mounting Structure'].qty, kWp);
   assert.equal(L['Mounting Structure'].unitPrice, onGridCatalog.MOUNTING_STRUCTURE_RATES.Rooftop);
-  assert.equal(L['MC4 Connectors'].qty, 2 * 2 + 4, '20 modules / 10 per string = 2 strings -> strings x 2 + 4');
+  assert.equal(L['MC4 Connectors'].qty, Math.ceil(39 / 10) * 2 + 4, '39 modules / 10 per string = 4 strings -> strings x 2 + 4');
   // AC side - 12 kW three-phase: 17.7 A x 1.25 = 22.1 A -> the 25 A breaker; one circuit.
   assert.equal(L['AC Circuit Breaker'].qty, 1);
   assert.match(L['AC Circuit Breaker'].description, /^25 A/);
@@ -128,19 +144,33 @@ test('the Hybrid BOQ is complete: picks + PV side (On-Grid and Off-Grid items) +
   assert.equal(built.boqTotal, built.lines.reduce((s, l) => s + (l.total || 0), 0));
 });
 
-test('quantities follow the engineering inputs (no default quantities): PV count, inverter count, strings', async () => {
+test('quantities follow the ENGINEERING inputs, never a typed override (Hybrid Sizing and Feasibility Rules, 6 Dec 2026): a bigger critical load and daily energy use size a bigger inverter, battery and PV array, and the PV-dependent BOQ lines scale with the resulting kWp', async () => {
   const pb = await seed();
-  const big = byName((await build(pb, { ...fullInput(pb), pvModuleQty: 40, hybridInverterQty: 2, modulesPerString: 10 })).lines);
-  assert.equal(big['DC Solar Cable'].qty, Math.ceil(23 * 8));
-  assert.equal(big['Mounting Structure'].qty, 23);
-  assert.equal(big['MC4 Connectors'].qty, 4 * 2 + 4);
-  assert.equal(big['AC Circuit Breaker'].qty, 2, 'one breaker per inverter circuit');
-  assert.equal(big.Earthing.qty, 23);
-  const one = byName((await build(pb, fullInput(pb))).lines);
-  assert.equal(big['AC Cable'].qty, one['AC Cable'].qty * 2, 'AC cable per inverter circuit');
+  // criticalLoadKw 15 -> min inverter 18.75 kW -> 2 x 12kW units (was 1 at criticalLoadKw 9).
+  // dailyEnergyKwh 200 (vs 100) -> a materially bigger PV target and kWp.
+  const bigInput = { ...fullInput(pb), criticalLoadKw: 15, dailyEnergyKwh: 200 };
+  const bigBuilt = await build(pb, bigInput);
+  const big = byName(bigBuilt.lines);
+  const hs = bigBuilt.engineeringResult.hybridSizing;
+  assert.equal(hs.inverter.minKw, 18.8, '15 x 1.25 = 18.75, displayed rounded to 1dp (18.8) - same convention as the rest of hybridSizing');
+  const invQty = big['Hybrid Inverter'].qty;
+  assert.equal(invQty, 2, 'minimum 18.75 kW needs two 12 kW units, not the typed "hybridInverterQty" (which no longer exists as an input)');
+  assert.equal(big['AC Circuit Breaker'].qty, invQty, 'one breaker per inverter circuit, following the COMPUTED inverter count');
+  const kWp = bigBuilt.kWp;
+  assert.ok(kWp > 22.425, `a bigger dailyEnergyKwh must size a bigger PV array than the base case (22.425 kWp) - got ${kWp}`);
+  assert.equal(big['DC Solar Cable'].qty, Math.ceil(kWp * 8));
+  assert.equal(big['Mounting Structure'].qty, kWp);
+  assert.equal(big.Earthing.qty, kWp);
+  const strings = Math.ceil(big['Solar PV Modules'].qty / 10); // modulesPerString: 10
+  assert.equal(big['MC4 Connectors'].qty, strings * 2 + 4);
+
+  const base = byName((await build(pb, fullInput(pb))).lines);
+  assert.equal(base['AC Circuit Breaker'].qty, 1, 'the base case (criticalLoadKw 9) still needs only one inverter unit');
+  assert.equal(big['AC Cable'].qty, base['AC Cable'].qty * 2, 'AC cable per inverter circuit scales with the computed inverter count');
   // With the Pricing Configuration's "module pairs" MC4 rule, the strings are not needed.
-  const pairs = byName((await build(pb, { ...fullInput(pb), modulesPerString: null }, { engineSettings: { mc4: { rule: 'modulePairs', unitPriceEgp: 30 } } })).lines);
-  assert.equal(pairs['MC4 Connectors'].qty, 10);
+  const pairsBuilt = await build(pb, { ...fullInput(pb), modulesPerString: null }, { engineSettings: { mc4: { rule: 'modulePairs', unitPriceEgp: 30 } } });
+  const pairs = byName(pairsBuilt.lines);
+  assert.equal(pairs['MC4 Connectors'].qty, Math.ceil(pairsBuilt.engineeringResult.pv.qty / 2));
   assert.equal(pairs['MC4 Connectors'].unitPrice, 30);
 });
 

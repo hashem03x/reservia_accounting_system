@@ -17,6 +17,8 @@ const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
 const pricingService = require('./commercialPricingService');
 const { applyManualAndPickedLines } = require('./boqManualLines');
+const hybridSizing = require('./hybridSizingEngine');
+const hybridSizingConfig = require('./hybridSizingConfigService');
 
 // Reservia Commercial - orchestrates "which engine(s) does this project category need, and how
 // do their outputs become one priced BOQ." Pulls prices/specs from the live Price Book
@@ -274,6 +276,38 @@ function computeFeasibility({ category, engineeringInput = {}, pricing, boqTotal
       }),
     };
   }
+  if (category === 'Hybrid' && engineeringResult?.hybridSizing) {
+    // Deal Engine Change: Hybrid Sizing and Feasibility Rules (6 Dec 2026) - the FULL feasibility
+    // gate, completed now that the revision's priced CAPEX (incl. VAT) is known. Area fit and DC/AC
+    // ratio were already computed at BOQ-build time (runHybrid) and are carried forward UNCHANGED
+    // here - only the payback leg (which needs pricing) is computed in this call, through the SAME
+    // hybridSizingEngine.feasibilityGate/simplePaybackYears functions, never a second formula.
+    const hs = engineeringResult.hybridSizing;
+    const ei = engineeringInput || {};
+    const generatorLitresPerKwh = ei.generatorLitresPerKwh > 0 ? ei.generatorLitresPerKwh : null;
+    const dailyEnergyKwh = hs.inputs?.dailyEnergyKwh;
+    const dieselLitresAvoidedPerYear = generatorLitresPerKwh && dailyEnergyKwh > 0 ? generatorLitresPerKwh * dailyEnergyKwh * 365 : 0;
+    const payback = hybridSizing.simplePaybackYears({
+      capexInclVat: pricing.grossInclVat, dieselLitresAvoidedPerYear,
+      dieselPriceEgpPerLitre: hs.inputs?.dieselPriceEgpPerLitre || 0,
+      gridKwhAvoidedPerYear: ei.gridKwhAvoidedPerYear || 0, gridTariffEgpPerKwh: ei.gridTariffEgpPerKwh || 0,
+    });
+    const rules = hs.rules || hybridSizing.DEFAULT_RULES;
+    const gate = hybridSizing.feasibilityGate({ fitsArea: hs.pv.fitsArea, areaShortfallKwp: hs.pv.areaShortfallKwp, dcAcRatio: hs.pv.dcAcRatio, paybackYears: payback.years, rules });
+    return {
+      feasibility: {
+        type: 'hybrid',
+        status: gate.status, reasons: gate.reasons,
+        payback: {
+          years: payback.years != null ? Math.round(payback.years * 100) / 100 : null, annualSavings: Math.round(payback.annualSavings * 100) / 100, reason: payback.reason,
+          marketBenchmark: { meanYears: rules.marketBenchmarkMeanYears, minYears: rules.marketBenchmarkMinYears, maxYears: rules.marketBenchmarkMaxYears },
+        },
+        pv: hs.pv, battery: hs.battery, inverter: hs.inverter, generatorRetained: hs.generatorRetained,
+        capexInclVat: pricing.grossInclVat,
+      },
+      dieselComparison: null,
+    };
+  }
   return { feasibility: null, dieselComparison: null };
 }
 
@@ -509,24 +543,90 @@ function positiveQty(v) {
 }
 const round2 = n => Math.round(n * 100) / 100;
 
+// Deal Engine Change: Hybrid Sizing and Feasibility Rules, approved by the MD on 6 Dec 2026 (rule-set
+// version 1, hybridSizingEngine.js). Section 13's mandatory engineering inputs - missing ANY of
+// these blocks the calculation, naming the exact field (same validation experience as the AC cable
+// inputs already do below). `peakLoadKw` and `dataSource` are captured for the record (the approved
+// document lists them as mandatory inputs) even though no approved formula consumes them yet.
+const HYBRID_REQUIRED_INPUTS = [
+  { field: 'dailyEnergyKwh', label: 'Daily energy use (kWh)' },
+  { field: 'peakLoadKw', label: 'Peak load (kW)' },
+  { field: 'dataSource', label: 'Source of daily energy and load data (Bills, Diesel records or Load log)', enum: hybridSizing.DATA_SOURCES },
+  { field: 'criticalLoadKw', label: 'Critical load (kW)' },
+  { field: 'nightSharePct', label: 'Night share of load (%)', max: 100 },
+  { field: 'siteType', label: 'Site type (Commercial site or Remote camp)', enum: hybridSizing.SITE_TYPES },
+  { field: 'dieselPriceEgpPerLitre', label: 'Diesel price per litre' },
+  { field: 'generatorLitresPerKwh', label: 'Generator litres per kWh (from generator records)' },
+  { field: 'generatorSizeKva', label: 'Generator size (kVA)' },
+  { field: 'availableAreaM2', label: 'Available roof or ground area (m2)' },
+];
+function assertHybridInputs(ei) {
+  for (const r of HYBRID_REQUIRED_INPUTS) {
+    const v = ei[r.field];
+    if (r.enum) {
+      if (!r.enum.includes(v)) throw new ApiError(`${r.label} is required and must be one of: ${r.enum.join(', ')}.`, 400);
+      continue;
+    }
+    const n = positiveQty(v);
+    if (n == null || (r.max != null && n > r.max)) throw new ApiError(`${r.label} is required (a positive number${r.max != null ? ` up to ${r.max}` : ''}).`, 400);
+  }
+  // Backup hours (section 14.A): optional override of the site-type default - but an override needs
+  // a reason (the original default and the override are both kept, never silently swapped).
+  if (ei.backupHours != null && positiveQty(ei.backupHours) == null) throw new ApiError('Backup hours must be a positive number when overriding the default.', 400);
+}
+
 async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null }) {
   const ei = engineeringInput || {};
+  assertHybridInputs(ei);
+  const rules = await hybridSizingConfig.activeRules();
+  const defaultBackup = hybridSizing.defaultBackupHours(ei.siteType, rules);
+  const backupHoursOverridden = ei.backupHours != null && positiveQty(ei.backupHours) !== defaultBackup;
+  if (backupHoursOverridden && !String(ei.backupHoursOverrideReason || '').trim()) {
+    throw new ApiError(`Backup hours were overridden from the ${ei.siteType} default (${defaultBackup}h) to ${ei.backupHours}h - give a reason for the override.`, 400);
+  }
+  const usableKwh = hybridSizing.batteryUsableCapacityKwh({ criticalLoadKw: Number(ei.criticalLoadKw), backupHours: positiveQty(ei.backupHours) || defaultBackup });
+
   const picks = [];
   const picked = {};
   for (const pick of HYBRID_PICKS) {
     const key = ei[pick.keyField];
     if (!key) {
-      if (pick.required) throw new ApiError(`Select the ${pick.label} from the Price Book (Hybrid has no automatic sizing yet).`, 400);
+      if (pick.required) throw new ApiError(`Select the ${pick.label} from the Price Book - its quantity is sized automatically from the approved Hybrid rules.`, 400);
       continue;
     }
-    const qty = positiveQty(ei[pick.qtyField]);
-    if (qty == null) throw new ApiError(`Enter the ${pick.label} quantity (a number above 0).`, 400);
     const item = await priceBook.getItemByKey(key);
     if (!pick.categories.includes(item.category)) throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a ${pick.label}.`, 400);
     if (!(typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0)) {
       throw new ApiError(`Price Book item "${item.key}" (${pick.label}) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
     }
-    picked[pick.component] = { item, qty };
+
+    let qty;
+    let dod = null;
+    if (pick.component === 'Lithium Battery') {
+      const capacityKwh = (item.attrs?.voltageV ?? item.n1) > 0 && (item.attrs?.capacityAh ?? item.n2) > 0 ? ((item.attrs?.voltageV ?? item.n1) * (item.attrs?.capacityAh ?? item.n2)) / 1000 : null;
+      const ratedDischargeKw = item.attrs?.ratedDischargeKw ?? null;
+      dod = hybridSizing.resolveDodPct(item.attrs?.dodPct, rules);
+      const nameplateKwh = hybridSizing.batteryNameplateCapacityKwh({ usableKwh, dodPct: dod.dodPct });
+      if (!(capacityKwh > 0) || !(ratedDischargeKw > 0)) {
+        throw new ApiError(`Price Book item "${item.key}" (lithium battery) is missing its capacity (voltage x Ah) or rated discharge power (kW) in its technical data - complete it before calculating. A missing value is never taken as 0 or ignored.`, 400);
+      }
+      const selected = hybridSizing.selectBattery({ candidates: [{ key: item.key, unitPrice: item.unitPrice, capacityKwh, ratedDischargeKw }], nameplateKwh, criticalLoadKw: Number(ei.criticalLoadKw) });
+      if (!selected) throw new ApiError(`Price Book item "${item.key}" (lithium battery) cannot meet the ${ei.criticalLoadKw} kW critical load discharge requirement at any quantity - its rated discharge power is too low. Choose a different battery.`, 400);
+      qty = selected.qty;
+    } else if (pick.component === 'Hybrid Inverter') {
+      const ratedKw = item.attrs?.ratedKw ?? item.n1 ?? null;
+      const minKw = hybridSizing.minHybridInverterKw({ criticalLoadKw: Number(ei.criticalLoadKw), rules });
+      if (!(ratedKw > 0)) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) has no rated AC power (kW) in its technical data - complete it before calculating.`, 400);
+      const selected = hybridSizing.selectHybridInverter({ candidates: [{ key: item.key, unitPrice: item.unitPrice, ratedKw }], minKw });
+      if (!selected) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) is below the minimum required capacity (${minKw.toFixed(1)} kW = 1.25 x the ${ei.criticalLoadKw} kW critical load) even at a higher quantity. Choose a different inverter.`, 400);
+      qty = selected.qty;
+    } else {
+      // PV modules (optional pick): sized from the PV target below, once the inverter capacity (for
+      // the DC/AC allocation) is known - deferred to right after this loop, not computed here.
+      qty = positiveQty(ei[pick.qtyField]) || 1; // placeholder; replaced once the target PV kWp is known.
+    }
+
+    picked[pick.component] = { item, qty, dod };
     picks.push({
       component: pick.component, unit: item.unit || 'pcs', qty, unitPrice: item.unitPrice, total: qty * item.unitPrice,
       ...linePriceFields(item.priceInfo, item.key),
@@ -535,11 +635,38 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   }
   const inv = picked['Hybrid Inverter'];
   const bat = picked['Lithium Battery'];
-  const pv = picked['Solar PV Modules'];
-  const pmaxW = pv ? pv.item.attrs?.pmaxW || pv.item.n1 || null : null;
-  const pvKwp = pv && pmaxW > 0 ? Math.round(((pv.qty * pmaxW) / 1000) * 1000) / 1000 : null;
+  let pv = picked['Solar PV Modules'];
   const invKw = inv.item.attrs?.ratedKw ?? inv.item.n1 ?? null;
   const invQty = Math.round(inv.qty);
+
+  // ---- Hybrid Sizing and Feasibility Rules (approved 6 Dec 2026) - PV target, area cap and allocation.
+  const sizingSoFar = hybridSizing.sizeHybridSystem({
+    siteType: ei.siteType, dailyEnergyKwh: Number(ei.dailyEnergyKwh), peakLoadKw: Number(ei.peakLoadKw), criticalLoadKw: Number(ei.criticalLoadKw),
+    // The RAW battery attribute (never the already-resolved value) - resolveDodPct runs exactly once
+    // here so `fromBatteryData` genuinely reflects whether the battery's OWN technical data had it,
+    // not whether an earlier, already-defaulted number happened to look valid on a second pass.
+    backupHours: positiveQty(ei.backupHours), batteryDodPct: bat.item.attrs?.dodPct ?? null, nightSharePct: Number(ei.nightSharePct),
+    // A partial/hand-built engineSettings (missing .yield entirely) must fall back to the 4.75
+    // default, never throw - only a fully-merged engineSettings (dealEngineSettings.js's own
+    // getSettings(), what every real caller passes) has a resolvable yield table.
+    dailyYieldKwhPerKwpPerDay: ei.yieldKwhPerKwp > 0 ? Number(ei.yieldKwhPerKwp) : (engineSettings?.yield ? dealEngineSettings.resolveYield(engineSettings, region, null)?.kwhPerKwp : null) || 4.75,
+    availableAreaM2: Number(ei.availableAreaM2), m2PerKwp: ei.m2PerKwp > 0 ? Number(ei.m2PerKwp) : null,
+    selectedHybridInverterKw: invKw * invQty, rules,
+  });
+  // PV modules are sized to the HYBRID side's own allocation plus whatever goes to the on-grid side -
+  // i.e. the full achievable PV kWp (section 14.I) - never a typed quantity.
+  if (pv) {
+    const pmaxW = pv.item.attrs?.pmaxW || pv.item.n1 || null;
+    if (!(pmaxW > 0)) throw new ApiError(`Price Book item "${pv.item.key}" (PV module) has no rated power (Wp) in its technical data - complete it before calculating.`, 400);
+    const targetKwp = sizingSoFar.pv.achievableKwp;
+    const qty = Math.max(1, Math.ceil((targetKwp * 1000) / pmaxW));
+    pv = { ...pv, qty };
+    picked['Solar PV Modules'] = pv;
+    const idx = picks.findIndex(l => l.component === 'Solar PV Modules');
+    if (idx >= 0) picks[idx] = { ...picks[idx], qty, total: qty * picks[idx].unitPrice };
+  }
+  const pmaxW = pv ? pv.item.attrs?.pmaxW || pv.item.n1 || null : null;
+  const pvKwp = pv && pmaxW > 0 ? Math.round(((pv.qty * pmaxW) / 1000) * 1000) / 1000 : null;
 
   // Engineering inputs of the balance of system (all optional - a missing one lists its line instead).
   const acPhases = [1, 3].includes(Number(ei.acPhases)) ? Number(ei.acPhases) : null;
@@ -700,15 +827,38 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   const batteryAh = bat.item.attrs?.capacityAh ?? bat.item.n2 ?? null;
   return {
     engineeringResult: {
-      method: 'manual-selection',
-      sizingNote: 'The hybrid inverter, lithium battery and PV modules are selected manually (no approved Hybrid sizing rule). The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once); the balance of system is derived from the selections with the existing rules (Price Book, Rates matrix, Pricing Configuration, Off-Grid DC protection rate).',
+      method: 'hybrid-sizing-rules-v1',
+      sizingNote: 'The hybrid inverter, lithium battery and PV module MODELS are chosen from the Price Book; their QUANTITIES are sized automatically from the approved Hybrid Sizing and Feasibility Rules (6 Dec 2026, rule-set version 1). The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once); the balance of system is derived from the selections with the existing rules (Price Book, Rates matrix, Pricing Configuration, Off-Grid DC protection rate).',
       structure: Object.fromEntries(finalLines.map(l => [l.component, HYBRID_BOQ_STRUCTURE[l.component] || { engineer: true }])),
-      feasibilityNote: 'Feasibility (payback / savings) is not calculated for Hybrid systems until the Hybrid rules are approved.',
+      feasibilityNote: 'Simple payback needs the revision\'s priced CAPEX (incl. VAT) - computed once the revision is priced (commercialPricingService), not at BOQ-build time; area fit and DC/AC ratio are already known here.',
       inverter: { key: inv.item.key, qty: inv.qty, ratedKw: invKw, totalKw: invKw > 0 ? invKw * inv.qty : null, acPhases },
-      battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null },
+      battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null, dodPctUsed: bat.dod?.dodPct ?? null, dodFromBatteryData: bat.dod?.fromBatteryData ?? false },
       pv: pv ? { key: pv.item.key, qty: pv.qty, pmaxW, kWp: pvKwp, modulesPerString, strings } : null,
       balanceOfSystem: { structureType, acLengthM, acPhases, dcLengthM, acRouteM, openLines: finalLines.filter(l => l.total == null).map(l => l.component), replacedByEngineer },
       batteryLineTotal: finalLines.find(l => l.component === 'Lithium Battery')?.total || 0,
+      // Everything the Hybrid Sizing and Feasibility Rules computed - area fit, DC/AC ratio and the
+      // PARTIAL feasibility gate (payback not yet known here). revisionService.js re-derives the FULL
+      // feasibility (with payback) once pricing exists, feeding this same block back in.
+      hybridSizing: {
+        ruleSetVersion: sizingSoFar.ruleSetVersion,
+        // The exact rule thresholds used, carried forward so computeFeasibility() (sync, called after
+        // pricing - no second database read) can complete the feasibility gate with the now-known
+        // CAPEX without re-fetching the config and risking a different version mid-calculation.
+        rules,
+        backupHours: { ...sizingSoFar.backupHours, overrideReason: backupHoursOverridden ? String(ei.backupHoursOverrideReason || '').trim() : null },
+        dod: sizingSoFar.dod,
+        battery: sizingSoFar.battery,
+        inverter: sizingSoFar.inverter,
+        pv: sizingSoFar.pv,
+        feasibility: sizingSoFar.feasibility,
+        generatorRetained: sizingSoFar.generatorRetained,
+        inputs: {
+          siteType: ei.siteType, dailyEnergyKwh: Number(ei.dailyEnergyKwh), peakLoadKw: Number(ei.peakLoadKw), dataSource: ei.dataSource,
+          criticalLoadKw: Number(ei.criticalLoadKw), nightSharePct: Number(ei.nightSharePct),
+          dieselPriceEgpPerLitre: Number(ei.dieselPriceEgpPerLitre), generatorLitresPerKwh: Number(ei.generatorLitresPerKwh), generatorSizeKva: Number(ei.generatorSizeKva),
+          availableAreaM2: Number(ei.availableAreaM2),
+        },
+      },
     },
     lines: finalLines,
     boqTotal,

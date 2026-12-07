@@ -5,9 +5,10 @@ import LanguageProvider from "@/context/LanguageContext";
 import HybridForm from "./hybrid-form";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
 
-// Hybrid (30 Nov 2026, A2): the engineer picks the hybrid inverter and lithium battery manually from the
-// Price Book and enters the quantities - the form sizes nothing. Balance-of-system lines carry unit
-// costs, so only a cost editor sends them. Only the network seam and the role are mocked.
+// Hybrid Sizing and Feasibility Rules (approved 6 Dec 2026, rule-set version 1): the engineer picks
+// WHICH hybrid inverter/battery/PV MODEL from the Price Book; the backend computes the QUANTITY from
+// the mandatory engineering inputs below - the form never sends a typed quantity. Only the network
+// seam and the role are mocked.
 const privateRequestMock = vi.fn();
 const access = { canSeeCosts: true, canEditCosts: true, canSeePricing: false };
 vi.mock("@/hooks/usePrivateRequest", () => ({ default: () => privateRequestMock }));
@@ -20,7 +21,15 @@ const BAT = [mat({ key: "Pylontech | US5000 | ", brand: "Pylontech", model: "US5
 const PV = [mat({ key: "Jinko | JKM575N | ", brand: "Jinko", model: "JKM575N", attrs: { pmaxW: 575 } })];
 
 const project = { _id: "p1", category: "Hybrid", currency: "EGP", country: "Egypt" } as unknown as CommercialProject;
-const revision = (engineeringInput: Record<string, unknown>) => ({ _id: "r1", engineeringInput, boqLines: [] }) as unknown as CommercialRevision;
+const revision = (engineeringInput: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ _id: "r1", engineeringInput, boqLines: [], ...extra }) as unknown as CommercialRevision;
+
+// The mandatory sizing inputs (section 13) - shared by every "existing revision" fixture below so
+// the form's useState initializers (which read straight from engineeringInput) pre-fill them without
+// needing to simulate typing into every Mantine field individually.
+const MANDATORY = {
+  dailyEnergyKwh: 100, peakLoadKw: 15, dataSource: "Bills", criticalLoadKw: 9, nightSharePct: 30, siteType: "Commercial site",
+  dieselPriceEgpPerLitre: 20, generatorLitresPerKwh: 0.3, generatorSizeKva: 20, availableAreaM2: 1000,
+};
 
 const wrap = (ui: React.ReactNode) =>
   render(
@@ -47,19 +56,19 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe("Hybrid engineering form (manual Price Book selection)", () => {
-  it("says no sizing rules exist and refuses to calculate without an inverter and a battery", async () => {
+describe("Hybrid engineering form (sized by the approved Hybrid Sizing and Feasibility Rules)", () => {
+  it("explains that quantities are computed automatically, and refuses to calculate without an inverter and a battery", async () => {
     wrap(<HybridForm project={project} revision={null} onSaved={() => {}} />);
     await materialsLoaded();
-    expect(screen.getByText(/Hybrid sizing rules are not approved yet/)).toBeTruthy();
+    expect(screen.getByText(/computed automatically from the engineering inputs below, never typed/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Calculate & Create Revision" }));
     await waitFor(() => expect(screen.getByText("Select the hybrid inverter and the lithium battery from the Price Book.")).toBeTruthy());
     expect(sent()).toBeUndefined();
   });
 
-  it("sends exactly the picked keys and typed quantities (and the engineer's balance-of-system lines)", async () => {
+  it("sends the picked keys and the mandatory sizing inputs - never a typed quantity", async () => {
     const input = {
-      hybridInverterKey: INV[0].key, hybridInverterQty: 2, batteryKey: BAT[0].key, batteryQty: 4, pvModuleKey: PV[0].key, pvModuleQty: 20,
+      hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, pvModuleKey: PV[0].key, ...MANDATORY,
       balanceOfSystem: [{ component: "Installation", unit: "lot", qty: 1, unitPrice: 15000 }],
     };
     wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
@@ -67,23 +76,28 @@ describe("Hybrid engineering form (manual Price Book selection)", () => {
     await waitFor(() => expect(screen.getByDisplayValue(/Deye SUN-12K - 12 kW/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
     await waitFor(() => expect(sent()).toBeTruthy());
-    expect(sent()!.engineeringInput).toEqual(input);
+    const out = sent()!.engineeringInput;
+    expect(out).toMatchObject({ hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, pvModuleKey: PV[0].key, ...MANDATORY });
+    expect(out.hybridInverterQty).toBeUndefined();
+    expect(out.batteryQty).toBeUndefined();
+    expect(out.pvModuleQty).toBeUndefined();
   });
 
   it("a role that may not set costs never sends the balance-of-system lines (the server keeps the stored ones)", async () => {
     Object.assign(access, { canSeeCosts: false, canEditCosts: false, canSeePricing: true });
-    const input = { hybridInverterKey: INV[0].key, hybridInverterQty: 1, batteryKey: BAT[0].key, batteryQty: 2, balanceOfSystem: [{ component: "Installation", unit: "lot", qty: 1 }] };
+    const input = { hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, ...MANDATORY, balanceOfSystem: [{ component: "Installation", unit: "lot", qty: 1 }] };
     wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
     await materialsLoaded();
     expect(screen.queryByText("Unit cost")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
     await waitFor(() => expect(sent()).toBeTruthy());
     expect(sent()!.engineeringInput.balanceOfSystem).toBeUndefined();
-    expect(sent()!.engineeringInput.batteryQty).toBe(2);
+    expect(sent()!.engineeringInput.criticalLoadKw).toBe(9);
   });
+
   it("sends the balance-of-system inputs that drive the derived BOQ lines (structure, strings, phases, AC route, crew)", async () => {
     const input = {
-      hybridInverterKey: INV[0].key, hybridInverterQty: 1, batteryKey: BAT[0].key, batteryQty: 3, pvModuleKey: PV[0].key, pvModuleQty: 20,
+      hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, pvModuleKey: PV[0].key, ...MANDATORY,
       structureType: "Rooftop", modulesPerString: 10, acPhases: 3, acLengthM: 25, siteCrew: 2, siteDays: 3,
       balanceOfSystem: [],
     };
@@ -96,7 +110,7 @@ describe("Hybrid engineering form (manual Price Book selection)", () => {
   });
 
   it("Off-Grid BOQ item DC protection / combiner: a cost editor sends its price (new revision starts at 2,500); a selling-only role neither sees nor sends it", async () => {
-    const input = { hybridInverterKey: INV[0].key, hybridInverterQty: 1, batteryKey: BAT[0].key, batteryQty: 2, dcProtectionPrice: 3200, balanceOfSystem: [] };
+    const input = { hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, ...MANDATORY, dcProtectionPrice: 3200, balanceOfSystem: [] };
     wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
     await materialsLoaded();
     expect((screen.getByTestId("hybrid-dc-protection-price") as HTMLInputElement).value).toMatch(/3,?200/);
@@ -119,5 +133,48 @@ describe("Hybrid engineering form (manual Price Book selection)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
     await waitFor(() => expect(sent()).toBeTruthy());
     expect(sent()!.engineeringInput.dcProtectionPrice).toBeUndefined();
+  });
+
+  it("refuses a backup-hours override with no reason, and sends the reason once given", async () => {
+    const input = { hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, ...MANDATORY, backupHours: 6, balanceOfSystem: [] };
+    wrap(<HybridForm project={project} revision={revision(input)} onSaved={() => {}} />);
+    await materialsLoaded();
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
+    await waitFor(() => expect(screen.getByText(/Backup hours were overridden/)).toBeTruthy());
+    expect(sent()).toBeUndefined();
+
+    fireEvent.change(screen.getByTestId("hybrid-backup-override-reason"), { target: { value: "Shorter outages observed on survey" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recalculate" }));
+    await waitFor(() => expect(sent()).toBeTruthy());
+    expect(sent()!.engineeringInput.backupHours).toBe(6);
+    expect(sent()!.engineeringInput.backupHoursOverrideReason).toBe("Shorter outages observed on survey");
+  });
+
+  it("shows the Sizing Results and Feasibility card once the backend has calculated them, never recomputing the numbers itself", async () => {
+    const input = { hybridInverterKey: INV[0].key, batteryKey: BAT[0].key, ...MANDATORY, balanceOfSystem: [] };
+    const hybridSizing = {
+      ruleSetVersion: 1,
+      backupHours: { used: 4, default: 4, overridden: false, overrideReason: null },
+      dod: { pctUsed: 80, fromBatteryData: false, default: 80 },
+      battery: { usableKwh: 36, nameplateKwh: 45, powerCheckOk: true },
+      inverter: { minKw: 11.3 },
+      pv: { daytimeKwh: 70, dailyTargetKwh: 106, requiredKwpBeforeAreaCap: 22.3, achievableKwp: 22.3, fitsArea: true, areaShortfallKwp: 0, requiredAreaM2: null, hybridPvKwp: 15.6, onGridPvKwp: 6.7, dcAcRatio: 1.3 },
+      generatorRetained: true,
+    };
+    const feasibility = {
+      type: "hybrid", status: "PASS WITH FLAG",
+      reasons: [{ rule: "Simple payback", level: "FLAG", text: "Simple payback 6.5 years is over 6 and up to 8 years." }],
+      payback: { years: 6.5, annualSavings: 100000, reason: null, marketBenchmark: { meanYears: 5, minYears: 4, maxYears: 6 } },
+      capexInclVat: 650000,
+    };
+    wrap(<HybridForm project={project} revision={revision(input, { engineeringResult: { hybridSizing }, feasibility })} onSaved={() => {}} />);
+    await materialsLoaded();
+    expect(screen.getByTestId("hybrid-sizing-results")).toBeTruthy();
+    expect(screen.getByText("36 kWh")).toBeTruthy();
+    expect(screen.getByText("45 kWh")).toBeTruthy();
+    const card = screen.getByTestId("hybrid-feasibility-card");
+    expect(card).toBeTruthy();
+    expect(screen.getByTestId("hybrid-feasibility-status").textContent).toBe("PASS WITH FLAG");
+    expect(screen.getByTestId("hybrid-feasibility-reasons").textContent).toMatch(/Simple payback 6.5 years/);
   });
 });

@@ -3,11 +3,12 @@ const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 
 // Hybrid as a first-class system type (30 Nov 2026, A2): CRM lead -> Deal Engine project (HYB code,
-// category Hybrid) -> BOQ from the engineer's Price Book picks (no Hybrid sizing rule, no feasibility, a
-// missing price is never 0) plus the balance of system derived with the On-Grid rules (2 Dec 2026 -
-// see hybridBoqExpansion.test.js) -> Won -> ERP project (sector Hybrid, systemType hybrid). Also the CRM pieces: lead filter
-// field, export column, dashboard breakdown and the edit timeline. LOCAL MongoDB replica set only
-// (the ERP handover runs in a transaction) - self-skips without TEST_DB_URI.
+// category Hybrid) -> BOQ from the engineer's Price Book picks, sized by the approved Hybrid Sizing
+// and Feasibility Rules (6 Dec 2026, rule-set version 1, hybridSizingEngine.js - a missing price is
+// never 0) plus the balance of system derived with the On-Grid rules (2 Dec 2026 - see
+// hybridBoqExpansion.test.js) -> Won -> ERP project (sector Hybrid, systemType hybrid). Also the CRM
+// pieces: lead filter field, export column, dashboard breakdown and the edit timeline. LOCAL MongoDB
+// replica set only (the ERP handover runs in a transaction) - self-skips without TEST_DB_URI.
 
 const DB_URI = process.env.TEST_DB_URI;
 const RUN = !!DB_URI;
@@ -77,7 +78,9 @@ async function priceBook() {
   await RatesConfig.create(ratesMatrix.referenceMatrix('Egypt'));
   return {
     inverter: await material('Hybrid Inverter', 'Deye', 'SUN-12K-SG04LP3', 85000, { ratedKw: 12 }),
-    battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100 }),
+    // Deal Engine Change: Hybrid Sizing and Feasibility Rules (6 Dec 2026) - ratedDischargeKw and
+    // dodPct are the battery technical-data fields the sizing engine reads.
+    battery: await material('Lithium Batteries', 'Pylontech', 'US5000', 42000, { voltageV: 48, capacityAh: 100, ratedDischargeKw: 5 }),
     module: await material('PV Modules', 'Jinko', 'JKM575N', 6000, { pmaxW: 575 }),
     offGridInverter: await material('Off-Grid Inverter', 'Growatt', 'SPF-5000', 30000, { ratedKw: 5 }),
     unpriced: await material('Hybrid Inverter', 'NoPrice', 'HYB-0', 0, { ratedKw: 5 }),
@@ -113,43 +116,58 @@ test('A2: the Hybrid balance-of-system lines are a cost input - Sales cannot set
 
 // ------------------------------------------------------------------ BOQ rules
 
-maybeTest('A2: the Hybrid main equipment is what the engineer picked - inverter + battery required, PV and balance-of-system optional, no sizing of the picks', async () => {
+// Deal Engine Change: Hybrid Sizing and Feasibility Rules (approved 6 Dec 2026, rule-set version 1) -
+// the engineer still picks WHICH inverter/battery/PV MODEL from the Price Book, but the QUANTITY is
+// now computed by hybridSizingEngine.js from the mandatory engineering inputs, never typed.
+const HYBRID_MANDATORY_INPUTS = {
+  dailyEnergyKwh: 100, peakLoadKw: 15, dataSource: 'Bills', criticalLoadKw: 9, nightSharePct: 30, siteType: 'Commercial site',
+  dieselPriceEgpPerLitre: 20, generatorLitresPerKwh: 0.3, generatorSizeKva: 20, availableAreaM2: 1000,
+};
+
+maybeTest('A2: the Hybrid main equipment MODEL is what the engineer picked - inverter + battery required, PV and balance-of-system optional; quantities are sized by the approved rules, never typed', async () => {
   const pb = await priceBook();
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { batteryKey: pb.battery.key, batteryQty: 2 } }), /Select the hybrid inverter/);
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, hybridInverterQty: 1 } }), /Select the lithium battery/);
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key, batteryQty: 2 } }), /hybrid inverter quantity/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, batteryKey: pb.battery.key } }), /Select the hybrid inverter/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key } }), /Select the lithium battery/);
   // an Off-Grid inverter is not a hybrid inverter
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.offGridInverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2 } }), /not a hybrid inverter/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.offGridInverter.key, batteryKey: pb.battery.key } }), /not a hybrid inverter/);
   // a 0 / missing price is refused, never priced at 0
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.unpriced.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2 } }), /no valid price/);
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.unpriced.key, batteryKey: pb.battery.key } }), /no valid price/);
   // a balance-of-system line needs a real price too
   await assert.rejects(
-    () => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2, balanceOfSystem: [{ component: 'Installation', unit: 'lot', qty: 1, unitPrice: 0 }] } }),
+    () => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key, balanceOfSystem: [{ component: 'Installation', unit: 'lot', qty: 1, unitPrice: 0 }] } }),
     /unit price/
   );
+  // the mandatory engineering inputs block the calculation BEFORE the picks are even checked
+  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key } }), /Daily energy use/);
 
   const built = await boqService.runHybrid({
     engineeringInput: {
-      hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 3, pvModuleKey: pb.module.key, pvModuleQty: 20,
+      ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key, pvModuleKey: pb.module.key,
       balanceOfSystem: [{ component: 'Installation & Testing', unit: 'lot', qty: 1, unitPrice: 15000 }],
     },
     manualOverrides: {},
   });
+  // criticalLoadKw 9 -> min inverter 11.25 kW -> 1 x 12kW unit. Battery: usable 9x4h=36 kWh, nameplate
+  // 36/0.8=45 kWh (no dodPct on this fixture -> the 80% default), capacity 48V x100Ah=4.8 kWh/unit ->
+  // ceil(45/4.8)=10 units (capacity-bound; the 5kW discharge rating only needs ceil(9/5)=2).
+  // PV: daytime 70 + usable 36 = 106 kWh target / 4.75 default yield = 22.32 kWp -> ceil(22315/575)=39 modules.
   assert.deepEqual(built.lines.slice(0, 3).map(l => [l.component, l.qty, l.unitPrice, l.total, l.source]), [
     ['Hybrid Inverter', 1, 85000, 85000, 'auto'],
-    ['Lithium Battery', 3, 42000, 126000, 'auto'],
-    ['Solar PV Modules', 20, 6000, 120000, 'auto'],
+    ['Lithium Battery', 10, 42000, 420000, 'auto'],
+    ['Solar PV Modules', 39, 6000, 234000, 'auto'],
   ]);
   // The engineer's line is kept and replaces the automatic "Installation" line (never both).
   const typed = built.lines.find(l => l.component === 'Installation & Testing');
   assert.deepEqual([typed.qty, typed.unitPrice, typed.total, typed.source], [1, 15000, 15000, 'manual']);
   assert.ok(!built.lines.some(l => l.component === 'Installation'));
   assert.equal(built.boqTotal, built.lines.reduce((s, l) => s + (l.total || 0), 0));
-  assert.equal(built.kWp, 11.5); // 20 x 575 W - a plain product of what was picked, not a sizing
+  assert.equal(built.kWp, 22.425); // 39 x 575 W - sized by the approved Hybrid rules, not typed.
   assert.equal(built.lines[0].materialItemKey, pb.inverter.key);
-  assert.equal(built.engineeringResult.method, 'manual-selection');
-  assert.equal(built.engineeringResult.battery.totalKwh, 14.4);
-  assert.match(built.engineeringResult.feasibilityNote, /not calculated/);
+  assert.equal(built.engineeringResult.method, 'hybrid-sizing-rules-v1');
+  assert.equal(built.engineeringResult.battery.totalKwh, 48); // 48V x 100Ah x 10 units / 1000
+  assert.match(built.engineeringResult.feasibilityNote, /CAPEX/);
+  assert.equal(built.engineeringResult.hybridSizing.generatorRetained, true);
+  assert.equal(built.engineeringResult.hybridSizing.battery.nameplateKwh, 45);
 });
 
 // ------------------------------------------------------------------ full lifecycle
@@ -174,20 +192,27 @@ maybeTest('A2: Hybrid end to end - CRM lead -> HYB Deal Engine project -> manual
   assert.match(await getNextProjectCode('On-Grid C&I'), /^ONG-000001$/);
   assert.match(await getNextProjectCode('Off-Grid'), /^OFG-000001$/);
 
-  // Engineering input -> BOQ -> pricing; feasibility explicitly not calculated
+  // Engineering input -> BOQ -> pricing -> the Hybrid Sizing and Feasibility Rules complete the
+  // feasibility gate now that CAPEX is known (quantities are computed, never typed - see the "main
+  // equipment" test above for the exact arithmetic on this same inverter/battery fixture).
   const revision = await revisionService.createRevision(project._id, {
-    hybridInverterKey: pb.inverter.key, hybridInverterQty: 1, batteryKey: pb.battery.key, batteryQty: 2,
+    ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key, batteryKey: pb.battery.key,
     balanceOfSystem: [{ component: 'Installation & Testing', unit: 'lot', qty: 1, unitPrice: 10000 }],
   }, { userId: user._id });
   // No PV and no AC inputs: the picks and the engineer's line are priced; the balance-of-system lines
   // that need inputs (or have no rule) are listed for the engineer, unpriced - never guessed.
   assert.deepEqual(revision.boqLines.slice(0, 2).map(l => l.component), ['Hybrid Inverter', 'Lithium Battery']);
   assert.ok(revision.boqLines.some(l => l.component === 'Installation & Testing' && l.total === 10000));
-  assert.equal(revision.boqLines.reduce((s, l) => s + (l.total || 0), 0), 85000 + 84000 + 10000);
+  // Hybrid Inverter 1x85000 + Lithium Battery 10x42000 (same sizing as the "main equipment" test) + 10000.
+  assert.equal(revision.boqLines.reduce((s, l) => s + (l.total || 0), 0), 85000 + 420000 + 10000);
   assert.ok(revision.boqLines.filter(l => l.total == null).every(l => l.flag), 'every unpriced line says what to do');
-  assert.ok(revision.pricing.netExclVat > 179000, 'priced by the standard commercial stack');
-  assert.equal(revision.feasibility ?? null, null);
-  assert.equal(revision.engineeringResult.method, 'manual-selection');
+  assert.ok(revision.pricing.netExclVat > 500000, 'priced by the standard commercial stack');
+  // Feasibility is now computed (the point of this feature) - type-discriminated so the frontend can
+  // tell a Hybrid feasibility card from an On-Grid/Off-Grid one.
+  assert.equal(revision.feasibility?.type, 'hybrid');
+  assert.ok(['PASS', 'PASS WITH FLAG', 'FAIL'].includes(revision.feasibility.status));
+  assert.equal(revision.feasibility.generatorRetained, true);
+  assert.equal(revision.engineeringResult.method, 'hybrid-sizing-rules-v1');
 
   // Proposal wording
   const proposalService = require('../../services/commercial/proposalService');
