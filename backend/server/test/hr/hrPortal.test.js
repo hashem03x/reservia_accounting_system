@@ -175,6 +175,12 @@ maybeTest('workflow: no close from Draft; submit/approve/close; a closed month i
   const run = await mongoose.connection.collection('hrpayrollruns').findOne({ month });
   assert.equal(run.status, 'closed');
   assert.ok(run.rowsBox.startsWith('v1:'), 'frozen lines are encrypted');
+  // HR Salary & Budget Overhaul (6 Dec 2026, requirement 6): closing stamps which rule version
+  // computed these frozen figures - here, no HrSettings doc exists yet, so it's the DEFAULTS (null
+  // id, no effectiveMonth) and must still be stamped (an explicit "ran on the built-in defaults"
+  // record, not a missing field).
+  assert.ok(run.rulesVersion, 'rulesVersion is always stamped on close, even when running on DEFAULTS');
+  assert.equal(run.rulesVersion.id, null, 'no HrSettings document was ever saved for this month');
   assert.equal((await api('PUT', `/attendance/${e._id}/${month}`, { user: hr, body: { days: { [`${month}-02`]: { s: 'A' } } } })).status, 409, 'closed month is read-only');
   assert.equal((await api('POST', '/visits', { user: hr, body: { empId: e._id, date: `${month}-10`, city: 'Cairo', site: 'X', status: 'Done' } })).status, 409);
   const slip = await api('GET', `/payroll/${month}/payslips/${e._id}.pdf`, { user: fin });

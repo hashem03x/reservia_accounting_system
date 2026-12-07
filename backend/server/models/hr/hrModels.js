@@ -198,6 +198,15 @@ const payrollRunSchema = new Schema(
     rowsBox: { type: String, default: null }, // encrypted frozen payroll_lines, written on close
     closedAt: Date,
     version: { type: Number, default: 0 }, // incremented on every close; payslip PDFs keep each version
+    // HR Salary & Budget Overhaul (6 Dec 2026, requirement 6 - "record the rule versions used for
+    // every payroll"): the EXACT HrSettings version (tax brackets, exemption, insurance rates,
+    // taxMethod, every other configurable rule) resolved by settingsFor() and actually used to
+    // compute `rowsBox`, stamped at close time. The frozen rows already preserve the COMPUTED
+    // figures; this preserves the provable POINTER to which rule snapshot produced them - even if a
+    // later HrSettings version is saved with an effectiveMonth that is now <= this closed month
+    // (e.g. a backfilled correction), this stamp is the closed run's own permanent record and is
+    // never re-resolved. null on a run closed before this field existed (historical reads unaffected).
+    rulesVersion: { id: { type: Schema.Types.ObjectId, ref: 'HrSettings', default: null }, effectiveMonth: String, at: Date, byName: String },
     // ERP posting (one per payroll month). postDate is the accounting date the user chose
     // ("YYYY-MM-DD", the Journal Entry's date) - kept apart from the payroll month itself.
     erp: {
@@ -247,6 +256,26 @@ const candidateSchema = new Schema(
 const settingsSchema = new Schema({ effectiveMonth: { type: String, required: true }, values: { type: Schema.Types.Mixed, default: {} }, note: String, by: ref('User'), byName: String }, { timestamps: true, minimize: false });
 settingsSchema.index({ effectiveMonth: 1, createdAt: 1 });
 
+// HR Salary & Budget Overhaul (6 Dec 2026, Part 2) - a company-wide or department salary budget for
+// one calendar year. Versioned the same way Settings is: a correction never edits an already-saved
+// budget in place - it deactivates it (isActive: false) and inserts a new document that points back
+// at it (supersedes), so the full history of what a department's budget WAS at any point is never
+// lost. `getActiveBudget` always reads the one with isActive: true for (scope, department, year).
+const hrBudgetSchema = new Schema(
+  {
+    scope: { type: String, enum: ['company', 'department'], required: true },
+    department: { type: String, default: null }, // one of DEPTS; null (and only null) for scope 'company'
+    year: { type: Number, required: true },
+    annualAmount: { type: Number, required: true, min: 0 },
+    note: String,
+    isActive: { type: Boolean, default: true },
+    supersedes: { type: Schema.Types.ObjectId, ref: 'HrBudget', default: null },
+    ...audit,
+  },
+  opts
+);
+hrBudgetSchema.index({ scope: 1, department: 1, year: 1, isActive: 1 });
+
 // HR > ERP link account mapping (2 Dec 2026): ONE global mapping for every payroll month - never
 // month-versioned (it used to live inside the month's Settings version, so a month before the one
 // it was saved in fell back to an older mapping and had to be mapped again). key 'erpMapping'.
@@ -279,6 +308,7 @@ module.exports = {
   HrPerformance: model('HrPerformance', performanceSchema, 'hrperformances'),
   HrCandidate: model('HrCandidate', candidateSchema, 'hrcandidates'),
   HrSettings: model('HrSettings', settingsSchema, 'hrsettings'),
+  HrBudget: model('HrBudget', hrBudgetSchema, 'hrbudgets'),
   HrErpConfig: model('HrErpConfig', erpConfigSchema, 'hrerpconfigs'),
   HrAudit: model('HrAudit', auditSchema, 'hraudits'),
 };

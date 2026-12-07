@@ -7,6 +7,7 @@ const C = require('../../services/hr/hrCore');
 const pdf = require('../../services/hr/hrPdf');
 const P = require('../../services/hr/payrollEngine');
 const M = require('../../models/hr/hrModels');
+const budget = require('../../services/hr/hrBudgetService');
 
 // Reservia HR Portal - thin HTTP layer. Role checks live in the services, from req.hrRole (the
 // DB-loaded HR membership, middleware/hrAccess.js); nothing here trusts the client for permissions.
@@ -237,3 +238,18 @@ exports.formPdf = asyncHandler(async (req, res) => {
   const buffer = await pdf.formSheet(ft, { f, emp, blank, cfg, docRows, assets, leaveUsed });
   sendPdf(res, { buffer, name: `${pdf.FORM_TITLES[ft][0]}_${emp ? emp.code : 'blank'}.pdf` });
 });
+
+/* ---------- salary budgets (HR Salary & Budget Overhaul, 6 Dec 2026, Part 2) ---------- */
+exports.setBudget = asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  ok(res, 'Budget saved', await budget.setBudget({ scope: b.scope, department: b.department, year: b.year, annualAmount: b.annualAmount, note: b.note }, ctx(req)));
+});
+exports.budgetHistory = asyncHandler(async (req, res) =>
+  ok(res, 'Budget history', await budget.budgetHistory(req.query.scope, req.query.department || null, req.query.year, ctx(req)))
+);
+exports.companyBudget = asyncHandler(async (req, res) => ok(res, 'Company salary budget', await budget.companyBudgetSummary(req.query.year, ctx(req), { uptoMonth: req.query.uptoMonth })));
+exports.departmentBudgets = asyncHandler(async (req, res) => ok(res, 'Department salary budgets', await budget.allDepartmentsSummary(req.query.year, ctx(req), { uptoMonth: req.query.uptoMonth })));
+exports.departmentBudget = asyncHandler(async (req, res) =>
+  ok(res, 'Department salary budget', await budget.departmentBudgetSummary(req.params.department, req.query.year, ctx(req), { uptoMonth: req.query.uptoMonth }))
+);
+exports.employeeBudgetImpact = asyncHandler(async (req, res) => ok(res, 'Employee employment cost', await budget.employeeBudgetImpact(req.params.id, month(req), ctx(req))));

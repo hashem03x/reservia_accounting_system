@@ -258,18 +258,34 @@ function createEngine(data) {
     return o;
   }
 
-  function taxAnnual(x) {
+  /**
+   * HR/Payroll Overhaul (6 Dec 2026, Part 1.4): the ONE bracket-cascade implementation - traceable.
+   * Returns every slice actually taxed (from, to, rate, the taxable amount in that slice, the tax it
+   * produced) alongside the total, so HR/Finance can inspect exactly how an annual tax figure was
+   * reached rather than trust an opaque number. `taxAnnual` below is now a thin wrapper that keeps
+   * returning exactly the number it always did - every existing caller is unaffected.
+   */
+  function taxAnnualDetail(x) {
     let prev = 0;
-    let t = 0;
+    let total = 0;
+    const brackets = [];
     for (let i = 0; i < c.brackets.length; i++) {
       const up = c.brackets[i][0];
       const r = c.brackets[i][1];
       const hi = up == null ? Infinity : up;
-      if (x > prev) t += ((Math.min(x, hi) - prev) * r) / 100;
+      if (x > prev) {
+        const taxableAmount = Math.min(x, hi) - prev;
+        const tax = (taxableAmount * r) / 100;
+        total += tax;
+        brackets.push({ from: prev, to: up == null ? null : hi, rate: r, taxableAmount, tax });
+      }
       prev = hi;
       if (x <= hi) break;
     }
-    return t;
+    return { taxableIncome: x, brackets, total };
+  }
+  function taxAnnual(x) {
+    return taxAnnualDetail(x).total;
   }
   const visitsOf = (id, m) => visits.filter(v => String(v.empId) === String(id) && v.status === 'Done' && String(v.date || '').slice(0, 7) === m);
   function cityRate(n) {
@@ -409,11 +425,30 @@ function createEngine(data) {
     // before the accountant confirms which one is correct (the PDF's own worked example: Yasser,
     // joined 15 Nov, prorated method ~750, full-month-equivalent ~1,304 - both reproduced exactly
     // by the formulas below). `taxMethod` defaults to 'prorated' (today's behavior) until changed.
-    const taxProrated = taxAnnual(Math.max(0, (taxM - insTaxDeduction) * 12 - c.exemption)) / 12;
+    //
+    // HR Payroll Overhaul (6 Dec 2026): a THIRD formula was proposed (gross up the whole period's
+    // actual taxable earnings - fixed pay AND any one-time commission/OT together - by days-in-
+    // month/days-employed, then annualize that). Rejected (confirmed by the business, 6 Dec 2026):
+    // it overstates tax whenever a partial-period paycheck includes a one-time item, since it
+    // re-scales the one-time item too as if it recurred every month. `fullBasis` below is, and
+    // remains, the true recurring monthly gross (never re-derived from this period's actual pay) with
+    // THIS period's actual variable earnings added unscaled - the only definition that cannot
+    // confuse a one-time payment with a recurring one.
+    const annualTaxableProrated = Math.max(0, (taxM - insTaxDeduction) * 12 - c.exemption);
+    const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
+    const taxProrated = taxProratedDetail.total / 12;
     const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
     const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * (c.ownerInsRate || 0)) / 100 : 0;
-    const taxFullMonthEquivalent = (taxAnnual(Math.max(0, (fullBasis - insEmpFullMonth) * 12 - c.exemption)) / 12) * f;
+    const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12 - c.exemption);
+    const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
+    const taxFullMonthEquivalent = (taxFullMonthEquivalentDetail.total / 12) * f;
     const tax = c.taxMethod === 'fullMonthEquivalent' ? taxFullMonthEquivalent : taxProrated;
+    // Full trace of whichever method is actually applied (requirement: HR/Finance must be able to
+    // inspect taxable earnings, annualized earnings, exemption, per-bracket amounts, rate, annual
+    // tax, monthly tax and the actual period tax for every payroll calculation).
+    const taxTrace = c.taxMethod === 'fullMonthEquivalent'
+      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, exemption: c.exemption, annualTaxableIncome: annualTaxableFullMonth, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
+      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, exemption: c.exemption, annualTaxableIncome: annualTaxableProrated, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
     const net = earn - absDed - lateDed - ded - insEmp - insOwner - martyrsAmt - tax;
     return {
@@ -421,6 +456,10 @@ function createEngine(data) {
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
       nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? c.ownerInsRate || 0 : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
+      // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
+      // method that is not applied, so both can always be inspected side by side.
+      taxTrace, taxProratedDetail, taxFullMonthEquivalentDetail,
       // Owner and None: employer insurance is 0, so the employer cost is the gross pay.
       cost: earn - 0 + insEr, otHours: t.otD + t.otN + t.otF + t.otS + t.otH,
     };
@@ -563,7 +602,7 @@ function createEngine(data) {
   }
 
   return {
-    cfg: c, today: TODAY, hols, emps, empById, inEmp, empsIn, grossOf, tgtOf, commPaid, expOf, dayInfo, taxAnnual, visitsOf, cityRate, isGC,
+    cfg: c, today: TODAY, hols, emps, empById, inEmp, empsIn, grossOf, tgtOf, commPaid, expOf, dayInfo, taxAnnual, taxAnnualDetail, visitsOf, cityRate, isGC,
     visitParts, visitPay: v => visitParts(v).total, calcPay, sum, freezeRows, docSt, docScore, trnStatus, wdList, leaveUsed, casualUsed,
     otApproved, leaveEnt, erpJournal,
   };

@@ -458,3 +458,80 @@ test('commission rules: PRO RATA by default (50% achieved pays 50%), capped at 1
   eng = P.createEngine(Object.assign({}, base, { targets: {} }));
   assert.equal(eng.commPaid(base.employees[0], '2026-11'), 0, 'no target entered = 0');
 });
+
+// HR Salary & Budget Overhaul (6 Dec 2026, Part 1) - the mandatory Yasser test case from the
+// supplied specification, resolved: the spec's own worked arithmetic (gross up the WHOLE period's
+// actual taxable earnings - fixed pay and the one-time commission together - by 30/16, then
+// annualize that) was reviewed against the engine's existing, already-built, already-client-
+// communicated `taxFullMonthEquivalent` formula and REJECTED by the business (6 Dec 2026): it
+// re-scales a one-time commission as if it recurred every month, which is exactly what the spec's
+// OWN "additional mandatory test" (below) says the engine must never do. The authoritative formula
+// is, and remains, the existing one: annualize the employee's TRUE recurring monthly gross, add
+// THIS period's actual variable earnings unscaled, then prorate the resulting tax by days employed.
+test('Mandatory test case (HR Salary & Budget Overhaul spec): Yasser - real taxable earnings for 16 days ~12,167 (fixed 10,666.67 + commission 1,500), full-month-equivalent tax is 1,702.22, NOT the spec\'s 1,859.80', () => {
+  const eng = P.createEngine({
+    cfg: { taxMethod: 'fullMonthEquivalent' }, today: '2026-11-30',
+    employees: [{ id: 'a', code: 'A', hire: '2026-11-15', basic: 12000, transport: 4000, incentive: 3000, other: 1000, commission: 3000, insured: false }],
+    targets: { 'a_2026-11': 50 }, // commPro default: 50% of target pays 50% of the 3,000 commission = 1,500.
+  });
+  const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
+  assert.ok(Math.abs(r.t.emp - 16) < 1e-9, `employed days ${r.t.emp} (expected 16 of 30)`);
+  assert.ok(Math.abs(r.comm - 1500) < 1e-6, `commission ${r.comm}`);
+  const periodTaxableEarnings = r.fixed + r.comm; // taxM with no absence/late/OT/insurance (uninsured here).
+  assert.ok(Math.abs(periodTaxableEarnings - 12166.67) < 1, `period taxable earnings ${periodTaxableEarnings} (the spec's "12,167")`);
+
+  // The REJECTED spec arithmetic, computed here only to prove it is NOT what the engine produces.
+  const rejectedMonthlyEquivalent = (periodTaxableEarnings / 16) * 30;
+  const rejectedAnnual = rejectedMonthlyEquivalent * 12 - 20000;
+  const rejectedTax = (eng.taxAnnual(rejectedAnnual) / 12) * (16 / 30);
+  assert.ok(Math.abs(rejectedTax - 1859.8) < 1, `the spec's own arithmetic gives ${rejectedTax} (~1,859.80) - confirmed, and confirmed NOT applied below`);
+
+  // What the engine actually charges: true recurring monthly gross (20,000) + this period's ACTUAL
+  // commission unscaled (1,500) = 21,500/month -> annual 258,000 -16 exemption 20,000 = 238,000 ->
+  // bracket tax 38,300/yr -> 3,191.67/mo -> x 16/30 = 1,702.22 for the period.
+  assert.ok(Math.abs(r.tax - 1702.22) < 1, `tax actually applied ${r.tax} (expected 1,702.22, not the spec's 1,859.80)`);
+  assert.ok(Math.abs(r.tax - rejectedTax) > 100, 'the two formulas must visibly disagree - this is the point of the test');
+
+  // Traceability (requirement 4): every figure that went into the applied tax must be inspectable.
+  assert.equal(r.taxTrace.method, 'fullMonthEquivalent');
+  assert.ok(Math.abs(r.taxTrace.exemption - 20000) < 1e-6);
+  assert.ok(Math.abs(r.taxTrace.annualTaxableIncome - 238000) < 1);
+  assert.ok(Math.abs(r.taxTrace.periodTax - r.tax) < 1e-9, 'taxTrace.periodTax must equal the figure actually charged');
+  const sumOfBracketTax = r.taxTrace.brackets.reduce((s, b) => s + b.tax, 0);
+  assert.ok(Math.abs(sumOfBracketTax - r.taxTrace.annualTax) < 1e-6, 'the bracket breakdown must sum to the annual tax exactly - no silent drift');
+  r.taxTrace.brackets.forEach(b => {
+    assert.ok(Number.isFinite(b.taxableAmount) && b.taxableAmount >= 0, 'every bracket slice is a finite, non-negative amount');
+    assert.ok(Math.abs(b.tax - (b.taxableAmount * b.rate) / 100) < 1e-9, 'each bracket\'s tax is its own taxable amount x its own rate');
+  });
+});
+
+// The spec's own "additional mandatory test": 12,167 EGP as a FULL MONTH's taxable salary (not 16
+// days of it) must not be annualized as though it were partial-period earnings - f = 1 means no
+// proration anywhere, and both methods must agree exactly (there is nothing to gross up or down).
+test('Mandatory test case: 12,167 EGP as a FULL MONTH salary is never confused with 12,167 EGP of partial-period earnings', () => {
+  const eng = P.createEngine({
+    cfg: {}, today: '2026-11-30',
+    employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 12167, insured: false }], // full month, f = 1.
+  });
+  const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
+  assert.equal(r.t.emp, 30, 'employed the full month');
+  assert.ok(Math.abs(r.fixed - 12167) < 1e-6, 'no proration at all for a full-month employee');
+  // At f = 1 the prorated and full-month-equivalent methods are mathematically identical - annualizing
+  // "the actual period earnings" and annualizing "the true recurring rate" are the same number when
+  // the period IS the whole month. This is the formula-level guarantee behind the spec's warning.
+  assert.ok(Math.abs(r.taxProrated - r.taxFullMonthEquivalent) < 1e-6, `taxProrated ${r.taxProrated} must equal taxFullMonthEquivalent ${r.taxFullMonthEquivalent} at f=1`);
+  // annual = 12167*12 - 20000 = 126,004 -> 0+1500+2250+(126004-70000)*20%=11,200.8 -> total 14,950.8/yr.
+  assert.ok(Math.abs(eng.taxAnnual(146004 - 20000) - 14950.8) < 1, 'sanity-checked by hand against the real bracket table');
+  assert.ok(Math.abs(r.tax - 14950.8 / 12) < 1, `tax ${r.tax}`);
+});
+
+test('taxAnnualDetail: the per-bracket trace reconciles exactly with taxAnnual for a value spanning every bracket', () => {
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
+  const x = 1500000; // spans every one of the DEFAULTS brackets, including the open-ended top one.
+  const detail = eng.taxAnnualDetail(x);
+  assert.ok(Math.abs(detail.total - eng.taxAnnual(x)) < 1e-9, 'taxAnnual must remain a thin wrapper over taxAnnualDetail - one calculation, not two');
+  assert.equal(detail.brackets.length, P.DEFAULTS.brackets.length, 'every bracket is crossed and reported, including the open-ended top one');
+  assert.equal(detail.brackets.at(-1).to, null, 'the open-ended top bracket reports to: null, never Infinity (not JSON-safe)');
+  const reconciled = detail.brackets.reduce((s, b) => s + b.taxableAmount, 0);
+  assert.ok(Math.abs(reconciled - x) < 1e-6, 'the bracket slices must sum back to the full taxable income');
+});

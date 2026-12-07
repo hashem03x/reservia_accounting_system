@@ -13,6 +13,7 @@ import { mLabel } from "./hr-context";
 import { AssetModal, Assets, CandModal, DocModal, Docs, EmployeeDrawer, Hire, Home, MyDocs, Org, People, usePendingCount } from "./views-people";
 import { Attendance, ExpenseModal, Expenses, Leave, Timesheets, VisitModal, Visits } from "./views-time";
 import { Erp, PayDrawer, Payroll, Reports } from "./views-pay";
+import { Budgets } from "./views-budget";
 import { EmployeeReport } from "./views-report";
 import { Approvals, FormModal, Forms, PerfModal, Performance, Policy, Settings, Training, TrainingModal } from "./views-admin";
 
@@ -66,6 +67,7 @@ const VIEWS: View[] = [
   { k: "train", en: "Training", ar: "التدريب", g: "talent", roles: ED, Icon: outlineIcons.ShieldCheck },
   { k: "perf", en: "Performance", ar: "الأداء", g: "talent", roles: ED, Icon: outlineIcons.ChartBar },
   { k: "pay", en: "Payroll", ar: "الرواتب", g: "pay", roles: PAY, Icon: outlineIcons.DollarSign },
+  { k: "budget", en: "Salary budgets", ar: "ميزانيات الرواتب", g: "pay", roles: PAY, Icon: outlineIcons.ChartBar },
   { k: "erp", en: "ERP link", ar: "الربط مع ERP", g: "pay", roles: PAY, Icon: outlineIcons.Globe },
   { k: "reports", en: "Reports", ar: "التقارير", g: "pay", roles: PAY, Icon: outlineIcons.ChartBar },
   { k: "empreport", en: "Employee report", ar: "تقرير الموظفين", g: "pay", roles: PAY, Icon: outlineIcons.Users },
@@ -198,6 +200,8 @@ function ViewBody({ view, emp }: { view: string; emp?: string }) {
       return <Performance />;
     case "pay":
       return <Payroll />;
+    case "budget":
+      return <Budgets />;
     case "erp":
       return <Erp />;
     case "reports":

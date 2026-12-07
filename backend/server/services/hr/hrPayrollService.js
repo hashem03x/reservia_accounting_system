@@ -248,6 +248,12 @@ async function close(month, body, ctx) {
   run.status = 'closed';
   run.closedAt = new Date();
   run.version = (run.version || 0) + 1;
+  // Requirement 6: permanently record which rule version computed these frozen figures - always an
+  // explicit, inspectable record, even when no HrSettings document has ever been saved (the built-in
+  // DEFAULTS were used), rather than a bare null that looks like a missing field.
+  run.rulesVersion = L.cfgVersion
+    ? { id: L.cfgVersion.id, effectiveMonth: L.cfgVersion.effectiveMonth, at: L.cfgVersion.at, byName: L.cfgVersion.byName }
+    : { id: null, effectiveMonth: null, at: new Date(), byName: 'Built-in defaults (no HrSettings saved yet)' };
   stamp(run, 'closed', ctx, C.str(body?.note, 500));
   await run.save();
   // Payslips generated as PDF and stored; earlier versions stay.
