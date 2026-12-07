@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import TiptapImage from "@tiptap/extension-image";
+import { Table, TableRow, TableHeader, TableCell } from "@tiptap/extension-table";
 import type { Level } from "@tiptap/extension-heading";
 import { ActionIcon, Divider, Select, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { WebsiteImageRef } from "@/types/website";
 import { MediaPicker } from "./media-picker";
+import { cleanWordPasteHtml } from "./wordPasteClean";
 
 // Website Management - Blog Management's rich-text body editor. The one real inline-formatting
 // editor in this codebase (TipTap/ProseMirror) - nothing like it exists elsewhere, because nothing
@@ -89,6 +91,32 @@ function Toolbar({ editor, onInsertImage }: { editor: Editor; onInsertImage: () 
       <Btn onClick={onInsertImage} label={translate("Insert image", "إدراج صورة")}>
         🖼
       </Btn>
+      <Divider orientation="vertical" />
+      <Btn onClick={() => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()} label={translate("Insert table", "إدراج جدول")}>
+        ▦
+      </Btn>
+      {editor.isActive("table") && (
+        <>
+          <Btn onClick={() => editor.chain().focus().addRowAfter().run()} label={translate("Add row below", "إضافة صف أسفل")}>
+            +▭
+          </Btn>
+          <Btn onClick={() => editor.chain().focus().deleteRow().run()} label={translate("Delete row", "حذف الصف")}>
+            −▭
+          </Btn>
+          <Btn onClick={() => editor.chain().focus().addColumnAfter().run()} label={translate("Add column after", "إضافة عمود بعد")}>
+            +▯
+          </Btn>
+          <Btn onClick={() => editor.chain().focus().deleteColumn().run()} label={translate("Delete column", "حذف العمود")}>
+            −▯
+          </Btn>
+          <Btn onClick={() => editor.chain().focus().toggleHeaderRow().run()} label={translate("Toggle header row", "تبديل صف العنوان")}>
+            H▭
+          </Btn>
+          <Btn onClick={() => editor.chain().focus().deleteTable().run()} label={translate("Delete table", "حذف الجدول")}>
+            🗑▦
+          </Btn>
+        </>
+      )}
     </div>
   );
 }
@@ -111,10 +139,23 @@ export default function RichTextEditor({
     extensions: [
       StarterKit.configure({ heading: { levels: HEADING_LEVELS as unknown as Level[] }, link: { openOnClick: false, autolink: true } }),
       TiptapImage.configure({ inline: false }),
+      // Word-paste fix (table structure was being flattened into paragraphs): registering the
+      // table node types gives ProseMirror's own clipboard/DOM parser real <table>/<tr>/<th>/<td>
+      // rules to match against, instead of falling back to plain text in paragraphs. `resizable:
+      // false` keeps saved HTML free of per-column inline widths; `renderWrapper: true` wraps the
+      // saved <table> in a <div class="tableWrapper"> for the public site's responsive horizontal
+      // scroll (server/utils/website/htmlSanitizer.js allows exactly that one wrapper class).
+      Table.configure({ resizable: false, renderWrapper: true }),
+      TableRow,
+      TableHeader,
+      TableCell,
     ],
     content: value || "",
     editable: !disabled,
     onUpdate: ({ editor: e }) => onChange(e.getHTML()),
+    editorProps: {
+      transformPastedHTML: (html) => cleanWordPasteHtml(html),
+    },
   });
 
   // The language tab switch (En/Ar body) swaps `value` out from under the SAME editor instance -
@@ -134,7 +175,11 @@ export default function RichTextEditor({
   return (
     <div className="overflow-hidden rounded-md border border-gray-200" data-testid={testId}>
       {!disabled && <Toolbar editor={editor} onInsertImage={() => setMediaOpen(true)} />}
-      <EditorContent editor={editor} dir={dir} className="rte-content min-h-[220px] max-h-[520px] overflow-y-auto px-3 py-2 text-sm [&_.ProseMirror]:outline-none [&_.ProseMirror]:min-h-[200px]" />
+      <EditorContent
+        editor={editor}
+        dir={dir}
+        className="rte-content min-h-[220px] max-h-[520px] overflow-y-auto px-3 py-2 text-sm [&_.ProseMirror]:outline-none [&_.ProseMirror]:min-h-[200px] [&_.tableWrapper]:my-3 [&_.tableWrapper]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-gray-300 [&_td]:p-2 [&_th]:border [&_th]:border-gray-300 [&_th]:bg-gray-100 [&_th]:p-2 [&_th]:font-semibold [&_th]:text-start"
+      />
       <MediaPicker
         opened={mediaOpen}
         onClose={() => setMediaOpen(false)}

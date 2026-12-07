@@ -97,6 +97,38 @@ test('createBlogPost: the body is sanitized on save - a <script> tag never reach
   assert.equal(stored.bodyEn, '<p>Hello</p><img />');
 });
 
+// Word-paste table fix - the full create -> store -> retrieve -> update -> retrieve round trip
+// through the real controller (not just the sanitizer function in isolation): a real table from the
+// CMS's rich-text editor must survive every hop, exactly like the reported Arabic solar-pricing
+// article (brand/power/price columns, Arabic headers, English brand names, comma-formatted prices).
+test('A real table (Arabic headers, English brand names, prices with commas) survives create, retrieve, update and re-retrieve unchanged', async () => {
+  const user = await makeAdmin();
+  const table =
+    '<div class="tableWrapper"><table><tbody>' +
+    '<tr><th>الماركة</th><th>القدرة (واط)</th><th>متوسط سعر الواط (جنيه)</th><th>السعر التقريبي للوح (جنيه)</th></tr>' +
+    '<tr><td>Jinko</td><td>590</td><td>8.90</td><td>5,251</td></tr>' +
+    '<tr><td>Longi</td><td>640</td><td>8.90</td><td>5,696</td></tr>' +
+    '</tbody></table></div>';
+  const post = await createBlogPost(user, { titleAr: 'جدول أسعار الألواح الشمسية', bodyAr: table });
+  assert.equal(post.bodyAr, table);
+  const stored = await WebsiteBlogPost.findById(post._id).lean();
+  assert.equal(stored.bodyAr, table, 'stored exactly as the sanitizer produced it, not re-mangled');
+
+  const fetched = (await (async () => {
+    const res = mockRes();
+    await blogPostController.getBlogPost({ user, params: { id: post._id } }, res, () => {});
+    return res.body.data;
+  })());
+  assert.equal(fetched.bodyAr, table, 'reopening the article in the CMS gets the table back intact');
+
+  // A second, unrelated edit (e.g. the English body) must never disturb the already-saved table.
+  const res2 = mockRes();
+  await blogPostController.updateBlogPost({ user, params: { id: post._id }, body: { titleEn: 'Solar panel price table' } }, res2, () => {});
+  assert.equal(res2.body.data.bodyAr, table);
+  const afterUpdate = await WebsiteBlogPost.findById(post._id).lean();
+  assert.equal(afterUpdate.bodyAr, table);
+});
+
 test('publishBlogPost: refuses a post with no title+body in any of its languages', async () => {
   const user = await makeAdmin();
   const post = await createBlogPost(user);
