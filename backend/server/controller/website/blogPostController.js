@@ -11,6 +11,7 @@ const { resolveBlogPost, blogPublishProblems } = require('../../utils/website/bl
 const blogPublishing = require('../../services/website/blogPublishingService');
 const { createPreviewToken } = require('../../utils/website/previewToken');
 const { sanitizeBlogBody } = require('../../utils/website/htmlSanitizer');
+const { normalizeSlugAr, slugArProblem, blogPostPaths, withBlogSlugs } = require('../../utils/website/blogSlugs');
 
 // Website Management - Blog Posts. Mirrors controller/website/pageController.js's CRUD
 // conventions exactly (asyncHandler, ApiError/apiResponse, duplicate-key translation, soft-
@@ -34,12 +35,46 @@ function sanitizeBodies(fields) {
   return fields;
 }
 
+/**
+ * Separate Arabic and English slugs. Normalises and validates a request's `slugAr` against the
+ * post's current state. Returns { error } or { slugAr } (only present when the request named it -
+ * the Arabic slug is independent of the English one and is never touched otherwise).
+ */
+function resolveSlugAr(body) {
+  if (body.slugAr === undefined) return {};
+  const slugAr = normalizeSlugAr(body.slugAr);
+  const problem = slugArProblem(slugAr);
+  if (problem) return { error: problem };
+  return { slugAr };
+}
+
+/**
+ * Two active blog posts may not share an ARABIC address either (the English one is already unique
+ * via the `slug` index). A post without an Arabic slug has its Arabic version at its English
+ * address, so before any post has an Arabic slug this is exactly the English check. The same slug
+ * in both languages of ONE post is fine. Returns an error message, or null.
+ */
+async function arabicSlugConflict(state, exceptId) {
+  const arPath = blogPostPaths(state).ar;
+  const filter = { isActive: true };
+  if (exceptId) filter._id = { $ne: exceptId };
+  const others = await WebsiteBlogPost.find(filter).select('slug slugAr').lean();
+  const other = others.find(o => blogPostPaths(o).ar === arPath);
+  return other ? `The Arabic address ${arPath} is already used by the post "${other.slug}".` : null;
+}
+
 const createBlogPost = asyncHandler(async (req, res, next) => {
   try {
     const { slug, titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo } = sanitizeBodies({ ...req.body });
-    const post = await WebsiteBlogPost.create({ slug, titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, createdBy: req.user._id });
+    const slugArResult = resolveSlugAr(req.body);
+    if (slugArResult.error) return next(new ApiError(slugArResult.error, 400));
+    if (slugArResult.slugAr) {
+      const conflict = await arabicSlugConflict({ slug, slugAr: slugArResult.slugAr });
+      if (conflict) return next(new ApiError(conflict, 400));
+    }
+    const post = await WebsiteBlogPost.create({ slug, slugAr: slugArResult.slugAr || '', titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, createdBy: req.user._id });
     await logWebsiteActivity({ actor: req.user, action: 'blogPost.create', targetType: 'WebsiteBlogPost', targetId: post._id, targetLabel: post.slug, after: post.toObject() });
-    res.status(201).json(apiResponse('Blog post created successfully', true, post));
+    res.status(201).json(apiResponse('Blog post created successfully', true, withBlogSlugs(post)));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A blog post with this slug already exists.', 400));
     throw err;
@@ -57,13 +92,13 @@ const getBlogPosts = asyncHandler(async (req, res) => {
   else if (status !== 'all') filter.status = { $ne: 'archived' };
   if (q) {
     const rx = new RegExp(escapeRegex(String(q).slice(0, 80)), 'i');
-    filter.$or = [{ slug: rx }, { titleEn: rx }, { titleAr: rx }, { category: rx }];
+    filter.$or = [{ slug: rx }, { slugAr: rx }, { titleEn: rx }, { titleAr: rx }, { category: rx }];
   }
   ['status', 'q'].forEach(k => delete req.query[k]);
   const countDocuments = await WebsiteBlogPost.countDocuments(filter);
   const features = new ApiFeatures(WebsiteBlogPost.find(filter), req.query).paginate(countDocuments).limitFields();
   const posts = await features.mongooseQuery.sort({ createdAt: -1 }).lean();
-  const data = posts.map(post => ({ ...post, displayStatus: displayStatus(post) }));
+  const data = posts.map(post => ({ ...withBlogSlugs(post), displayStatus: displayStatus(post) }));
   res.status(200).json({ results: data.length, paginationResult: features.paginationResult, data });
 });
 
@@ -79,7 +114,7 @@ const getBlogCategorySuggestions = asyncHandler(async (req, res) => {
 const getBlogPost = asyncHandler(async (req, res, next) => {
   const post = await WebsiteBlogPost.findById(req.params.id);
   if (!post || !post.isActive) return next(new ApiError('No blog post found with that id', 404));
-  res.status(200).json(apiResponse('Blog post retrieved successfully', true, { ...post.toObject(), displayStatus: displayStatus(post) }));
+  res.status(200).json(apiResponse('Blog post retrieved successfully', true, { ...withBlogSlugs(post), displayStatus: displayStatus(post) }));
 });
 
 const updateBlogPost = asyncHandler(async (req, res, next) => {
@@ -89,9 +124,19 @@ const updateBlogPost = asyncHandler(async (req, res, next) => {
   try {
     const before = post.toObject();
     const { titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, slug } = sanitizeBodies({ ...req.body });
+    const slugArResult = resolveSlugAr(req.body);
+    if (slugArResult.error) return next(new ApiError(slugArResult.error, 400));
     if (slug !== undefined && slug !== post.slug) {
       if (await WebsiteBlogPost.exists({ slug, _id: { $ne: post._id } })) return next(new ApiError('A blog post with this slug already exists.', 400));
       post.slug = slug;
+    }
+    if (slugArResult.slugAr !== undefined) {
+      const nextState = { slug: post.slug, slugAr: slugArResult.slugAr };
+      if (blogPostPaths(nextState).ar !== blogPostPaths(post).ar) {
+        const conflict = await arabicSlugConflict(nextState, post._id);
+        if (conflict) return next(new ApiError(conflict, 400));
+      }
+      post.slugAr = slugArResult.slugAr;
     }
     if (titleEn !== undefined) post.titleEn = titleEn;
     if (titleAr !== undefined) post.titleAr = titleAr;
@@ -112,7 +157,7 @@ const updateBlogPost = asyncHandler(async (req, res, next) => {
     await post.save();
 
     await logWebsiteActivity({ actor: req.user, action: 'blogPost.update', targetType: 'WebsiteBlogPost', targetId: post._id, targetLabel: post.slug, before, after: post.toObject() });
-    res.status(200).json(apiResponse('Blog post updated successfully', true, { ...post.toObject(), displayStatus: displayStatus(post) }));
+    res.status(200).json(apiResponse('Blog post updated successfully', true, { ...withBlogSlugs(post), displayStatus: displayStatus(post) }));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A blog post with this slug already exists.', 400));
     throw err;

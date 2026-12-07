@@ -6,6 +6,7 @@
 // fields, never derived from body content. Reuses the generic (not page-specific) helpers from
 // seoResolver.js rather than duplicating them.
 const { localeUrl, resolveCanonicalOverride, summarize, pageLocales, DESCRIPTION_LIMIT, TITLE_LIMIT, DESCRIPTION_MIN } = require('./seoResolver');
+const { blogPostPaths } = require('./blogSlugs');
 
 const SUFFIX = { ar: 'Ar', en: 'En' };
 const field = (obj, base, locale) => (obj ? String(obj[`${base}${SUFFIX[locale]}`] || '').trim() : '');
@@ -44,7 +45,10 @@ function resolveBlogPostLocale(post, locale, { origin, settings }) {
   const description = baseDescription(post, locale);
   const fullTitle = applyTemplate(title.value, field(settings, 'titleTemplate', locale), siteName);
 
-  const selfUrl = localeUrl(origin, locale, `/blog/${post.slug}`);
+  // Separate Arabic and English addresses (mirrors seoResolver.js#resolvePageLocale): the Arabic
+  // version is at the post's own `slugAr` when set, otherwise the same address as English.
+  const paths = blogPostPaths(post);
+  const selfUrl = localeUrl(origin, locale, locale === 'ar' ? paths.ar : paths.en);
   const canonical = resolveCanonicalOverride(field(post.seo, 'canonical', locale), origin, locale) || selfUrl;
   const noindex = !!post.seo?.noindex;
   const nofollow = !!post.seo?.nofollow;
@@ -73,6 +77,8 @@ function resolveBlogPostLocale(post, locale, { origin, settings }) {
     canonical,
     robots: `${noindex ? 'noindex' : 'index'},${nofollow ? 'nofollow' : 'follow'}`,
     indexable: !noindex,
+    // Filled in by resolveBlogPost once every language version of this post is known.
+    alternates: [],
     datePublished: post.publishedAt ? new Date(post.publishedAt).toISOString() : null,
     openGraph: {
       type: 'article',
@@ -100,6 +106,16 @@ function resolveBlogPost(post, origin, settings) {
   const locales = pageLocales(post, settings);
   const out = {};
   for (const locale of locales) out[locale] = resolveBlogPostLocale(post, locale, { origin, settings });
+
+  // hreflang (mirrors seoResolver.js#resolveOne): declared only between language versions that are
+  // indexable AND self-canonical. Reciprocal by construction - every eligible version lists the
+  // same set. x-default -> the site's default language when eligible, else the first eligible one.
+  const eligible = locales.filter(l => out[l].indexable && out[l].canonical === out[l].url);
+  if (eligible.length > 1) {
+    const def = eligible.includes(settings?.defaultLocale) ? settings.defaultLocale : eligible[0];
+    const set = [...eligible.map(l => ({ hreflang: l, href: out[l].url })), { hreflang: 'x-default', href: out[def].url }];
+    for (const l of eligible) out[l].alternates = set.map(a => ({ ...a }));
+  }
   return out;
 }
 

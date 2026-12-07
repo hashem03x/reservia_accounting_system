@@ -18,6 +18,11 @@ const websiteBlogPostSchema = new Schema(
       unique: true,
       match: [/^[a-z0-9-]+$/, 'Slug may only contain lowercase letters, numbers and hyphens'],
     },
+    // The Arabic slug (mirrors websitePageModel.js#slugAr): the Arabic version's address is
+    // "/blog/" + this slug, independent of the English slug. '' (the default, and every post
+    // created before) = the Arabic version keeps the English address. Uniqueness among the Arabic
+    // addresses is checked in controller/website/blogPostController.js (utils/website/blogSlugs.js).
+    slugAr: { type: String, trim: true, maxlength: 120, default: '' },
     titleEn: { type: String, trim: true, maxlength: 150, default: '' },
     titleAr: { type: String, trim: true, maxlength: 150, default: '' },
     // Short summary for cards/listings - separate from the SEO meta description, which has its own

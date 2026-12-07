@@ -11,6 +11,7 @@ const WebsiteCustomCode = require('../../models/website/websiteCustomCodeModel')
 const { loadSettings, loadPublishedPages, loadPublishedBlogPosts } = require('../../services/website/publishedSite');
 const { resolveSite, resolveDraft, normalizePath, localePath } = require('../../utils/website/seoResolver');
 const { lastSegment } = require('../../utils/website/pageSlugs');
+const { blogPostPaths } = require('../../utils/website/blogSlugs');
 const { resolveBlogPost } = require('../../utils/website/blogSeoResolver');
 const { publicNavigation } = require('../../utils/website/navigation');
 const { publicIntegrations } = require('./integrationController');
@@ -113,23 +114,33 @@ const pageOutput = (p, resolved) => ({
   sections: p.pageType === 'managed' ? p.sections : [],
 });
 
-const blogPostOutput = (p, resolved) => ({
-  slug: p.slug,
-  titleEn: p.titleEn || '',
-  titleAr: p.titleAr || '',
-  excerptEn: p.excerptEn || '',
-  excerptAr: p.excerptAr || '',
-  bodyEn: p.bodyEn || '',
-  bodyAr: p.bodyAr || '',
-  category: p.category || '',
-  tags: p.tags || [],
-  author: p.author || {},
-  featuredImage: p.featuredImage || null,
-  showRecentSidebar: p.showRecentSidebar !== false,
-  locales: p.locales,
-  publishedAt: p.publishedAt,
-  seo: resolved,
-});
+function blogPostOutput(p, resolved) {
+  // Optional (schemaVersion 1 stays compatible): the address of each language version, same
+  // meaning as pageOutput's pathEn/pathAr/slugEn/slugAr above. slugAr '' = Arabic keeps the
+  // English address (every post published before this field existed).
+  const paths = blogPostPaths(p);
+  return {
+    slug: p.slug,
+    slugEn: paths.slugEn,
+    slugAr: paths.slugAr,
+    pathEn: paths.en,
+    pathAr: paths.ar,
+    titleEn: p.titleEn || '',
+    titleAr: p.titleAr || '',
+    excerptEn: p.excerptEn || '',
+    excerptAr: p.excerptAr || '',
+    bodyEn: p.bodyEn || '',
+    bodyAr: p.bodyAr || '',
+    category: p.category || '',
+    tags: p.tags || [],
+    author: p.author || {},
+    featuredImage: p.featuredImage || null,
+    showRecentSidebar: p.showRecentSidebar !== false,
+    locales: p.locales,
+    publishedAt: p.publishedAt,
+    seo: resolved,
+  };
+}
 
 /**
  * Hash of everything the website renders from the feed (all of it except the generation time), so

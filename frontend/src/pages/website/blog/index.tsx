@@ -165,6 +165,7 @@ export default function WebsiteBlogPosts() {
                         <div className="font-medium">{title(p)}</div>
                         <div className="font-mono text-xs text-gray-500" dir="ltr">
                           /blog/{p.slug}
+                          {p.pathAr && p.pathAr !== p.pathEn ? <span> · {p.pathAr}</span> : null}
                         </div>
                       </Table.Td>
                       <Table.Td>{p.category || <span className="text-gray-400">—</span>}</Table.Td>

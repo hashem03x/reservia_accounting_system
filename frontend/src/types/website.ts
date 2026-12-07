@@ -277,6 +277,12 @@ export interface BlogAuthor {
 export interface WebsiteBlogPost {
   _id: string;
   slug: string;
+  /** The Arabic version's own slug; '' = the Arabic post keeps the English address. */
+  slugAr?: string;
+  /** Returned by the API (derived): the English slug and both addresses ("/blog/<slug>"). */
+  slugEn?: string;
+  pathEn?: string;
+  pathAr?: string;
   titleEn: string;
   titleAr: string;
   excerptEn: string;
@@ -322,6 +328,7 @@ export interface ResolvedBlogSeo {
   canonical: string;
   robots: string;
   indexable: boolean;
+  alternates: { hreflang: string; href: string }[];
   datePublished: string | null;
   openGraph: { type: string; title: string; description: string; image: string | null; url: string; locale: string; siteName: string };
   twitter: { card: string; cardSource: "custom" | "auto"; title: string; description: string; image: string | null; site: string | null };

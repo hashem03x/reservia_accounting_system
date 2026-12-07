@@ -51,7 +51,12 @@ const featuredImageRule = check('featuredImage')
     return true;
   });
 
+// Separate Arabic and English slugs (mirrors pageValidators.js#slugArRule). Detailed rules
+// (characters, uniqueness) are applied in blogPostController.js via utils/website/blogSlugs.js.
+const slugArRule = check('slugAr').optional({ nullable: true }).isString().withMessage('The Arabic slug must be text').bail().isLength({ max: 200 }).withMessage('The Arabic slug is too long');
+
 const sharedFields = [
+  slugArRule,
   check('titleEn').optional().isString().trim().isLength({ max: 150 }).withMessage('Title (English) must be at most 150 characters'),
   check('titleAr').optional().isString().trim().isLength({ max: 150 }).withMessage('Title (Arabic) must be at most 150 characters'),
   check('excerptEn').optional().isString().trim().isLength({ max: 300 }).withMessage('Excerpt (English) must be at most 300 characters'),

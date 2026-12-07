@@ -91,6 +91,7 @@ async function loadPublishedBlogPosts() {
     out.push({
       _id: p._id,
       slug: p.slug,
+      slugAr: p.slugAr || '',
       titleEn: snap.titleEn !== undefined ? snap.titleEn : p.titleEn || '',
       titleAr: snap.titleAr !== undefined ? snap.titleAr : p.titleAr || '',
       excerptEn: snap.excerptEn !== undefined ? snap.excerptEn : p.excerptEn || '',

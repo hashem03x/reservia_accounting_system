@@ -30,16 +30,18 @@ import { useBeforeUnload, useConfirm, errorMessage, Panel } from "../../_shared/
 import { ImageField } from "../../_shared/media-picker";
 import { LOCALE_LABELS, SEO_WARNING_LABELS, localeSuffix } from "../../_shared/seo-labels";
 import RichTextEditor from "../../_shared/rich-text-editor";
+import { blogArabicPath, normalizeSlugAr, slugArProblem } from "../../_shared/blog-slugs";
 
 // Website Management - one blog post's editor. Mirrors pages/[id]/index.tsx's shape (draft state,
 // dirty tracking, debounced live SEO preview, Publishing tab) with a Content tab suited to a blog
 // post (title/excerpt/rich body per language, category/tags/author/featured image) instead of a
 // sections array.
 
-type Draft = Pick<WebsiteBlogPost, "slug" | "titleEn" | "titleAr" | "excerptEn" | "excerptAr" | "bodyEn" | "bodyAr" | "category" | "tags" | "author" | "featuredImage" | "showRecentSidebar" | "locales"> & { seo: WebsiteSeo };
+type Draft = Pick<WebsiteBlogPost, "slug" | "titleEn" | "titleAr" | "excerptEn" | "excerptAr" | "bodyEn" | "bodyAr" | "category" | "tags" | "author" | "featuredImage" | "showRecentSidebar" | "locales"> & { slugAr: string; seo: WebsiteSeo };
 
 const toDraft = (p: WebsiteBlogPost): Draft => ({
   slug: p.slug,
+  slugAr: p.slugAr || "",
   titleEn: p.titleEn || "",
   titleAr: p.titleAr || "",
   excerptEn: p.excerptEn || "",
@@ -321,6 +323,32 @@ function ContentTab({
             <Checkbox value="en" label={translate("English", "الإنجليزية")} disabled={readOnly} />
           </div>
         </Checkbox.Group>
+      </Panel>
+
+      <Panel title={translate("Address", "العنوان")}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <TextInput label={translate("English slug (EN)", "المعرّف الإنجليزي (EN)")} value={draft.slug} dir="ltr" disabled data-testid="blog-slug-en" />
+          <TextInput
+            label={translate("Arabic slug (AR)", "المعرّف العربي (AR)")}
+            description={translate("Arabic letters allowed; spaces become hyphens. Empty = the Arabic post uses the English slug", "يمكن استخدام الحروف العربية؛ المسافات تصبح شرطات. فارغ = المقال العربي يستخدم المعرّف الإنجليزي")}
+            placeholder={draft.slug}
+            value={draft.slugAr}
+            onChange={(e) => setDraft((d) => (d ? { ...d, slugAr: e.currentTarget.value } : d))}
+            onBlur={() => setDraft((d) => (d ? { ...d, slugAr: normalizeSlugAr(d.slugAr) } : d))}
+            error={slugArProblem(normalizeSlugAr(draft.slugAr), translate)}
+            dir="rtl"
+            disabled={readOnly}
+            data-testid="blog-slug-ar"
+          />
+        </div>
+        <div className="mt-3 grid gap-1 text-xs text-gray-600" data-testid="blog-post-urls">
+          <div dir="ltr">
+            <span className="font-semibold">EN</span> <span data-testid="blog-url-en">/en/blog/{draft.slug}</span>
+          </div>
+          <div dir="ltr">
+            <span className="font-semibold">AR</span> <span data-testid="blog-url-ar">/ar{blogArabicPath(draft.slug, draft.slugAr)}</span>
+          </div>
+        </div>
       </Panel>
 
       <Panel title={translate("Content", "المحتوى")} side={<SegmentedControl size="xs" value={locale} onChange={(v) => setLocale(v as WebsiteLocale)} data={draft.locales.map((l) => ({ value: l, label: translate(LOCALE_LABELS[l]?.en ?? String(l), LOCALE_LABELS[l]?.ar ?? String(l)) }))} />}>
