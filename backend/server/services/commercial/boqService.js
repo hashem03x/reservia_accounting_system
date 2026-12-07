@@ -508,11 +508,6 @@ function buildPumpingBoqLines({ pump, motor, module_, strings, dcCable, submersi
  * never taken as 0. Engineer-typed balance-of-system lines are kept; one named like an automatic line
  * (same name, or starting with it) REPLACES it (never both). Feasibility is not calculated for Hybrid.
  */
-const HYBRID_PICKS = [
-  { keyField: 'hybridInverterKey', qtyField: 'hybridInverterQty', component: 'Hybrid Inverter', categories: ['Hybrid Inverter'], label: 'hybrid inverter', required: true },
-  { keyField: 'batteryKey', qtyField: 'batteryQty', component: 'Lithium Battery', categories: ['Lithium Batteries'], label: 'lithium battery', required: true },
-  { keyField: 'pvModuleKey', qtyField: 'pvModuleQty', component: 'Solar PV Modules', categories: ['PV Modules'], label: 'PV module', required: false },
-];
 const MAX_HYBRID_BOS_LINES = 30;
 const HYBRID_STRUCTURE_TYPES = ['Rooftop', 'Ground Mounted', 'Hangar Roof'];
 /** Where each Hybrid BOQ line comes from (reported on engineeringResult.structure; tested against both engines). */
@@ -542,6 +537,101 @@ function positiveQty(v) {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : null;
 }
 const round2 = n => Math.round(n * 100) / 100;
+
+/** Candidate shapes for hybridSizingEngine's selection functions, from a real Price Book item. */
+const batteryCandidate = item => {
+  const capacityKwh = (item.attrs?.voltageV ?? item.n1) > 0 && (item.attrs?.capacityAh ?? item.n2) > 0 ? ((item.attrs?.voltageV ?? item.n1) * (item.attrs?.capacityAh ?? item.n2)) / 1000 : null;
+  return { key: item.key, unitPrice: item.unitPrice, capacityKwh, ratedDischargeKw: item.attrs?.ratedDischargeKw ?? null };
+};
+const inverterCandidate = item => ({ key: item.key, unitPrice: item.unitPrice, ratedKw: item.attrs?.ratedKw ?? item.n1 ?? null });
+
+/**
+ * Battery (Hybrid Deal Engine completion, section 2): the engineer may PIN a specific Price Book
+ * model (ei.batteryKey) - validated against the requirement, exactly as before. WITHOUT a pin, the
+ * system AUTOMATICALLY selects the cheapest technically valid configuration from every real
+ * "Lithium Batteries" Price Book item - never a guess, never just the lowest unit price. Each
+ * candidate is evaluated against its OWN resolved DoD (a battery with its own DoD value needs a
+ * genuinely different nameplate capacity than one falling back to the rule's default), so the
+ * comparison calls hybridSizingEngine.selectBattery once per candidate (the SAME pure function the
+ * manual-pin path and every unit test use - no second selection formula) and keeps the cheapest.
+ */
+async function resolveBatteryPick({ ei, usableKwh, rules }) {
+  const criticalLoadKw = Number(ei.criticalLoadKw);
+  if (ei.batteryKey) {
+    const item = await priceBook.getItemByKey(ei.batteryKey);
+    if (item.category !== 'Lithium Batteries') throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a lithium battery.`, 400);
+    if (!(typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0)) {
+      throw new ApiError(`Price Book item "${item.key}" (lithium battery) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
+    }
+    const c = batteryCandidate(item);
+    if (!(c.capacityKwh > 0) || !(c.ratedDischargeKw > 0)) {
+      throw new ApiError(`Price Book item "${item.key}" (lithium battery) is missing its capacity (voltage x Ah) or rated discharge power (kW) in its technical data - complete it before calculating. A missing value is never taken as 0 or ignored.`, 400);
+    }
+    const dod = hybridSizing.resolveDodPct(item.attrs?.dodPct, rules);
+    const nameplateKwh = hybridSizing.batteryNameplateCapacityKwh({ usableKwh, dodPct: dod.dodPct });
+    const selected = hybridSizing.selectBattery({ candidates: [c], nameplateKwh, criticalLoadKw });
+    if (!selected) throw new ApiError(`Price Book item "${item.key}" (lithium battery) cannot meet the ${criticalLoadKw} kW critical load discharge requirement at any quantity. Choose a different battery.`, 400);
+    return { item, qty: selected.qty, dod, selectionMethod: 'manual', totalCost: selected.totalCost, nameplateKwh };
+  }
+
+  const items = await priceBook.getItemsByCategory('Lithium Batteries');
+  let best = null;
+  let bestDod = null;
+  let bestNameplateKwh = null;
+  const allCandidates = [];
+  for (const item of items) {
+    const c = batteryCandidate(item);
+    allCandidates.push(c);
+    const dod = hybridSizing.resolveDodPct(item.attrs?.dodPct, rules);
+    const nameplateKwh = hybridSizing.batteryNameplateCapacityKwh({ usableKwh, dodPct: dod.dodPct });
+    const selected = hybridSizing.selectBattery({ candidates: [c], nameplateKwh, criticalLoadKw });
+    if (selected && hybridSizing.cheaperOrTieBreak(selected, best)) {
+      best = selected;
+      bestDod = dod;
+      bestNameplateKwh = nameplateKwh;
+    }
+  }
+  if (!best) {
+    const reasons = hybridSizing.explainBatteryRejection({ candidates: allCandidates });
+    const detail = reasons.length ? reasons.map(r => `"${r.key}": ${r.reason}`).join('; ') : 'no "Lithium Batteries" items exist in the Price Book at all';
+    throw new ApiError(`No lithium battery in the Price Book can meet the required ${Math.round(usableKwh)} kWh usable capacity and ${criticalLoadKw} kW critical load discharge requirement. Checked: ${detail}.`, 400);
+  }
+  const item = items.find(it => it.key === best.key);
+  return { item, qty: best.qty, dod: bestDod, selectionMethod: 'auto', totalCost: best.totalCost, nameplateKwh: bestNameplateKwh };
+}
+
+/**
+ * Hybrid inverter (section 3): same PIN-or-auto-select pattern as the battery above. The minimum
+ * required capacity (1.25 x critical load, configurable) is the SAME for every candidate, so this
+ * can call hybridSizingEngine.selectHybridInverter once with every real candidate together.
+ */
+async function resolveInverterPick({ ei, rules }) {
+  const criticalLoadKw = Number(ei.criticalLoadKw);
+  const minKw = hybridSizing.minHybridInverterKw({ criticalLoadKw, rules });
+  if (ei.hybridInverterKey) {
+    const item = await priceBook.getItemByKey(ei.hybridInverterKey);
+    if (item.category !== 'Hybrid Inverter') throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a hybrid inverter.`, 400);
+    if (!(typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0)) {
+      throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
+    }
+    const c = inverterCandidate(item);
+    if (!(c.ratedKw > 0)) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) has no rated AC power (kW) in its technical data - complete it before calculating.`, 400);
+    const selected = hybridSizing.selectHybridInverter({ candidates: [c], minKw });
+    if (!selected) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) is below the minimum required capacity (${minKw.toFixed(1)} kW = ${rules.inverterSizingFactor} x the ${criticalLoadKw} kW critical load) even at a higher quantity. Choose a different inverter.`, 400);
+    return { item, qty: selected.qty, selectionMethod: 'manual', totalCost: selected.totalCost, minKw };
+  }
+
+  const items = await priceBook.getItemsByCategory('Hybrid Inverter');
+  const candidates = items.map(inverterCandidate);
+  const best = hybridSizing.selectHybridInverter({ candidates, minKw });
+  if (!best) {
+    const reasons = hybridSizing.explainInverterRejection({ candidates });
+    const detail = reasons.length ? reasons.map(r => `"${r.key}": ${r.reason}`).join('; ') : 'no "Hybrid Inverter" items exist in the Price Book at all';
+    throw new ApiError(`No hybrid inverter in the Price Book can meet the required ${minKw.toFixed(1)} kW minimum capacity (${rules.inverterSizingFactor} x the ${criticalLoadKw} kW critical load). Checked: ${detail}.`, 400);
+  }
+  const item = items.find(it => it.key === best.key);
+  return { item, qty: best.qty, selectionMethod: 'auto', totalCost: best.totalCost, minKw };
+}
 
 // Deal Engine Change: Hybrid Sizing and Feasibility Rules, approved by the MD on 6 Dec 2026 (rule-set
 // version 1, hybridSizingEngine.js). Section 13's mandatory engineering inputs - missing ANY of
@@ -575,10 +665,11 @@ function assertHybridInputs(ei) {
   if (ei.backupHours != null && positiveQty(ei.backupHours) == null) throw new ApiError('Backup hours must be a positive number when overriding the default.', 400);
 }
 
-async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null }) {
+async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null, projectId = null }) {
   const ei = engineeringInput || {};
   assertHybridInputs(ei);
-  const rules = await hybridSizingConfig.activeRules();
+  const effective = await hybridSizingConfig.getEffectiveConfig(projectId);
+  const rules = effective.rules;
   const defaultBackup = hybridSizing.defaultBackupHours(ei.siteType, rules);
   const backupHoursOverridden = ei.backupHours != null && positiveQty(ei.backupHours) !== defaultBackup;
   if (backupHoursOverridden && !String(ei.backupHoursOverrideReason || '').trim()) {
@@ -586,56 +677,37 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   }
   const usableKwh = hybridSizing.batteryUsableCapacityKwh({ criticalLoadKw: Number(ei.criticalLoadKw), backupHours: positiveQty(ei.backupHours) || defaultBackup });
 
+  // Battery and hybrid inverter (Hybrid Deal Engine completion, sections 2-3): the engineer may pin
+  // a specific Price Book model, or let the system automatically select the cheapest technically
+  // valid configuration - see resolveBatteryPick/resolveInverterPick above. Never a typed quantity.
+  const batteryPick = await resolveBatteryPick({ ei, usableKwh, rules });
+  const inverterPick = await resolveInverterPick({ ei, rules });
   const picks = [];
   const picked = {};
-  for (const pick of HYBRID_PICKS) {
-    const key = ei[pick.keyField];
-    if (!key) {
-      if (pick.required) throw new ApiError(`Select the ${pick.label} from the Price Book - its quantity is sized automatically from the approved Hybrid rules.`, 400);
-      continue;
-    }
-    const item = await priceBook.getItemByKey(key);
-    if (!pick.categories.includes(item.category)) throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a ${pick.label}.`, 400);
+  const lineFor = (component, pick) => ({
+    component, unit: pick.item.unit || 'pcs', qty: pick.qty, unitPrice: pick.item.unitPrice, total: pick.qty * pick.item.unitPrice,
+    ...linePriceFields(pick.item.priceInfo, pick.item.key),
+    description: `${pick.item.brand || ''} ${pick.item.model || ''} - ${pick.item.spec || ''}`.trim().slice(0, 200),
+  });
+  picked['Hybrid Inverter'] = inverterPick;
+  picked['Lithium Battery'] = batteryPick;
+  picks.push(lineFor('Hybrid Inverter', inverterPick), lineFor('Lithium Battery', batteryPick));
+
+  // PV modules: still an OPTIONAL manual pick (no approved rule to auto-select a module brand/model) -
+  // sized from the PV target below, once the inverter capacity (for the DC/AC allocation) is known.
+  let pv = null;
+  if (ei.pvModuleKey) {
+    const item = await priceBook.getItemByKey(ei.pvModuleKey);
+    if (item.category !== 'PV Modules') throw new ApiError(`Price Book item "${item.key}" is a "${item.category}", not a PV module.`, 400);
     if (!(typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0)) {
-      throw new ApiError(`Price Book item "${item.key}" (${pick.label}) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
+      throw new ApiError(`Price Book item "${item.key}" (PV module) has no valid price - add a supplier or reference price before calculating. A missing price is never taken as 0.`, 400);
     }
-
-    let qty;
-    let dod = null;
-    if (pick.component === 'Lithium Battery') {
-      const capacityKwh = (item.attrs?.voltageV ?? item.n1) > 0 && (item.attrs?.capacityAh ?? item.n2) > 0 ? ((item.attrs?.voltageV ?? item.n1) * (item.attrs?.capacityAh ?? item.n2)) / 1000 : null;
-      const ratedDischargeKw = item.attrs?.ratedDischargeKw ?? null;
-      dod = hybridSizing.resolveDodPct(item.attrs?.dodPct, rules);
-      const nameplateKwh = hybridSizing.batteryNameplateCapacityKwh({ usableKwh, dodPct: dod.dodPct });
-      if (!(capacityKwh > 0) || !(ratedDischargeKw > 0)) {
-        throw new ApiError(`Price Book item "${item.key}" (lithium battery) is missing its capacity (voltage x Ah) or rated discharge power (kW) in its technical data - complete it before calculating. A missing value is never taken as 0 or ignored.`, 400);
-      }
-      const selected = hybridSizing.selectBattery({ candidates: [{ key: item.key, unitPrice: item.unitPrice, capacityKwh, ratedDischargeKw }], nameplateKwh, criticalLoadKw: Number(ei.criticalLoadKw) });
-      if (!selected) throw new ApiError(`Price Book item "${item.key}" (lithium battery) cannot meet the ${ei.criticalLoadKw} kW critical load discharge requirement at any quantity - its rated discharge power is too low. Choose a different battery.`, 400);
-      qty = selected.qty;
-    } else if (pick.component === 'Hybrid Inverter') {
-      const ratedKw = item.attrs?.ratedKw ?? item.n1 ?? null;
-      const minKw = hybridSizing.minHybridInverterKw({ criticalLoadKw: Number(ei.criticalLoadKw), rules });
-      if (!(ratedKw > 0)) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) has no rated AC power (kW) in its technical data - complete it before calculating.`, 400);
-      const selected = hybridSizing.selectHybridInverter({ candidates: [{ key: item.key, unitPrice: item.unitPrice, ratedKw }], minKw });
-      if (!selected) throw new ApiError(`Price Book item "${item.key}" (hybrid inverter) is below the minimum required capacity (${minKw.toFixed(1)} kW = 1.25 x the ${ei.criticalLoadKw} kW critical load) even at a higher quantity. Choose a different inverter.`, 400);
-      qty = selected.qty;
-    } else {
-      // PV modules (optional pick): sized from the PV target below, once the inverter capacity (for
-      // the DC/AC allocation) is known - deferred to right after this loop, not computed here.
-      qty = positiveQty(ei[pick.qtyField]) || 1; // placeholder; replaced once the target PV kWp is known.
-    }
-
-    picked[pick.component] = { item, qty, dod };
-    picks.push({
-      component: pick.component, unit: item.unit || 'pcs', qty, unitPrice: item.unitPrice, total: qty * item.unitPrice,
-      ...linePriceFields(item.priceInfo, item.key),
-      description: `${item.brand || ''} ${item.model || ''} - ${item.spec || ''}`.trim().slice(0, 200),
-    });
+    pv = { item, qty: 1 }; // placeholder; replaced once the target PV kWp is known.
+    picked['Solar PV Modules'] = pv;
+    picks.push(lineFor('Solar PV Modules', pv));
   }
   const inv = picked['Hybrid Inverter'];
   const bat = picked['Lithium Battery'];
-  let pv = picked['Solar PV Modules'];
   const invKw = inv.item.attrs?.ratedKw ?? inv.item.n1 ?? null;
   const invQty = Math.round(inv.qty);
 
@@ -831,8 +903,18 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
       sizingNote: 'The hybrid inverter, lithium battery and PV module MODELS are chosen from the Price Book; their QUANTITIES are sized automatically from the approved Hybrid Sizing and Feasibility Rules (6 Dec 2026, rule-set version 1). The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once); the balance of system is derived from the selections with the existing rules (Price Book, Rates matrix, Pricing Configuration, Off-Grid DC protection rate).',
       structure: Object.fromEntries(finalLines.map(l => [l.component, HYBRID_BOQ_STRUCTURE[l.component] || { engineer: true }])),
       feasibilityNote: 'Simple payback needs the revision\'s priced CAPEX (incl. VAT) - computed once the revision is priced (commercialPricingService), not at BOQ-build time; area fit and DC/AC ratio are already known here.',
-      inverter: { key: inv.item.key, qty: inv.qty, ratedKw: invKw, totalKw: invKw > 0 ? invKw * inv.qty : null, acPhases },
-      battery: { key: bat.item.key, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh, totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null, dodPctUsed: bat.dod?.dodPct ?? null, dodFromBatteryData: bat.dod?.fromBatteryData ?? false },
+      inverter: {
+        key: inv.item.key, brand: inv.item.brand, model: inv.item.model, qty: inv.qty, ratedKw: invKw, totalKw: invKw > 0 ? invKw * inv.qty : null, acPhases,
+        unitPrice: inv.item.unitPrice, totalCost: inv.totalCost, minKwRequired: inv.minKw,
+        selectionMethod: inv.selectionMethod, supplierCode: inv.item.priceInfo?.supplierCode || null, supplierName: inv.item.priceInfo?.supplierName || null,
+      },
+      battery: {
+        key: bat.item.key, brand: bat.item.brand, model: bat.item.model, qty: bat.qty, voltageV: batteryV, capacityAh: batteryAh,
+        totalKwh: batteryV > 0 && batteryAh > 0 ? Math.round(((batteryV * batteryAh * bat.qty) / 1000) * 100) / 100 : null,
+        dodPctUsed: bat.dod?.dodPct ?? null, dodFromBatteryData: bat.dod?.fromBatteryData ?? false, nameplateKwhRequired: bat.nameplateKwh,
+        unitPrice: bat.item.unitPrice, totalCost: bat.totalCost,
+        selectionMethod: bat.selectionMethod, supplierCode: bat.item.priceInfo?.supplierCode || null, supplierName: bat.item.priceInfo?.supplierName || null,
+      },
       pv: pv ? { key: pv.item.key, qty: pv.qty, pmaxW, kWp: pvKwp, modulesPerString, strings } : null,
       balanceOfSystem: { structureType, acLengthM, acPhases, dcLengthM, acRouteM, openLines: finalLines.filter(l => l.total == null).map(l => l.component), replacedByEngineer },
       batteryLineTotal: finalLines.find(l => l.component === 'Lithium Battery')?.total || 0,
@@ -845,6 +927,14 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
         // pricing - no second database read) can complete the feasibility gate with the now-known
         // CAPEX without re-fetching the config and risking a different version mid-calculation.
         rules,
+        // The exact configuration SNAPSHOT this revision was sized with (project-specific Hybrid
+        // Rules, 6 Dec 2026 completion): the global version, and - when this project has its own
+        // overrides - which rules were overridden and the project's own config version. A later
+        // change to either never alters an already-saved revision (same convention as
+        // pricingConfigApplied on the commercial pricing side).
+        configVersion: effective.version,
+        projectConfigVersion: effective.scope?.projectVersion || null,
+        overriddenRules: effective.scope?.overrides || [],
         backupHours: { ...sizingSoFar.backupHours, overrideReason: backupHoursOverridden ? String(ei.backupHoursOverrideReason || '').trim() : null },
         dod: sizingSoFar.dod,
         battery: sizingSoFar.battery,
@@ -866,7 +956,7 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   };
 }
 
-async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [] }) {
+async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [], projectId = null }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
   const country = canonicalCountry(rawCountry) || rawCountry;
@@ -884,7 +974,7 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));
   if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region }));
   if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
-  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, engineSettings }));
+  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, engineSettings, projectId }));
   // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
   // workbooks (see the implementation plan) - flagged rather than faked.
   throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);

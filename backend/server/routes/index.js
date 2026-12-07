@@ -185,6 +185,8 @@ const mountRoutes = app => {
   app.use('/api/v1/commercial/dashboard', require('./commercial/dashboardRoute'));
   // QA finding B3 - the Finance-managed pricing configuration (levers + VAT).
   app.use('/api/v1/commercial/pricing-config', require('./commercial/pricingConfigRoute'));
+  // Hybrid Sizing and Feasibility Rules (6 Dec 2026 completion) - global configuration.
+  app.use('/api/v1/commercial/hybrid-config', require('./commercial/hybridSizingConfigRoute'));
   // QA finding B5 - CRM -> Commercial handoff (staff-session, CRM-access gated; see the route file).
   app.use('/api/v1/commercial/handoff', require('./commercial/handoffRoute'));
   app.use('/api/v1/commercial/attachments', require('./commercial/projectAttachmentRoute').byId);

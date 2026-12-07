@@ -6,6 +6,7 @@ const handoffController = require('../../controller/commercial/handoffController
 const projectAttachmentRoute = require('./projectAttachmentRoute');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
 const pricingConfigController = require('../../controller/commercial/pricingConfigController');
+const hybridSizingConfigController = require('../../controller/commercial/hybridSizingConfigController');
 
 // Mounted at /api/v1/commercial/projects. Central Business Portal SSO (same JWT session as the
 // rest of the app): authController.protect loads the real user and its systemMemberships from the
@@ -37,6 +38,13 @@ router.get('/:id/pricing-config', pricingConfigController.requireReadAccess, pri
 router.put('/:id/pricing-config', pricingConfigController.requireManageAccess, requireActiveProject('project'), pricingConfigController.updateProjectConfig);
 router.post('/:id/pricing-config/reset', pricingConfigController.requireManageAccess, requireActiveProject('project'), pricingConfigController.resetProjectConfig);
 router.get('/:id/pricing-config/history', pricingConfigController.requireReadAccess, pricingConfigController.getProjectHistory);
+// Project-specific Hybrid Sizing and Feasibility Rules (6 Dec 2026 completion): read by any Deal
+// Engine member (requireCommercialAccess above); the MD-only write gate is enforced in
+// hybridSizingConfigService.js itself, never only here.
+router.get('/:id/hybrid-config', hybridSizingConfigController.getProjectConfig);
+router.put('/:id/hybrid-config', requireActiveProject('project'), hybridSizingConfigController.updateProjectConfig);
+router.post('/:id/hybrid-config/reset', requireActiveProject('project'), hybridSizingConfigController.resetProjectConfig);
+router.get('/:id/hybrid-config/history', hybridSizingConfigController.getProjectHistory);
 router.use('/:projectId/attachments', projectAttachmentRoute);
 
 module.exports = router;

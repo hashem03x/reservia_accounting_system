@@ -126,8 +126,16 @@ const HYBRID_MANDATORY_INPUTS = {
 
 maybeTest('A2: the Hybrid main equipment MODEL is what the engineer picked - inverter + battery required, PV and balance-of-system optional; quantities are sized by the approved rules, never typed', async () => {
   const pb = await priceBook();
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, batteryKey: pb.battery.key } }), /Select the hybrid inverter/);
-  await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key } }), /Select the lithium battery/);
+  // Hybrid Deal Engine completion (section 2-3): WITHOUT a pinned key, the system automatically
+  // selects the cheapest technically valid model from the Price Book instead of refusing - this
+  // fixture's only valid inverter/battery is pb.inverter/pb.battery (pb.unpriced has no usable
+  // price), so omitting the key still resolves to exactly that model.
+  const autoInv = await boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, batteryKey: pb.battery.key } });
+  assert.equal(autoInv.engineeringResult.inverter.key, pb.inverter.key, 'auto-selected the only valid hybrid inverter');
+  assert.equal(autoInv.engineeringResult.inverter.selectionMethod, 'auto');
+  const autoBat = await boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.inverter.key } });
+  assert.equal(autoBat.engineeringResult.battery.key, pb.battery.key, 'auto-selected the only valid lithium battery');
+  assert.equal(autoBat.engineeringResult.battery.selectionMethod, 'auto');
   // an Off-Grid inverter is not a hybrid inverter
   await assert.rejects(() => boqService.runHybrid({ engineeringInput: { ...HYBRID_MANDATORY_INPUTS, hybridInverterKey: pb.offGridInverter.key, batteryKey: pb.battery.key } }), /not a hybrid inverter/);
   // a 0 / missing price is refused, never priced at 0
@@ -165,6 +173,10 @@ maybeTest('A2: the Hybrid main equipment MODEL is what the engineer picked - inv
   assert.equal(built.lines[0].materialItemKey, pb.inverter.key);
   assert.equal(built.engineeringResult.method, 'hybrid-sizing-rules-v1');
   assert.equal(built.engineeringResult.battery.totalKwh, 48); // 48V x 100Ah x 10 units / 1000
+  assert.equal(built.engineeringResult.inverter.selectionMethod, 'manual', 'a pinned key is a manual selection');
+  assert.equal(built.engineeringResult.battery.selectionMethod, 'manual');
+  assert.equal(built.engineeringResult.inverter.totalCost, 85000);
+  assert.equal(built.engineeringResult.battery.totalCost, 420000);
   assert.match(built.engineeringResult.feasibilityNote, /CAPEX/);
   assert.equal(built.engineeringResult.hybridSizing.generatorRetained, true);
   assert.equal(built.engineeringResult.hybridSizing.battery.nameplateKwh, 45);

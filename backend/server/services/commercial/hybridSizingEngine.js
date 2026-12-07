@@ -67,25 +67,40 @@ function batteryNameplateCapacityKwh({ usableKwh, dodPct }) {
   return usableKwh / (dodPct / 100);
 }
 
+const hasValidPrice = c => typeof c.unitPrice === 'number' && Number.isFinite(c.unitPrice) && c.unitPrice > 0;
+/** Deterministic tie-break (lowest key, lexicographic) - two candidates at the exact same total cost must always resolve to the same one, regardless of Price Book iteration order. */
+const cheaperOrTieBreak = (candidate, best) => !best || candidate.totalCost < best.totalCost || (candidate.totalCost === best.totalCost && String(candidate.key) < String(best.key));
+
 /**
  * E. Battery power + capacity check, over a list of REAL Price Book candidates (each
- * { key, unitPrice, capacityKwh, ratedDischargeKw }). Picks the cheapest candidate whose whole-unit
- * quantity (rounded UP) satisfies BOTH the nameplate capacity and the discharge-power requirement -
- * never a product that cannot meet the power check at any quantity. Returns null (never a guess)
- * when nothing in the list can do it.
+ * { key, unitPrice, capacityKwh, ratedDischargeKw }). Picks the CHEAPEST TOTAL CONFIGURATION (unit
+ * price x the whole-unit quantity actually needed - never just the lowest unit price) whose
+ * quantity (rounded UP) satisfies BOTH the nameplate capacity and the discharge-power requirement.
+ * Rejects a candidate with no valid purchasing price (missing/zero/non-finite) or missing/invalid
+ * capacity or discharge-power data - never a guessed selection. Returns null when nothing qualifies.
  */
 function selectBattery({ candidates, nameplateKwh, criticalLoadKw }) {
   let best = null;
   for (const c of candidates || []) {
-    if (!(c.capacityKwh > 0) || !(c.ratedDischargeKw > 0)) continue;
+    if (!hasValidPrice(c) || !(c.capacityKwh > 0) || !(c.ratedDischargeKw > 0)) continue;
     const qtyForCapacity = Math.ceil(nameplateKwh / c.capacityKwh);
     const qtyForPower = Math.ceil(criticalLoadKw / c.ratedDischargeKw);
     const qty = Math.max(1, qtyForCapacity, qtyForPower);
     if (qty * c.ratedDischargeKw < criticalLoadKw - 1e-9) continue; // cannot meet the power check at any quantity actually offered
-    const totalCost = qty * c.unitPrice;
-    if (!best || totalCost < best.totalCost) best = { ...c, qty, totalKwh: r2(qty * c.capacityKwh), totalDischargeKw: r2(qty * c.ratedDischargeKw), totalCost };
+    const candidate = { ...c, qty, totalKwh: r2(qty * c.capacityKwh), totalDischargeKw: r2(qty * c.ratedDischargeKw), totalCost: r2(qty * c.unitPrice) };
+    if (cheaperOrTieBreak(candidate, best)) best = candidate;
   }
   return best;
+}
+
+/** Why NO candidate in the list could be selected (selectBattery returned null) - one real reason per candidate, never a guess. Used to build the error message boqService.js shows the engineer. */
+function explainBatteryRejection({ candidates }) {
+  return (candidates || []).map(c => {
+    if (!hasValidPrice(c)) return { key: c.key, reason: 'no valid supplier or reference price' };
+    if (!(c.capacityKwh > 0)) return { key: c.key, reason: 'no usable capacity (voltage x Ah) in its technical data' };
+    if (!(c.ratedDischargeKw > 0)) return { key: c.key, reason: 'no rated discharge power (kW) in its technical data' };
+    return { key: c.key, reason: 'meets the requirement' };
+  });
 }
 
 /** F. Minimum hybrid inverter capacity (kW) = critical load kW x the sizing factor (1.25 default). */
@@ -93,18 +108,32 @@ function minHybridInverterKw({ criticalLoadKw, rules = DEFAULT_RULES }) {
   return criticalLoadKw * rules.inverterSizingFactor;
 }
 
-/** Whole hybrid-inverter units from real Price Book candidates ({ key, unitPrice, ratedKw }) - cheapest that meets the minimum, never one that doesn't. */
+/**
+ * Whole hybrid-inverter units from real Price Book candidates ({ key, unitPrice, ratedKw }) -
+ * cheapest TOTAL configuration (unit price x quantity actually needed, never just the lowest unit
+ * price) that meets the minimum combined AC capacity; rejects a candidate with no valid price or
+ * no rated AC power. Returns null when nothing qualifies.
+ */
 function selectHybridInverter({ candidates, minKw }) {
   let best = null;
   for (const c of candidates || []) {
-    if (!(c.ratedKw > 0)) continue;
+    if (!hasValidPrice(c) || !(c.ratedKw > 0)) continue;
     const qty = Math.max(1, Math.ceil(minKw / c.ratedKw));
     const totalKw = qty * c.ratedKw;
     if (totalKw < minKw - 1e-9) continue;
-    const totalCost = qty * c.unitPrice;
-    if (!best || totalCost < best.totalCost) best = { ...c, qty, totalKw: r2(totalKw), totalCost };
+    const candidate = { ...c, qty, totalKw: r2(totalKw), totalCost: r2(qty * c.unitPrice) };
+    if (cheaperOrTieBreak(candidate, best)) best = candidate;
   }
   return best;
+}
+
+/** Why NO candidate in the list could be selected (selectHybridInverter returned null). */
+function explainInverterRejection({ candidates }) {
+  return (candidates || []).map(c => {
+    if (!hasValidPrice(c)) return { key: c.key, reason: 'no valid supplier or reference price' };
+    if (!(c.ratedKw > 0)) return { key: c.key, reason: 'no rated AC power (kW) in its technical data' };
+    return { key: c.key, reason: 'meets the requirement' };
+  });
 }
 
 /** H. Daily PV energy target = daytime load (daily energy x (1 - night share)) + one battery charge (the USABLE capacity). */
@@ -230,6 +259,8 @@ function sizeHybridSystem({
 module.exports = {
   DEFAULT_RULES, SITE_TYPES, DATA_SOURCES,
   defaultBackupHours, batteryUsableCapacityKwh, resolveDodPct, batteryNameplateCapacityKwh,
-  selectBattery, minHybridInverterKw, selectHybridInverter, dailyPvEnergyTargetKwh, pvSizeBeforeAreaCapKwp,
+  selectBattery, explainBatteryRejection, minHybridInverterKw, selectHybridInverter, explainInverterRejection,
+  cheaperOrTieBreak, hasValidPrice,
+  dailyPvEnergyTargetKwh, pvSizeBeforeAreaCapKwp,
   applyAreaCap, allocatePv, simplePaybackYears, feasibilityGate, sizeHybridSystem,
 };

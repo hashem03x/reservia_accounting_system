@@ -299,6 +299,9 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
       supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
       manualLines: useManualLines,
       itemPicks: useItemPicks,
+      // Project-specific Hybrid Rules (6 Dec 2026 completion) - runHybrid resolves global + this
+      // project's own overrides; every other category ignores this field.
+      projectId: project._id,
     }));
   } catch (err) {
     throw (await namedMissingItems(err, engineeringInput, revision)) || err;

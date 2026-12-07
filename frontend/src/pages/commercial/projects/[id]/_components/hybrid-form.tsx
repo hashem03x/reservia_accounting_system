@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActionIcon, Alert, Badge, Button, NumberInput, Select, Table, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import useDataHandler from "@/hooks/useDataHandler";
+import usePrivateRequest from "@/hooks/usePrivateRequest";
 import handleRequest from "@/utils/helpers/handle-request";
 import { notifyRecalculated, newRequestId } from "../../../_shared/recalcNotice";
 import usePricingAccess from "../../../_shared/usePricingAccess";
@@ -28,6 +29,12 @@ type HybridSizing = {
   inverter: { minKw: number };
   pv: { daytimeKwh: number; dailyTargetKwh: number; requiredKwpBeforeAreaCap: number; achievableKwp: number; fitsArea: boolean; areaShortfallKwp: number; requiredAreaM2: number | null; hybridPvKwp: number; onGridPvKwp: number; dcAcRatio: number | null };
   generatorRetained: boolean;
+};
+type SelectedComponent = {
+  key: string; brand?: string; model?: string; qty: number; unitPrice?: number; totalCost?: number;
+  selectionMethod?: "manual" | "auto"; supplierCode?: string | null; supplierName?: string | null;
+  ratedKw?: number; totalKw?: number; minKwRequired?: number;
+  voltageV?: number; capacityAh?: number; totalKwh?: number; nameplateKwhRequired?: number; dodPctUsed?: number; dodFromBatteryData?: boolean;
 };
 type HybridFeasibility = {
   type: "hybrid"; status: "PASS" | "PASS WITH FLAG" | "FAIL";
@@ -92,9 +99,10 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
 
   function handleSubmit() {
     handleRequest(language, setLoading, setError, async () => {
-      if (!hybridInverterKey || !batteryKey) {
-        throw new Error(translate("Select the hybrid inverter and the lithium battery from the Price Book.", "اختر العاكس الهجين وبطارية الليثيوم من قائمة الأسعار."));
-      }
+      // Hybrid Deal Engine completion (6 Dec 2026): the inverter/battery MODEL is now optional - a
+      // blank selection lets the backend automatically pick the cheapest technically valid
+      // configuration from the Price Book (services/commercial/boqService.js#resolveBatteryPick /
+      // resolveInverterPick). Only the mandatory ENGINEERING inputs below are still required.
       // Mandatory sizing inputs (section 13) - checked here too so the engineer sees a clear message
       // before submitting; the backend enforces the same rule regardless.
       const required: [string, number | "" | string][] = [
@@ -116,7 +124,7 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
       }
       if ((siteCrew === "") !== (siteDays === "")) throw new Error(translate("Enter both crew size and days on site, or neither.", "أدخل عدد الطاقم وعدد الأيام معاً أو اتركهما فارغين."));
       const engineeringInput: Record<string, unknown> = {
-        hybridInverterKey, batteryKey, pvModuleKey: pvModuleKey || null,
+        hybridInverterKey: hybridInverterKey || null, batteryKey: batteryKey || null, pvModuleKey: pvModuleKey || null,
         dailyEnergyKwh: Number(dailyEnergyKwh), peakLoadKw: Number(peakLoadKw), dataSource, criticalLoadKw: Number(criticalLoadKw),
         nightSharePct: Number(nightSharePct), siteType, dieselPriceEgpPerLitre: Number(dieselPriceEgpPerLitre),
         generatorLitresPerKwh: Number(generatorLitresPerKwh), generatorSizeKva: Number(generatorSizeKva), availableAreaM2: Number(availableAreaM2),
@@ -180,17 +188,30 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
 
       <SectionCard title={translate("Hybrid Inverter, Battery and PV model (Price Book)", "طراز العاكس الهجين والبطارية واللوح (قائمة الأسعار)")}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <PriceBookSelect label={translate("Hybrid inverter", "العاكس الهجين")} items={inverters} value={hybridInverterKey} onChange={setHybridInverterKey} spec={(i) => (i.attrs?.ratedKw ?? i.n1 ? `${i.attrs?.ratedKw ?? i.n1} kW` : i.spec || "")} required />
-          <PriceBookSelect label={translate("Lithium battery", "بطارية الليثيوم")} items={batteries} value={batteryKey} onChange={setBatteryKey} spec={(i) => `${i.attrs?.voltageV ?? i.n1 ?? ""} V / ${i.attrs?.capacityAh ?? i.n2 ?? ""} Ah`} required />
+          <PriceBookSelect
+            label={translate("Hybrid inverter (optional - pin a model, or leave blank to auto-select the cheapest valid one)", "العاكس الهجين (اختياري - حدد طرازاً أو اتركه فارغاً للاختيار التلقائي الأرخص والصالح)")}
+            items={inverters} value={hybridInverterKey} onChange={setHybridInverterKey} spec={(i) => (i.attrs?.ratedKw ?? i.n1 ? `${i.attrs?.ratedKw ?? i.n1} kW` : i.spec || "")} clearable
+          />
+          <PriceBookSelect
+            label={translate("Lithium battery (optional - pin a model, or leave blank to auto-select the cheapest valid one)", "بطارية الليثيوم (اختياري - حدد طرازاً أو اتركه فارغاً للاختيار التلقائي الأرخص والصالح)")}
+            items={batteries} value={batteryKey} onChange={setBatteryKey} spec={(i) => `${i.attrs?.voltageV ?? i.n1 ?? ""} V / ${i.attrs?.capacityAh ?? i.n2 ?? ""} Ah`} clearable
+          />
           <PriceBookSelect label={translate("PV module (optional)", "اللوح الشمسي (اختياري)")} items={pvModules} value={pvModuleKey} onChange={setPvModuleKey} spec={(i) => `${i.attrs?.pmaxW ?? i.n1 ?? ""} W`} clearable />
         </div>
         <p className="mt-2 text-xs text-gray-500">
-          {translate("Quantities are computed automatically - see Sizing Results below once calculated.", "تُحسب الكميات تلقائياً - انظر نتائج التصميم أدناه بعد الحساب.")}
+          {translate(
+            "Quantities are always computed automatically. Without a pinned inverter/battery model, the system selects the cheapest technically valid configuration from the Price Book on its own - see Automatic Selection and Sizing Results below once calculated.",
+            "تُحسب الكميات دائماً تلقائياً. بدون تحديد طراز للعاكس أو البطارية، يختار النظام تلقائياً أرخص تركيبة صالحة تقنياً من قائمة الأسعار - انظر الاختيار التلقائي ونتائج التصميم أدناه بعد الحساب."
+          )}
         </p>
       </SectionCard>
 
+      {revision?.engineeringResult?.battery && revision?.engineeringResult?.inverter ? (
+        <AutomaticSelectionCard battery={revision.engineeringResult.battery as SelectedComponent} inverter={revision.engineeringResult.inverter as SelectedComponent} currency={project.currency} />
+      ) : null}
       {revision?.engineeringResult?.hybridSizing ? <HybridSizingResults sizing={revision.engineeringResult.hybridSizing as HybridSizing} /> : null}
       {revision?.feasibility && (revision.feasibility as HybridFeasibility).type === "hybrid" ? <HybridFeasibilityCard feasibility={revision.feasibility as HybridFeasibility} currency={project.currency} /> : null}
+      <HybridProjectRulesPanel projectId={project._id} />
 
       <SectionCard title={translate("Balance of System Inputs", "مدخلات مكونات النظام")}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3" data-testid="hybrid-bos-inputs">
@@ -279,6 +300,256 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
         {revision ? translate("Recalculate", "إعادة الحساب") : translate("Calculate & Create Revision", "حساب وإنشاء النسخة")}
       </Button>
     </div>
+  );
+}
+
+/**
+ * Hybrid Deal Engine completion (6 Dec 2026) - what the backend actually selected for the battery
+ * and the hybrid inverter: model, supplier, quantity, unit and total purchasing cost, the technical
+ * spec that drove it, and WHY (manual pin vs. automatically the cheapest technically valid
+ * configuration). Read-only - every figure comes straight from the saved revision.
+ */
+function AutomaticSelectionCard({ battery, inverter, currency }: { battery: SelectedComponent; inverter: SelectedComponent; currency: string }) {
+  const { translate } = useLanguage();
+  const why = (c: SelectedComponent) =>
+    c.selectionMethod === "manual"
+      ? translate("Pinned by the engineer on the engineering input form.", "حدده المهندس في نموذج مدخلات الهندسة.")
+      : translate("Automatically selected - the cheapest technically valid configuration in the Price Book for this requirement.", "اختيار تلقائي - أرخص تركيبة صالحة تقنياً في قائمة الأسعار لهذا المطلب.");
+  return (
+    <SectionCard title={translate("Automatic Battery and Hybrid Inverter Selection", "الاختيار التلقائي للبطارية والعاكس الهجين")}>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2" data-testid="hybrid-auto-selection">
+        <div className="flex flex-col gap-1 rounded-md border border-gray-100 p-3" data-testid="hybrid-selected-battery">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">{translate("Lithium Battery", "بطارية الليثيوم")}</span>
+            <Badge size="xs" color={battery.selectionMethod === "manual" ? "gray" : "teal"} variant="light">
+              {battery.selectionMethod === "manual" ? translate("Pinned", "محدد يدوياً") : translate("Auto-selected", "اختيار تلقائي")}
+            </Badge>
+          </div>
+          <div className="text-sm">{battery.brand} {battery.model}</div>
+          {battery.supplierName && <div className="text-xs text-gray-500">{translate("Supplier", "المورد")}: {battery.supplierName}{battery.supplierCode ? ` (${battery.supplierCode})` : ""}</div>}
+          <Stat label={translate("Quantity", "الكمية")} value={String(battery.qty)} />
+          <div className="grid grid-cols-2 gap-2">
+            <Stat label={translate("Unit price", "سعر الوحدة")} value={typeof battery.unitPrice === "number" ? formatAmount(battery.unitPrice, currency) : "-"} />
+            <Stat label={translate("Total cost", "التكلفة الإجمالية")} value={typeof battery.totalCost === "number" ? formatAmount(battery.totalCost, currency) : "-"} />
+          </div>
+          <div className="text-xs text-gray-500">
+            {battery.voltageV}V / {battery.capacityAh}Ah{typeof battery.totalKwh === "number" ? ` - ${translate("total", "الإجمالي")} ${battery.totalKwh} kWh` : ""}
+            {typeof battery.nameplateKwhRequired === "number" ? ` (${translate("required", "المطلوب")} ${Math.round(battery.nameplateKwhRequired)} kWh, ${translate("DoD", "عمق التفريغ")} ${battery.dodPctUsed}%)` : ""}
+          </div>
+          <div className="text-[11px] text-gray-500">{why(battery)}</div>
+        </div>
+        <div className="flex flex-col gap-1 rounded-md border border-gray-100 p-3" data-testid="hybrid-selected-inverter">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">{translate("Hybrid Inverter", "العاكس الهجين")}</span>
+            <Badge size="xs" color={inverter.selectionMethod === "manual" ? "gray" : "teal"} variant="light">
+              {inverter.selectionMethod === "manual" ? translate("Pinned", "محدد يدوياً") : translate("Auto-selected", "اختيار تلقائي")}
+            </Badge>
+          </div>
+          <div className="text-sm">{inverter.brand} {inverter.model}</div>
+          {inverter.supplierName && <div className="text-xs text-gray-500">{translate("Supplier", "المورد")}: {inverter.supplierName}{inverter.supplierCode ? ` (${inverter.supplierCode})` : ""}</div>}
+          <Stat label={translate("Quantity", "الكمية")} value={String(inverter.qty)} />
+          <div className="grid grid-cols-2 gap-2">
+            <Stat label={translate("Unit price", "سعر الوحدة")} value={typeof inverter.unitPrice === "number" ? formatAmount(inverter.unitPrice, currency) : "-"} />
+            <Stat label={translate("Total cost", "التكلفة الإجمالية")} value={typeof inverter.totalCost === "number" ? formatAmount(inverter.totalCost, currency) : "-"} />
+          </div>
+          <div className="text-xs text-gray-500">
+            {inverter.ratedKw} kW/{translate("unit", "وحدة")}{typeof inverter.totalKw === "number" ? ` - ${translate("combined", "الإجمالي")} ${inverter.totalKw} kW` : ""}
+            {typeof inverter.minKwRequired === "number" ? ` (${translate("minimum required", "الحد الأدنى المطلوب")} ${inverter.minKwRequired.toFixed(1)} kW)` : ""}
+          </div>
+          <div className="text-[11px] text-gray-500">{why(inverter)}</div>
+        </div>
+      </div>
+    </SectionCard>
+  );
+}
+
+type HybridRules = {
+  backupHoursCommercial: number; backupHoursRemoteCamp: number; defaultDodPct: number; inverterSizingFactor: number;
+  maxDcAcRatio: number; dcAcRatioFlagCeiling: number; paybackPassYears: number; paybackFlagCeilingYears: number;
+  marketBenchmarkMeanYears: number; marketBenchmarkMinYears: number; marketBenchmarkMaxYears: number;
+};
+const HYBRID_RULE_LABELS: Record<keyof HybridRules, [string, string]> = {
+  backupHoursCommercial: ["Backup hours - commercial site", "ساعات النسخ الاحتياطي - موقع تجاري"],
+  backupHoursRemoteCamp: ["Backup hours - remote camp", "ساعات النسخ الاحتياطي - مخيم بعيد"],
+  defaultDodPct: ["Default battery DoD fallback (%)", "عمق التفريغ الافتراضي للبطارية (%)"],
+  inverterSizingFactor: ["Hybrid inverter sizing multiplier", "معامل تحجيم العاكس الهجين"],
+  maxDcAcRatio: ["Maximum hybrid inverter DC/AC ratio (PASS)", "أقصى نسبة DC/AC للعاكس الهجين (مقبول)"],
+  dcAcRatioFlagCeiling: ["DC/AC ratio FAIL ceiling", "سقف نسبة DC/AC للرفض"],
+  paybackPassYears: ["Simple payback PASS threshold (years)", "حد الاسترداد البسيط المقبول (سنوات)"],
+  paybackFlagCeilingYears: ["Simple payback FAIL ceiling (years)", "سقف الاسترداد البسيط للرفض (سنوات)"],
+  marketBenchmarkMeanYears: ["Market benchmark - mean (years)", "المعيار السوقي - المتوسط (سنوات)"],
+  marketBenchmarkMinYears: ["Market benchmark - min (years)", "المعيار السوقي - الحد الأدنى (سنوات)"],
+  marketBenchmarkMaxYears: ["Market benchmark - max (years)", "المعيار السوقي - الحد الأقصى (سنوات)"],
+};
+type ProjectHybridConfigView = {
+  rules: HybridRules; global: HybridRules; globalVersion: number; canManage: boolean;
+  scope: { projectVersion: number; overrides: string[]; updatedAt: string | null; updatedByName: string | null; note: string };
+  overrides: { key: string; value: number; globalValue: number; at: string; byName: string | null }[];
+};
+
+/**
+ * Hybrid Deal Engine completion (section 1) - project-specific Hybrid Sizing and Feasibility Rules:
+ * global defaults, this project's own overrides (clearly distinguished), MD-only editing (the
+ * backend re-enforces this regardless of what this UI allows), and the configuration version/audit
+ * history. Fetches and saves through commercial/projects/:id/hybrid-config - never recomputes or
+ * guesses a rule value itself.
+ */
+function HybridProjectRulesPanel({ projectId }: { projectId: string }) {
+  const { translate } = useLanguage();
+  const privateRequest = usePrivateRequest();
+  const [view, setView] = useState<ProjectHybridConfigView | null>(null);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<keyof HybridRules | null>(null);
+  const [editValue, setEditValue] = useState<number | "">("");
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [history, setHistory] = useState<{ version: number; note: string; changedByName: string | null; createdAt: string }[] | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let canceled = false;
+    privateRequest({ url: `commercial/projects/${projectId}/hybrid-config` })
+      .then((res) => !canceled && setView(res.data as ProjectHybridConfigView))
+      .catch((e: Error) => !canceled && setError(e.message || "Could not load the Hybrid rules."));
+    return () => {
+      canceled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, reload]);
+
+  if (error) return <Alert color="red" variant="light">{error}</Alert>;
+  if (!view) return null;
+
+  const save = async (key: keyof HybridRules) => {
+    if (editValue === "" || !Number.isFinite(Number(editValue))) return;
+    if (!note.trim()) {
+      setError(translate("Give a reason for this override.", "اذكر سبب هذا التغيير."));
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await privateRequest({ url: `commercial/projects/${projectId}/hybrid-config`, method: "PUT", data: { [key]: Number(editValue), note: note.trim() } });
+      setEditing(null);
+      setNote("");
+      setReload((r) => r + 1);
+    } catch (e) {
+      setError((e as Error).message || "Could not save.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const reset = async (key: keyof HybridRules) => {
+    setSaving(true);
+    try {
+      await privateRequest({ url: `commercial/projects/${projectId}/hybrid-config/reset`, method: "POST", data: { ruleKeys: [key], note: "Reset to the global default" } });
+      setReload((r) => r + 1);
+    } catch (e) {
+      setError((e as Error).message || "Could not reset.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <SectionCard
+      title={translate("Project Hybrid Rules", "قواعد النظام الهجين للمشروع")}
+      action={
+        <Button
+          size="xs"
+          variant="subtle"
+          onClick={() => {
+            setShowHistory((s) => !s);
+            if (!history) privateRequest({ url: `commercial/projects/${projectId}/hybrid-config/history` }).then((res) => setHistory(res.data as typeof history));
+          }}
+        >
+          {translate(`Version ${view.scope.projectVersion || view.globalVersion} - History`, `الإصدار ${view.scope.projectVersion || view.globalVersion} - السجل`)}
+        </Button>
+      }
+    >
+      <div className="tablewrap" data-testid="hybrid-project-rules">
+        <Table>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>{translate("Rule", "القاعدة")}</Table.Th>
+              <Table.Th className="text-right">{translate("Global", "عام")}</Table.Th>
+              <Table.Th className="text-right">{translate("Effective for this project", "الفعلي لهذا المشروع")}</Table.Th>
+              <Table.Th />
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {(Object.keys(HYBRID_RULE_LABELS) as (keyof HybridRules)[]).map((key) => {
+              const overridden = view.scope.overrides.includes(key);
+              const isEditing = editing === key;
+              return (
+                <Table.Tr key={key} data-testid={`hybrid-rule-${key}`}>
+                  <Table.Td>{translate(...HYBRID_RULE_LABELS[key])}</Table.Td>
+                  <Table.Td className="text-right tabular-nums">{view.global[key]}</Table.Td>
+                  <Table.Td className="text-right tabular-nums">
+                    {isEditing ? (
+                      <NumberInput size="xs" w={100} value={editValue} onChange={(v) => setEditValue(v === "" ? "" : Number(v))} />
+                    ) : (
+                      <>
+                        {view.rules[key]}
+                        {overridden && (
+                          <Badge size="xs" color="blue" variant="light" ml={6}>
+                            {translate("Overridden", "مُعدَّل")}
+                          </Badge>
+                        )}
+                      </>
+                    )}
+                  </Table.Td>
+                  <Table.Td>
+                    {view.canManage &&
+                      (isEditing ? (
+                        <div className="flex items-center gap-1">
+                          <TextInput size="xs" placeholder={translate("Reason", "السبب")} value={note} onChange={(e) => setNote(e.currentTarget.value)} w={140} />
+                          <Button size="xs" loading={saving} onClick={() => save(key)}>
+                            {translate("Save", "حفظ")}
+                          </Button>
+                          <Button size="xs" variant="subtle" onClick={() => setEditing(null)} disabled={saving}>
+                            {translate("Cancel", "إلغاء")}
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="light"
+                            onClick={() => {
+                              setEditing(key);
+                              setEditValue(view.rules[key]);
+                              setNote("");
+                            }}
+                          >
+                            {translate("Edit", "تعديل")}
+                          </Button>
+                          {overridden && (
+                            <Button size="xs" variant="subtle" color="gray" loading={saving} onClick={() => reset(key)}>
+                              {translate("Reset", "إعادة")}
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                  </Table.Td>
+                </Table.Tr>
+              );
+            })}
+          </Table.Tbody>
+        </Table>
+      </div>
+      {showHistory && (
+        <div className="mt-3 flex flex-col gap-1 text-xs text-gray-600" data-testid="hybrid-rules-history">
+          {(history || []).length === 0 && <div>{translate("No changes yet.", "لا توجد تغييرات بعد.")}</div>}
+          {(history || []).map((h) => (
+            <div key={h.version}>
+              v{h.version} - {h.changedByName || translate("Unknown", "غير معروف")} - {h.note} ({new Date(h.createdAt).toLocaleString()})
+            </div>
+          ))}
+        </div>
+      )}
+    </SectionCard>
   );
 }
 

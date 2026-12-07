@@ -127,6 +127,82 @@ test('Hybrid inverter selection: cheapest whole-unit candidate meeting the minim
   assert.ok(best.totalKw >= minKw);
 });
 
+test('Battery/inverter selection compares the TOTAL configuration cost, never just the lowest unit price - a cheap unit needing many more units can lose to a pricier one needing few', () => {
+  // Battery: 'cheap-unit' at 1000/unit needs 10 units (10,000 total); 'fewer-units' at 8000/unit needs only 1 (8,000 total) - fewer-units wins despite the higher unit price.
+  const battery = E.selectBattery({
+    candidates: [
+      { key: 'cheap-unit', unitPrice: 1000, capacityKwh: 5, ratedDischargeKw: 50 },
+      { key: 'fewer-units', unitPrice: 8000, capacityKwh: 50, ratedDischargeKw: 50 },
+    ],
+    nameplateKwh: 50, criticalLoadKw: 30,
+  });
+  assert.equal(battery.key, 'fewer-units', `expected the cheaper TOTAL configuration, got ${battery.key} (totalCost ${battery.totalCost})`);
+  assert.equal(battery.totalCost, 8000);
+
+  // Inverter: same shape - a cheap-unit inverter needing many units loses to a pricier one needing few.
+  const inverter = E.selectHybridInverter({
+    candidates: [
+      { key: 'cheap-unit', unitPrice: 2000, ratedKw: 5 },
+      { key: 'fewer-units', unitPrice: 12000, ratedKw: 40 },
+    ],
+    minKw: 37.5,
+  });
+  assert.equal(inverter.key, 'fewer-units', `expected the cheaper TOTAL configuration, got ${inverter.key} (totalCost ${inverter.totalCost})`);
+  assert.equal(inverter.totalCost, 12000);
+});
+
+test('Battery/inverter selection rejects a candidate with no valid purchasing price (missing, zero, or non-finite) - never lets an unpriced item win by having a "free" total cost', () => {
+  const batteryCandidates = [
+    { key: 'unpriced', unitPrice: null, capacityKwh: 1000, ratedDischargeKw: 1000 }, // would otherwise "win" at cost 0
+    { key: 'zero-priced', unitPrice: 0, capacityKwh: 1000, ratedDischargeKw: 1000 },
+    { key: 'real', unitPrice: 50000, capacityKwh: 50, ratedDischargeKw: 15 },
+  ];
+  const battery = E.selectBattery({ candidates: batteryCandidates, nameplateKwh: 50, criticalLoadKw: 15 });
+  assert.equal(battery.key, 'real', 'the unpriced and zero-priced candidates must never be selected');
+
+  const onlyUnpriced = [{ key: 'unpriced', unitPrice: NaN, capacityKwh: 1000, ratedDischargeKw: 1000 }];
+  assert.equal(E.selectBattery({ candidates: onlyUnpriced, nameplateKwh: 50, criticalLoadKw: 15 }), null);
+  const reasons = E.explainBatteryRejection({ candidates: onlyUnpriced });
+  assert.equal(reasons[0].reason, 'no valid supplier or reference price');
+
+  const inverterCandidates = [{ key: 'unpriced', unitPrice: 0, ratedKw: 1000 }, { key: 'real', unitPrice: 85000, ratedKw: 40 }];
+  const inverter = E.selectHybridInverter({ candidates: inverterCandidates, minKw: 37.5 });
+  assert.equal(inverter.key, 'real');
+});
+
+test('Battery/inverter selection is deterministic on an exact cost tie - always resolves to the same candidate regardless of list order', () => {
+  const a = { key: 'battery-a', unitPrice: 50000, capacityKwh: 50, ratedDischargeKw: 15 };
+  const b = { key: 'battery-b', unitPrice: 50000, capacityKwh: 50, ratedDischargeKw: 15 }; // identical cost and specs - a genuine tie
+  const forward = E.selectBattery({ candidates: [a, b], nameplateKwh: 50, criticalLoadKw: 15 });
+  const reversed = E.selectBattery({ candidates: [b, a], nameplateKwh: 50, criticalLoadKw: 15 });
+  assert.equal(forward.key, reversed.key, 'the winner must not depend on which candidate happened to be checked first');
+  assert.equal(forward.key, 'battery-a', 'the documented tie-break is lowest key, lexicographically');
+
+  const ia = { key: 'inv-a', unitPrice: 85000, ratedKw: 40 };
+  const ib = { key: 'inv-b', unitPrice: 85000, ratedKw: 40 };
+  const invForward = E.selectHybridInverter({ candidates: [ia, ib], minKw: 37.5 });
+  const invReversed = E.selectHybridInverter({ candidates: [ib, ia], minKw: 37.5 });
+  assert.equal(invForward.key, invReversed.key);
+  assert.equal(invForward.key, 'inv-a');
+});
+
+test('explainBatteryRejection / explainInverterRejection: one real, specific reason per candidate - never a generic message', () => {
+  const batteryReasons = E.explainBatteryRejection({
+    candidates: [
+      { key: 'no-price', unitPrice: null, capacityKwh: 50, ratedDischargeKw: 15 },
+      { key: 'no-capacity', unitPrice: 50000, capacityKwh: 0, ratedDischargeKw: 15 },
+      { key: 'no-discharge', unitPrice: 50000, capacityKwh: 50, ratedDischargeKw: null },
+    ],
+  });
+  assert.deepEqual(batteryReasons.map(r => r.reason), [
+    'no valid supplier or reference price',
+    'no usable capacity (voltage x Ah) in its technical data',
+    'no rated discharge power (kW) in its technical data',
+  ]);
+  const inverterReasons = E.explainInverterRejection({ candidates: [{ key: 'no-price', unitPrice: 0, ratedKw: 40 }, { key: 'no-rating', unitPrice: 85000, ratedKw: null }] });
+  assert.deepEqual(inverterReasons.map(r => r.reason), ['no valid supplier or reference price', 'no rated AC power (kW) in its technical data']);
+});
+
 test('Simple payback: computed from real diesel/grid savings inputs, never invented when they are missing', () => {
   const withData = E.simplePaybackYears({ capexInclVat: 1000000, dieselLitresAvoidedPerYear: 20000, dieselPriceEgpPerLitre: 20 });
   assert.equal(withData.years, 2.5); // 1,000,000 / (20,000 x 20) = 2.5
