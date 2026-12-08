@@ -2,7 +2,7 @@ import { createContext, ReactNode, useContext, useEffect, useState } from "react
 import { Button, Drawer as MDrawer } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import SharedModal from "@/components/ui/modal";
-import { mAdd, mLabel, useHr } from "./hr-context";
+import { fmt, mAdd, mLabel, TaxBracketLine, useHr } from "./hr-context";
 
 // Reservia HR Portal - small building blocks with the reference prototype's own class names (pill,
 // kpi, panel, tablewrap, drawer, modal...), styled by hr.css.
@@ -63,6 +63,55 @@ export function Panel({ title, small, children }: { title?: ReactNode; small?: R
         </h2>
       )}
       {children}
+    </div>
+  );
+}
+
+/**
+ * HR Income Tax Overhaul (8 Dec 2026): the bracket-by-bracket breakdown of one annual tax
+ * calculation (reused from `taxTrace`/`taxProratedDetail`/`taxFullMonthEquivalentDetail`, which
+ * the engine always computes - see payrollEngine.js#calcPay), so calculation transparency is a
+ * single shared view rather than three separate renderings (pay drawer, Settings preview, and any
+ * future consumer).
+ */
+export function TaxBreakdownTable({ brackets, total, roundedAnnualIncome, incomeGroup }: { brackets: TaxBracketLine[]; total: number; roundedAnnualIncome?: number; incomeGroup?: string }) {
+  const { translate } = useLanguage();
+  return (
+    <div className="tablewrap">
+      {(incomeGroup || roundedAnnualIncome != null) && (
+        <div className="sub" style={{ marginBottom: 6 }}>
+          {incomeGroup && translate(`Income tax group ${incomeGroup}. `, `فئة ضريبة الدخل ${incomeGroup}. `)}
+          {roundedAnnualIncome != null && translate(`Rounded annual income: ${fmt(roundedAnnualIncome)} EGP.`, `الدخل السنوي بعد التقريب: ${fmt(roundedAnnualIncome)} جنيه.`)}
+        </div>
+      )}
+      <table className="mini">
+        <thead>
+          <tr>
+            <th>{translate("From (EGP)", "من (جنيه)")}</th>
+            <th>{translate("To (EGP)", "إلى (جنيه)")}</th>
+            <th>{translate("Rate %", "النسبة %")}</th>
+            <th>{translate("Taxable amount", "المبلغ الخاضع للضريبة")}</th>
+            <th>{translate("Tax", "الضريبة")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {brackets.map((b, i) => (
+            <tr key={i}>
+              <td className="mono">{fmt(b.from)}</td>
+              <td className="mono">{b.to == null ? translate("and above", "وما فوق") : fmt(b.to)}</td>
+              <td className="mono">{b.rate}%</td>
+              <td className="mono">{fmt(b.taxableAmount)}</td>
+              <td className="mono">{fmt(b.tax)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <td colSpan={4}>{translate("Total annual tax", "إجمالي الضريبة السنوية")}</td>
+            <td className="mono">{fmt(total)}</td>
+          </tr>
+        </tfoot>
+      </table>
     </div>
   );
 }

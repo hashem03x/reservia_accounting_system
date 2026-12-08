@@ -53,6 +53,20 @@ function num(v, label, { min = 0, max = 1e9, optional = true } = {}) {
 }
 const str = (v, max = 500) => (v === undefined || v === null ? undefined : String(v).trim().slice(0, max));
 
+/** One bracket schedule (the shape the engine has always used: [[upperLimit, rate], ..., [null,
+ * topRate]]) - shared by every income tax group, each validated identically (section 8.D: no
+ * missing/negative/overlapping brackets, strictly increasing limits, rates 0-100). */
+function validateBracketArray(v, label) {
+  if (!Array.isArray(v) || !v.length) throw new ApiError(`${label} brackets are required.`, 400);
+  const out = v.map((b, i) => {
+    const last = i === v.length - 1;
+    const up = last ? null : num(b && b[0], `${label} bracket limit`, { optional: false });
+    return [up, num(b && b[1], `${label} bracket rate`, { min: 0, max: 100, optional: false })];
+  });
+  for (let i = 1; i < out.length - 1; i++) if (out[i][0] <= out[i - 1][0]) throw new ApiError(`${label} bracket limits must increase.`, 400);
+  return out;
+}
+
 /* ---------- audit ---------- */
 function redactPay(obj) {
   if (!obj || typeof obj !== 'object') return obj;
@@ -102,14 +116,35 @@ function validateSettings(patch) {
     } else if (k === 'workWeek') {
       if (!Array.isArray(v) || v.some(d => !Number.isInteger(d) || d < 0 || d > 6)) throw new ApiError('Working days are weekday numbers 0 (Sun) to 6 (Sat).', 400);
       out[k] = [...new Set(v)].sort();
-    } else if (k === 'brackets') {
-      if (!Array.isArray(v) || !v.length) throw new ApiError('Tax brackets are required.', 400);
-      out[k] = v.map((b, i) => {
-        const last = i === v.length - 1;
-        const up = last ? null : num(b[0], 'Bracket limit', { optional: false });
-        return [up, num(b[1], 'Bracket rate', { min: 0, max: 100, optional: false })];
-      });
-      for (let i = 1; i < out[k].length - 1; i++) if (out[k][i][0] <= out[k][i - 1][0]) throw new ApiError('Bracket limits must increase.', 400);
+    } else if (k === 'incomeTax') {
+      // HR Income Tax Overhaul (8 Dec 2026): six independent income-dependent groups (A-F), each
+      // with its own complete bracket schedule - NOT a shared/derived master table, since a future
+      // law change may add/remove a group or change one group's bracket count without touching any
+      // other group (explicit requirement - do not assume future schedules mirror today's shape).
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ApiError('Income tax configuration is required.', 400);
+      const roundToNearest = num(v.roundToNearest, 'Income tax rounding step', { min: 1, max: 100000, optional: false });
+      if (!Array.isArray(v.groups) || !v.groups.length) throw new ApiError('At least one income tax group is required.', 400);
+      out[k] = {
+        roundToNearest,
+        groups: v.groups.map((g, i) => {
+          const last = i === v.groups.length - 1;
+          const id = String((g && g.id) || '').trim().slice(0, 10);
+          if (!id) throw new ApiError('Each income tax group needs an id.', 400);
+          if (last) {
+            if (g.maxAnnual !== null && g.maxAnnual !== undefined) throw new ApiError(`Group ${id} is the catch-all (last) group and must have no upper limit.`, 400);
+            return { id, maxAnnual: null, brackets: validateBracketArray(g.brackets, `Group ${id}`) };
+          }
+          const maxAnnual = num(g && g.maxAnnual, `Group ${id} upper annual income limit`, { optional: false });
+          return { id, maxAnnual, brackets: validateBracketArray(g.brackets, `Group ${id}`) };
+        }),
+      };
+      // Thresholds must strictly increase, and only the last group may be the open-ended catch-all -
+      // otherwise some income would match no group (section 3, validation requirement).
+      for (let i = 1; i < out[k].groups.length; i++) {
+        const prevMax = out[k].groups[i - 1].maxAnnual;
+        if (prevMax == null) throw new ApiError('Only the last income tax group may have no upper limit.', 400);
+        if (out[k].groups[i].maxAnnual != null && out[k].groups[i].maxAnnual <= prevMax) throw new ApiError('Income tax group thresholds must increase.', 400);
+      }
     } else if (k === 'cities') {
       if (!Array.isArray(v)) throw new ApiError('Cities must be a list.', 400);
       out[k] = v.map(c => ({ n: String(c.n || '').trim().slice(0, 80), z: String(c.z || '').trim().slice(0, 80) })).filter(c => c.n);
@@ -331,6 +366,6 @@ async function assertTimesheetOpen(employeeId, month) {
 
 module.exports = {
   PAY_ROLES, EDIT_ROLES, LINE_MANAGER_ROLES, PAY_FIELDS, canSeePay, userName, assertRole, todayCairo, assertMonth, assertDate, num, str, TIME_RE, DATE_RE,
-  audit, settingsFor, saveSettings, myEmployee, visibleEmployeeIds, assertCanDecideFor, assertCanActOnEmployee, canViewEmployee, assertCanViewEmployee, payOf, engineEmployee, shapeEmployee, loadMonth,
+  audit, settingsFor, saveSettings, validateSettings, myEmployee, visibleEmployeeIds, assertCanDecideFor, assertCanActOnEmployee, canViewEmployee, assertCanViewEmployee, payOf, engineEmployee, shapeEmployee, loadMonth,
   monthRange, runOf, assertMonthOpen, assertTimesheetOpen, docsObj,
 };

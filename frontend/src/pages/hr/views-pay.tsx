@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, daysIn, fmt, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
-import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, Sel, Top, useFormVals, useModal } from "./ui";
+import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, Sel, TaxBreakdownTable, Top, useFormVals, useModal } from "./ui";
 import { GlMappingPanel } from "./gl-mapping";
 import { accountText, categoryText, useGlMapping } from "./gl-mapping-data";
 
@@ -334,6 +334,13 @@ export function PayDrawer({ id }: { id: string }) {
           {c.taxMethod === "fullMonthEquivalent" ? "full-month-equivalent" : "prorated"} method (Settings).
         </div>
       )}
+      {/* HR Income Tax Overhaul (8 Dec 2026): the bracket-by-bracket trace of the tax actually
+          charged this month, reusing the one calculation the engine already produced - never a
+          separate re-derivation. */}
+      <details className="sect">
+        <summary>Income tax breakdown ({r.taxTrace.incomeGroup}, annual {fmt(r.taxTrace.annualTax)} EGP)</summary>
+        <TaxBreakdownTable brackets={r.taxTrace.brackets} total={r.taxTrace.annualTax} roundedAnnualIncome={r.taxTrace.roundedAnnualIncome} incomeGroup={r.taxTrace.incomeGroup} />
+      </details>
       {open && (
         <div className="sect">
           <h4>Performance target for {mLabel(month)}</h4>

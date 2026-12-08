@@ -6,8 +6,14 @@ const P = require('../../services/hr/payrollEngine');
 // 2026). Owner category: insurable income = override if above 0 else total fixed wage, owner min / max
 // only when set (never the employee floor 2,700 / ceiling 16,700), insurance paid by the person =
 // income x owner rate (25%), employer insurance 0, employer cost = gross; tax on gross minus the owner's
-// insurance (deductible switch on), x 12, minus the 20,000 exemption, same brackets, / 12; Martyrs Fund
-// 0.05% of gross unchanged. Employee and None unchanged. Pure engine - no database.
+// insurance (deductible switch on), x 12, through the configured income-tax groups, / 12; Martyrs
+// Fund 0.05% of gross unchanged. Employee and None unchanged. Pure engine - no database.
+//
+// HR Income Tax Overhaul (8 Dec 2026): every tax/net figure below is recomputed under the new
+// rules (no flat exemption - Group A's own 0% band is the allowance; annual income rounds down to
+// the nearest 10 EGP; one of six income-dependent groups applies, selected by total annual income).
+// Every OTHER owner-insurance assertion in this file (category logic, proration, min/max caps, the
+// deductibility switch itself, ERP journal balancing) is unrelated to this change and unchanged.
 
 const MONTH = '2026-12';
 const TODAY = '2026-12-31';
@@ -28,24 +34,28 @@ test('defaults: owner rate 25%, owner minimum and maximum blank (no limit), owne
   assert.equal(P.DEFAULTS.ownerInsMax, null);
   assert.equal(P.DEFAULTS.ownerInsTaxDeductible, true);
   // Existing settings unchanged.
-  assert.deepEqual([P.DEFAULTS.insEmp, P.DEFAULTS.insEr, P.DEFAULTS.insMin, P.DEFAULTS.insMax, P.DEFAULTS.exemption, P.DEFAULTS.martyrsFundPct], [11, 18.75, 2700, 16700, 20000, 0.05]);
+  assert.deepEqual([P.DEFAULTS.insEmp, P.DEFAULTS.insEr, P.DEFAULTS.insMin, P.DEFAULTS.insMax, P.DEFAULTS.martyrsFundPct], [11, 18.75, 2700, 16700, 0.05]);
 });
 
 test('HR.pdf page 2 - December 2026 full month: Fattah (Owner), Moubarek (None), Abdou (None) - every figure', () => {
   const r = pay([{ ...FATTAH, insCategory: 'owner' }, MOUBAREK, ABDOU]);
   const eng = P.createEngine({ cfg: {}, today: TODAY, employees: [] });
+  // HR Income Tax Overhaul: Moubarek's annual taxable (1,104,000) now falls in income Group E
+  // (900,000-1,200,000), not Group A - the whole point of the six-group schedule.
   const expected = {
-    'EMP-01': { category: 'owner', gross: 40000, ins: 10000, annualTaxable: 340000, annualTax: 61250, monthlyTax: 5104.17, martyrs: 20, net: 24875.83, cost: 40000 },
-    'EMP-02': { category: 'none', gross: 92000, ins: 0, annualTaxable: 1084000, annualTax: 245750, monthlyTax: 20479.17, martyrs: 46, net: 71474.83, cost: 92000 },
-    'EMP-03': { category: 'none', gross: 30000, ins: 0, annualTaxable: 340000, annualTax: 61250, monthlyTax: 5104.17, martyrs: 15, net: 24880.83, cost: 30000 },
+    'EMP-01': { category: 'owner', gross: 40000, ins: 10000, annualTaxable: 360000, group: 'A', annualTax: 65750, monthlyTax: 5479.17, martyrs: 20, net: 24500.83, cost: 40000 },
+    'EMP-02': { category: 'none', gross: 92000, ins: 0, annualTaxable: 1104000, group: 'E', annualTax: 266000, monthlyTax: 22166.67, martyrs: 46, net: 69787.33, cost: 92000 },
+    'EMP-03': { category: 'none', gross: 30000, ins: 0, annualTaxable: 360000, group: 'A', annualTax: 65750, monthlyTax: 5479.17, martyrs: 15, net: 24505.83, cost: 30000 },
   };
   for (const [code, x] of Object.entries(expected)) {
     const row = r[code];
     assert.equal(row.insCategory, x.category, code);
     close(row.fixed, x.gross, `${code} gross`);
     close(row.insOwner + row.insEmp, x.ins, `${code} insurance paid`);
-    close(eng.taxAnnual(x.annualTaxable), x.annualTax, `${code} annual tax on the annual taxable after exemption`);
-    close((row.fixed - (row.insOwner + row.insEmp)) * 12 - 20000, x.annualTaxable, `${code} annual taxable after exemption`);
+    const detail = eng.taxAnnualDetail(x.annualTaxable);
+    close(detail.total, x.annualTax, `${code} annual tax on the annual taxable (no exemption)`);
+    assert.equal(detail.incomeGroup, x.group, `${code} income group`);
+    close((row.fixed - (row.insOwner + row.insEmp)) * 12, x.annualTaxable, `${code} annual taxable (no exemption any more)`);
     close(row.tax, x.monthlyTax, `${code} monthly tax`);
     close(row.martyrsAmt, x.martyrs, `${code} Martyrs Fund`);
     close(row.net, x.net, `${code} net pay`);
@@ -59,18 +69,20 @@ test('HR.pdf page 2 - December 2026 full month: Fattah (Owner), Moubarek (None),
   assert.equal(r['EMP-01'].ownerInsRate, 25);
 });
 
-test('HR.pdf cross-check: Fattah as Employee keeps net 31,123.08 (insurance 1,837.00, employer 3,131.25, cost 43,131.25)', () => {
+test('HR.pdf cross-check: Fattah as Employee keeps net 30,706.54 (insurance 1,837.00, employer 3,131.25, cost 43,131.25)', () => {
+  // HR Income Tax Overhaul: net recomputed (no exemption; annual taxable 457,956 rounds to
+  // 457,950, still Group A) - every insurance figure here is unaffected by this change.
   const r = pay([{ ...FATTAH, insCategory: 'employee' }])['EMP-01'];
   assert.equal(r.insBase, 16700, 'Employee keeps the ceiling; the override does not lift it');
   close(r.insEmp, 1837, 'employee insurance');
   close(r.insEr, 3131.25, 'employer insurance');
-  close(r.net, 31123.08, 'net');
+  close(r.net, 30706.54, 'net');
   close(r.cost, 43131.25, 'employer cost');
   assert.equal(r.insOwner, 0);
   // A record from before the category existed (insured tickbox) gives the same.
   const legacy = pay([{ ...FATTAH, insured: true }])['EMP-01'];
   assert.equal(legacy.insCategory, 'employee');
-  close(legacy.net, 31123.08, 'legacy net');
+  close(legacy.net, 30706.54, 'legacy net');
 });
 
 test('None: no employee, employer or owner insurance; employer cost = gross; a legacy unticked record is None', () => {
@@ -109,7 +121,8 @@ test('owner rate is configurable; with the deductible switch OFF the tax is on t
   close(r21.insOwner, 8400, '21%');
   const notDeductible = pay([{ ...FATTAH, insCategory: 'owner' }], { ownerInsTaxDeductible: false })['EMP-01'];
   const eng = P.createEngine({ cfg: {}, today: TODAY, employees: [] });
-  close(notDeductible.tax, eng.taxAnnual(40000 * 12 - 20000) / 12, 'tax on the full gross');
+  // HR Income Tax Overhaul: no exemption subtraction any more - tax is on the full annualized gross.
+  close(notDeductible.tax, eng.taxAnnual(40000 * 12) / 12, 'tax on the full gross');
   close(notDeductible.net, 40000 - 10000 - notDeductible.tax - 20, 'net');
 });
 

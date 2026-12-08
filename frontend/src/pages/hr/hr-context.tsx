@@ -31,6 +31,15 @@ export type PayRow = {
   // HR Portal D4/D6: always computed so the two tax methods can be previewed side by side before
   // the accountant confirms which to use, and the Martyrs Fund levy (0 while unconfigured).
   taxProrated: number; taxFullMonthEquivalent: number; martyrsAmt: number; martyrsBase?: number;
+  // HR Income Tax Overhaul (8 Dec 2026): the full bracket-by-bracket trace of whichever tax method
+  // is actually charged, plus the same trace for the other method - for the tax breakdown display.
+  taxTrace: TaxTrace; taxProratedDetail: TaxDetail; taxFullMonthEquivalentDetail: TaxDetail;
+};
+export type TaxBracketLine = { from: number; to: number | null; rate: number; taxableAmount: number; tax: number };
+export type TaxDetail = { taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number };
+export type TaxTrace = {
+  method: "prorated" | "fullMonthEquivalent"; periodTaxableEarnings: number; annualTaxableIncome: number; roundedAnnualIncome: number; incomeGroup: string;
+  brackets: TaxBracketLine[]; annualTax: number; monthlyTax: number; periodFraction: number; periodTax: number;
 };
 export type Visit = { _id: string; employee: string; date: string; city: string; site: string; purpose: string; status: string; days: number; nights: number; transport?: number; accom?: number; meals?: number; mealsProvided?: boolean; ref?: string; notes?: string; report?: string; zone: string; gc: boolean; pay?: { allow: number; pd: number; reimb: number; total: number }; example?: boolean };
 export type Expense = { _id: string; employee: string; date: string; type: string; amount: number; payMonth: string; ref?: string; desc?: string; receipt: boolean; receiptOverride?: boolean; status: string; by?: string; note?: string; example?: boolean };
@@ -38,7 +47,11 @@ export type Form = { _id: string; ft: "leave" | "ot" | "visit"; employee: string
 export type Cfg = Record<string, unknown> & {
   stdHours: number; breakH: number; shiftStart: string; grace: number; graceTimes: number; lateDeduct: boolean; annualDays: number; workWeek: number[];
   otDay: number; otNight: number; otFri: number; otSat: number; otHol: number; nightFrom: number; nightTo: number; otBase: string; siteGC: number; siteOut: number; perDiem: number;
-  insEmp: number; insEr: number; insMin: number; insMax: number; ownerInsRate: number; ownerInsMin: number | null; ownerInsMax: number | null; ownerInsTaxDeductible: boolean; exemption: number; brackets: [number | null, number][]; siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
+  insEmp: number; insEr: number; insMin: number; insMax: number; ownerInsRate: number; ownerInsMin: number | null; ownerInsMax: number | null; ownerInsTaxDeductible: boolean;
+  // HR Income Tax Overhaul (8 Dec 2026): six income-dependent groups (A-F), each a fully independent
+  // bracket schedule - replaces the old flat `exemption` + single `brackets` array.
+  incomeTax: { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[] };
+  siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   // HR Portal D4/D5/D6.
   insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];

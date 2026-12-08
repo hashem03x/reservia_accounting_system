@@ -12,6 +12,7 @@ router.use(authController.protect, requireHrAccess);
 router.get('/state', c.state);
 router.post('/settings', c.saveSettings);
 router.get('/settings/history', c.settingsHistory);
+router.post('/settings/tax-preview', c.taxPreview);
 router.get('/audit', c.audit);
 router.get('/logins', c.logins);
 

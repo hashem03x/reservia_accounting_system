@@ -45,6 +45,23 @@ exports.settingsHistory = asyncHandler(async (req, res) => {
   ok(res, 'Settings history', await M.HrSettings.find({}, { values: 0 }).sort({ createdAt: -1 }).limit(100).lean());
 });
 
+/**
+ * HR Income Tax Overhaul (8 Dec 2026): preview a CANDIDATE income tax configuration (not yet
+ * saved) against one or more sample annual incomes. Read-only, no payroll side effects - runs the
+ * exact same validation (C.validateSettings) and the exact same calculation (P.incomeTaxDetail)
+ * the real save/payroll paths use, so a preview can never show a different number than payroll
+ * would actually charge. Open to any authenticated HR portal role: `cfg` (including incomeTax)
+ * is already returned to every role via GET /hr/state, so previewing it is no more exposure than
+ * what viewers already see.
+ */
+exports.taxPreview = asyncHandler(async (req, res) => {
+  const b = req.body || {};
+  const clean = C.validateSettings({ incomeTax: b.incomeTax || P.DEFAULTS.incomeTax });
+  const incomes = Array.isArray(b.incomes) ? b.incomes : [b.income];
+  const results = incomes.map(x => P.incomeTaxDetail(C.num(x, 'Sample annual income', { min: 0, max: 1e9, optional: false }), clean.incomeTax));
+  ok(res, 'Income tax preview', results);
+});
+
 /** Portal logins with an active HR membership (to link a line manager to their employee record). MD and HR only. */
 exports.logins = asyncHandler(async (req, res) => {
   C.assertRole(ctx(req), ['md', 'hr'], 'list HR logins');

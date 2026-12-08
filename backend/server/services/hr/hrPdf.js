@@ -168,6 +168,17 @@ function slipRows(r, m, cfg, extras) {
   return R;
 }
 
+/** HR Income Tax Overhaul (8 Dec 2026): the same bracket-by-bracket trace shown on the pay drawer
+ * and the Settings preview, reused here (not re-derived) so the payslip can never disagree. */
+function taxBreakdownTable(doc, trace) {
+  doc.moveDown(0.5);
+  doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(10).text(`Income tax breakdown - Group ${trace.incomeGroup}, rounded annual income ${fmt(trace.roundedAnnualIncome)} EGP`, 40, doc.y, { width: doc.page.width - 80 });
+  doc.moveDown(0.2);
+  const rows = trace.brackets.map(b => [fmt(b.from), b.to == null ? 'and above' : fmt(b.to), `${b.rate}%`, fmt(b.taxableAmount), fmt(b.tax)]);
+  rows.push(['', '', '', 'Total annual tax', fmt(trace.annualTax)]);
+  listTable(doc, ['From (EGP)', 'To (EGP)', 'Rate %', 'Taxable amount', 'Tax'], rows, [0.2, 0.2, 0.14, 0.23, 0.23]);
+}
+
 function payslip(r, m, { cfg, status, emp = {}, extras = {} }) {
   return render(
     doc => {
@@ -188,6 +199,7 @@ function payslip(r, m, { cfg, status, emp = {}, extras = {} }) {
       });
       doc.moveDown(0.6);
       statement(doc, slipRows(r, m, cfg, extras));
+      if (r.taxTrace?.brackets?.length) taxBreakdownTable(doc, r.taxTrace);
       signatures(doc, [`Prepared by HR: ${cfg.hrName}`, `Approved: ${cfg.mdName}, Managing Director`, 'Received by employee']);
       doc.fillColor(GREY).font('Helvetica').fontSize(8).text(`Employer social insurance contribution this month: ${fmt(r.insEr)} EGP (not deducted from pay). Generated ${new Date().toISOString().slice(0, 10)}.`, 40, doc.y, { width: doc.page.width - 80 });
     },

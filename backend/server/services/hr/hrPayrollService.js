@@ -533,7 +533,7 @@ function hidePay(x) {
   if (!x || typeof x !== 'object') return x;
   const o = Object.assign({}, x);
   if (o.pay) o.pay = 'changed (sealed)';
-  if (o.values?.brackets) o.values = { ...o.values };
+  if (o.values?.incomeTax) o.values = { ...o.values };
   return o;
 }
 

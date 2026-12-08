@@ -200,6 +200,51 @@ maybeTest('workflow: no close from Draft; submit/approve/close; a closed month i
   assert.deepEqual(log, ['review', 'approved', 'closed', 'reopen', 'review', 'approved', 'closed']);
 });
 
+// HR Income Tax Overhaul (8 Dec 2026), approved plan section 8.E: changing the income tax
+// configuration must never silently recalculate an already-closed month's frozen tax figure, and
+// a later month must pick up the new configuration going forward. This is the existing
+// rulesVersion/rowsBox snapshot mechanism (unchanged by this overhaul) exercised specifically
+// against the new incomeTax setting, over the real HTTP routes and a real database.
+maybeTest('HR Income Tax Overhaul: a later income tax config change never recalculates an already-closed month; a new month picks it up', async () => {
+  const P = require('../../services/hr/payrollEngine');
+  const { hr, md } = await team();
+  const month = '2026-09';
+  const e = await recordedMonth(hr, month); // basic 20000, transport 1000, hired 2026-01-01: full month
+  assert.equal((await api('POST', `/payroll/${month}/submit`, { user: hr })).status, 200);
+  assert.equal((await api('POST', `/payroll/${month}/approve`, { user: md })).status, 200);
+  assert.equal((await api('POST', `/payroll/${month}/close`, { user: hr })).status, 200);
+  const before = (await api('GET', `/state?month=${month}`, { user: md })).body.data;
+  const rowBefore = before.payroll.rows.find(r => r.id === e._id);
+  assert.ok(rowBefore, 'the closed row is visible');
+  assert.ok(rowBefore.tax > 0, 'a non-trivial tax figure to compare against');
+
+  // A drastically different (but still valid) configuration: Group A taxed flat at 50%, dated
+  // effective the SAME month as the already-closed run - the strongest version of this check.
+  const custom = JSON.parse(JSON.stringify(P.DEFAULTS.incomeTax));
+  custom.groups[0].brackets = [[null, 50]];
+  const saved = await api('POST', '/settings', { user: md, body: { effectiveMonth: month, values: { incomeTax: custom } } });
+  assert.equal(saved.status, 200, saved.text);
+
+  const after = (await api('GET', `/state?month=${month}`, { user: md })).body.data;
+  const rowAfter = after.payroll.rows.find(r => r.id === e._id);
+  assert.equal(rowAfter.tax, rowBefore.tax, 'the closed month\'s frozen tax is byte-for-byte unchanged by the later config edit');
+  assert.equal(rowAfter.net, rowBefore.net, 'and so is net pay');
+
+  // A NEW month for the same employee, computed live, DOES use the new configuration.
+  const month2 = '2026-10';
+  assert.equal((await api('POST', `/attendance/${e._id}/${month2}/fill`, { user: hr })).status, 200);
+  const state2 = (await api('GET', `/state?month=${month2}`, { user: md })).body.data;
+  const row2 = state2.payroll.rows.find(r => r.id === e._id);
+  assert.ok(row2, 'the new month has a live (draft) row for the same employee');
+  assert.notEqual(row2.tax, rowBefore.tax, 'the new month reflects the new configuration, not the frozen one');
+  // Sanity: reconstruct the expected tax from the row's own (unaffected) insurance figure through
+  // the SAME custom config, rather than a separately hand-derived constant - this way the assertion
+  // is robust to insurance-calc specifics (ceiling, proration) that are not this test's concern.
+  const expectedAnnual = (row2.fixed - row2.insEmp) * 12;
+  const expectedTax = P.incomeTaxDetail(expectedAnnual, custom).total / 12;
+  assert.ok(Math.abs(row2.tax - expectedTax) < 1, `month2 tax ${row2.tax} (expected ~${expectedTax} under the custom flat-50% Group A)`);
+});
+
 maybeTest('submit needs 0 unrecorded working days or an override with a note', async () => {
   const { hr } = await team();
   const month = '2026-08';

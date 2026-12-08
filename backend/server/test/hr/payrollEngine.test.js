@@ -46,13 +46,20 @@ function ourData(today, cfg, extra = {}) {
 }
 
 const NUM_KEYS = ['gross', 'fixed', 'basic', 'transport', 'incentive', 'other', 'comm', 'commBase', 'absDed', 'unpaidDays', 'lateDed', 'hr', 'otD', 'otN', 'otF', 'otS', 'otR', 'otH', 'otPay', 'site', 'reimb', 'nVisits', 'nExp', 'addTx', 'addNo', 'ded', 'insBase', 'insEmp', 'insEr', 'tax', 'net', 'earn', 'cost', 'otHours'];
+// HR Income Tax Overhaul (8 Dec 2026): the external prototype oracle (prototypeOracle.js) hard-codes
+// the SUPERSEDED flat-exemption, single-schedule tax model (it is a frozen client HTML file, not
+// something this change can or should patch). It remains the authority on everything upstream of
+// tax - attendance, insurance, commission, visits, ERP line shape - but never on `tax`/`net`
+// (net = earn - ... - tax) once compared against it. The always-on snapshot test below keeps using
+// the full NUM_KEYS, since there both sides are OUR engine under the new rules.
+const NUM_KEYS_NO_TAX = NUM_KEYS.filter(k => k !== 'tax' && k !== 'net');
 
-function assertRowsEqual(actual, expected, label) {
+function assertRowsEqual(actual, expected, label, keys = NUM_KEYS) {
   assert.equal(actual.length, expected.length, `${label}: row count`);
   expected.forEach((e, i) => {
     const a = actual[i];
     assert.equal(String(a.code), String(e.code), `${label}: order`);
-    NUM_KEYS.forEach(k => {
+    keys.forEach(k => {
       const x = +a[k] || 0;
       const y = +e[k] || 0;
       assert.ok(Math.abs(x - y) < 1e-6, `${label} ${e.code} ${k}: engine ${x} vs prototype ${y}`);
@@ -60,6 +67,13 @@ function assertRowsEqual(actual, expected, label) {
     assert.deepEqual(JSON.parse(JSON.stringify(a.t)), JSON.parse(JSON.stringify(e.t)), `${label} ${e.code} day counts`);
     assert.equal(a.tgt, e.tgt == null ? null : e.tgt, `${label} ${e.code} target`);
   });
+}
+
+/** HR Income Tax Overhaul: the prototype's own income-tax-payable amount reflects the superseded
+ * model, so it is excluded (on both sides) before comparing journal lines - every other line
+ * (salaries, insurance, Martyrs Fund, net payable) must still match exactly. */
+function stripTaxLine(lines) {
+  return lines.filter(l => l.memo !== 'Income tax payable');
 }
 
 /** HR Portal D9: collapses our engine's itemized absence/late/adjustment deduction lines back
@@ -194,20 +208,23 @@ test('calcPay equals the prototype for every employee, date and setting branch',
         const extra = withEdges ? edgeCases(month) : { employees: [], attendance: {}, visits: [], adjustments: [] };
         if (withEdges) injectIntoPrototype(Pr, extra);
         const theirs = Pr.empsIn(month).map(e => Pr.calcPay(Object.assign({ id: e.id }, e), month));
-        // Our engine from the PROTOTYPE's data (isolates the calculation)...
+        // Our engine from the PROTOTYPE's data (isolates the calculation)... tax/net excluded from
+        // this comparison (NUM_KEYS_NO_TAX, see its definition above): the prototype reflects the
+        // tax model this overhaul intentionally supersedes, so it is no longer an authority on tax.
         const engA = P.createEngine(oracle.engineData(Pr, today));
-        assertRowsEqual(engA.empsIn(month).map(e => engA.calcPay(e, month)), theirs, `${today} ${JSON.stringify(cfg)} edges=${withEdges} (prototype data)`);
+        assertRowsEqual(engA.empsIn(month).map(e => engA.calcPay(e, month)), theirs, `${today} ${JSON.stringify(cfg)} edges=${withEdges} (prototype data)`, NUM_KEYS_NO_TAX);
         // ...and from OUR example-team port (the seeder end to end).
         const engB = P.createEngine(ourData(today, cfg, extra));
-        assertRowsEqual(engB.empsIn(month).map(e => engB.calcPay(e, month)), theirs, `${today} ${JSON.stringify(cfg)} edges=${withEdges} (our seeder)`);
-        // ERP journal: identical lines, and balanced.
+        assertRowsEqual(engB.empsIn(month).map(e => engB.calcPay(e, month)), theirs, `${today} ${JSON.stringify(cfg)} edges=${withEdges} (our seeder)`, NUM_KEYS_NO_TAX);
+        // ERP journal: identical lines, and balanced. Income tax payable is stripped from both sides
+        // first (same reason as NUM_KEYS_NO_TAX above - see stripTaxLine).
         const jA = engA.erpJournal(month, theirs, 'draft', 'x');
         const jP = Pr.erpJournal(month);
         // HR Portal D9: our engine itemizes absence/late/manual-adjustment deductions into three
         // lines (same credit account, g.sal) instead of the prototype's one combined line - a
         // deliberate, required change, not a drift. Merged back into the prototype's shape here so
         // this still verifies every OTHER line matches exactly.
-        assert.deepEqual(mergeDeductionLines(jA.lines), JSON.parse(JSON.stringify(jP.lines)).map(({ account, ...l }) => l), 'ERP journal lines');
+        assert.deepEqual(stripTaxLine(mergeDeductionLines(jA.lines)), stripTaxLine(JSON.parse(JSON.stringify(jP.lines)).map(({ account, ...l }) => l)), 'ERP journal lines');
         assert.deepEqual(jA.employees, JSON.parse(JSON.stringify(jP.employees)), 'ERP journal employees');
         const dr = jA.lines.reduce((a, l) => a + l.debit, 0);
         const cr = jA.lines.reduce((a, l) => a + l.credit, 0);
@@ -229,7 +246,11 @@ test('documents, training and leave entitlement equal the prototype', { skip: !H
       eng.cfg.req.forEach(rq => assert.equal(eng.trnStatus(e, rq).s, Pr.trnStatus(e, rq).s, `${today} ${e.code} ${rq.n}`));
       ['2026', '2027'].forEach(y => assert.equal(eng.leaveEnt(e, y), Pr.leaveEnt(e, y), `${today} ${e.code} entitlement ${y}`));
     });
-    [0, 30000, 45000, 69999, 150000, 450000, 2000000].forEach(x => assert.equal(eng.taxAnnual(x), Pr.taxAnnual(x, Pr.C())));
+    // HR Income Tax Overhaul (8 Dec 2026): no taxAnnual-vs-prototype comparison here any more - the
+    // prototype's taxAnnual implements the flat-exemption, single-schedule model this overhaul
+    // intentionally replaces with six income-dependent progressive groups, so the two are expected
+    // to disagree. Tax correctness is now verified against hand-computed brackets in this file's
+    // dedicated income-tax tests, never against the prototype.
   }
 });
 
@@ -280,70 +301,75 @@ test('November 2026 register: the engine reproduces the prototype register (comm
 
 // Bug report (Nov 2026 QA, issue 2.5): "payroll tax appears to annualize part-month salary,
 // possibly understating tax for mid-month joiners". The engine's method (annualize this month's
-// ACTUAL taxable pay x12, run it through the annual brackets, divide by 12 - payrollEngine.js
-// calcPay, `const annual = Math.max(0, (taxM - insEmp) * 12 - c.exemption)`) is a line-for-line
-// port of the client's prototype and is the standard monthly-withholding-by-annualization method;
-// changing it is a tax-policy decision that needs the accountant's sign-off (see the UI copy in
-// views-pay.tsx: "should be confirmed with your accountant"), not something to alter unverified.
-// These tests do NOT change the formula - they pin its current, verified-by-hand behavior with
-// concrete figures so a future change to the formula is caught, and they make the part-month
-// behavior the bug report flagged explicit and checkable rather than merely asserted. No database
-// and no prototype file needed (unlike the HAVE_PROTOTYPE-gated tests above), so these always run.
+// ACTUAL taxable pay x12, run it through the annual brackets, divide by 12) is the standard
+// monthly-withholding-by-annualization method; changing IT is a tax-policy decision that needs the
+// accountant's sign-off (see the UI copy in views-pay.tsx: "should be confirmed with your
+// accountant"), not something to alter unverified. These tests do NOT change that formula - they
+// pin its current, verified-by-hand behavior with concrete figures so a future change is caught,
+// and they make the part-month behavior the bug report flagged explicit and checkable. No database
+// and no prototype file needed, so these always run.
+//
+// HR Income Tax Overhaul (8 Dec 2026): the flat 20,000 EGP `exemption` no longer exists - Group A's
+// own 0% band (0-40,000/yr) is the allowance now - and the annual figure is rounded down to the
+// nearest 10 EGP before bracket selection. Every figure below is recomputed under the new rules;
+// none of the proration/annualization MECHANISM these tests pin down has changed.
 test('income tax: full month baseline matches hand-computed bracket math', () => {
   // basic=30000, full month (30/30 days employed), uninsured to isolate the tax math.
-  // annual = 30000*12 - 20000(exemption) = 340000 -> 0 + 1500 + 2250 + 26000 + 31500 = 61250/yr.
+  // annual = 30000*12 = 360000 (no exemption, already a multiple of 10) -> Group A ->
+  // 0 + 1500 + 2250 + 26000 + 36000 = 65750/yr.
   const eng = P.createEngine({
     cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 30000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
-  assert.equal(eng.taxAnnual(340000), 61250);
-  assert.ok(Math.abs(r.tax - 61250 / 12) < 1e-6, `tax ${r.tax}`);
-  assert.ok(Math.abs(r.net - (30000 - 61250 / 12)) < 1e-6, `net ${r.net}`);
+  assert.equal(eng.taxAnnual(360000), 65750);
+  assert.ok(Math.abs(r.tax - 65750 / 12) < 1e-6, `tax ${r.tax}`);
+  assert.ok(Math.abs(r.net - (30000 - 65750 / 12)) < 1e-6, `net ${r.net}`);
 });
 
 test('income tax: mid-month joiner annualizes the prorated salary, not the full-rate salary', () => {
   // Joins 16 Nov (November has 30 days) -> employed days 16..30 = 15 of 30 -> f = 0.5.
   // fixed = 30000*0.5 = 15000; the engine annualizes THIS prorated figure (15000*12=180000), not
   // the employee's true full-rate annual pay (30000*12=360000) - exactly the behavior the bug
-  // report describes. annual = 180000 - 20000 = 160000 -> 0+1500+2250+18000 = 21750/yr.
+  // report describes. annual = 180000 (no exemption, Group A) -> 0+1500+2250+22000 = 25750/yr.
   const eng = P.createEngine({
     cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2026-11-16', basic: 30000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
   assert.ok(Math.abs(r.fixed - 15000) < 1e-6, `fixed ${r.fixed}`);
-  assert.equal(eng.taxAnnual(160000), 21750);
-  assert.ok(Math.abs(r.tax - 21750 / 12) < 1e-6, `tax ${r.tax}`);
-  assert.ok(Math.abs(r.net - (15000 - 21750 / 12)) < 1e-6, `net ${r.net}`);
+  assert.equal(eng.taxAnnual(180000), 25750);
+  assert.ok(Math.abs(r.tax - 25750 / 12) < 1e-6, `tax ${r.tax}`);
+  assert.ok(Math.abs(r.net - (15000 - 25750 / 12)) < 1e-6, `net ${r.net}`);
 });
 
 test('income tax: mid-month leaver prorates and annualizes the same way', () => {
   // Leaves 20 Nov -> employed days 1..20 = 20 of 30 -> f = 2/3. basic=60000 -> fixed = 40000.
-  // annual = 40000*12 - 20000 = 460000 -> 0+1500+2250+26000+45000+15000 = 89750/yr.
+  // annual = 40000*12 = 480000 (no exemption, Group A) -> 0+1500+2250+26000+45000+20000=94750/yr.
   const eng = P.createEngine({
     cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2025-01-01', end: '2026-11-20', basic: 60000, insured: false }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
   assert.ok(Math.abs(r.fixed - 40000) < 1e-6, `fixed ${r.fixed}`);
-  assert.equal(eng.taxAnnual(460000), 89750);
-  assert.ok(Math.abs(r.tax - 89750 / 12) < 1e-6, `tax ${r.tax}`);
-  assert.ok(Math.abs(r.net - (40000 - 89750 / 12)) < 1e-6, `net ${r.net}`);
+  assert.equal(eng.taxAnnual(480000), 94750);
+  assert.ok(Math.abs(r.tax - 94750 / 12) < 1e-6, `tax ${r.tax}`);
+  assert.ok(Math.abs(r.net - (40000 - 94750 / 12)) < 1e-6, `net ${r.net}`);
 });
 
 test('HR Portal D4: income tax method setting - the November 2026 reference payroll\'s own worked example (Yasser, joined 15 Nov, basic 20000)', () => {
-  // DEFAULTS as found: 30-day month, insurance 11%/18.75%, ceiling 16700, exemption 20000.
-  // Joined 15 Nov -> employed days 15..30 = 16 of 30 -> f = 16/30. Reproduces the source document's
-  // two figures exactly: prorated ~750 (today's default method), full-month-equivalent ~1,304.
+  // DEFAULTS as found: 30-day month, insurance 11%/18.75%, ceiling 16700 (unaffected by the Income
+  // Tax Overhaul). Joined 15 Nov -> employed days 15..30 = 16 of 30 -> f = 16/30.
+  // HR Income Tax Overhaul (8 Dec 2026): both tax figures below are recomputed under the new
+  // six-group, no-exemption, 10-EGP-rounded rules (insurance is untouched by this change).
   const eng = P.createEngine({
     cfg: {}, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2026-11-15', basic: 20000 }],
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
   assert.ok(Math.abs(r.insEmp - 980) < 1, `insurance ${r.insEmp} (expected ~980, prorated ceiling)`);
-  assert.ok(Math.abs(r.taxProrated - 750) < 1, `taxProrated ${r.taxProrated} (expected ~750)`);
-  assert.ok(Math.abs(r.taxFullMonthEquivalent - 1304) < 1, `taxFullMonthEquivalent ${r.taxFullMonthEquivalent} (expected ~1,304)`);
+  assert.ok(Math.abs(r.taxProrated - 1083.17) < 1, `taxProrated ${r.taxProrated} (expected ~1,083.17)`);
+  assert.ok(Math.abs(r.taxFullMonthEquivalent - 1501.72) < 1, `taxFullMonthEquivalent ${r.taxFullMonthEquivalent} (expected ~1,501.72)`);
   // Default method is 'prorated' - unchanged behavior until the accountant confirms otherwise.
   assert.ok(Math.abs(r.tax - r.taxProrated) < 1e-9);
 });
@@ -355,7 +381,7 @@ test('HR Portal D4: switching the taxMethod setting to fullMonthEquivalent chang
   });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
   assert.ok(Math.abs(r.tax - r.taxFullMonthEquivalent) < 1e-9);
-  assert.ok(Math.abs(r.tax - 1304) < 1);
+  assert.ok(Math.abs(r.tax - 1501.72) < 1);
 });
 
 test('HR Portal D5: insurance proration is a setting - on (default) matches the verified reference payroll; off charges the full month even for a partial-month joiner', () => {
@@ -403,40 +429,56 @@ test('HR Portal D6: the ERP journal still balances once a Martyrs Fund rate is c
   assert.ok(martyrsLine && martyrsLine.credit > 0);
 });
 
-test('taxAnnual: bracket boundaries are inclusive to the lower bracket, no double-counting', () => {
+// HR Income Tax Overhaul (8 Dec 2026): this test's original premise (sub-cent precision one cent
+// into a bracket) is no longer meaningful - every annual income is now floored to the nearest 10
+// EGP (c.incomeTax.roundToNearest) before any bracket math runs, so taxAnnual(40000.01) rounds
+// DOWN to 40000 first and reports 0, not a fraction of a cent of tax. Rewritten to test what the
+// new rules actually guarantee: Group A's own bracket boundaries are still inclusive to the lower
+// bracket (using multiples of 10 so rounding never interferes with the assertion).
+test('taxAnnual: Group A bracket boundaries are inclusive to the lower bracket, no double-counting', () => {
   const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
   assert.equal(eng.taxAnnual(0), 0);
   assert.equal(eng.taxAnnual(40000), 0, 'exactly at the 0% ceiling');
-  assert.ok(Math.abs(eng.taxAnnual(40000.01) - 0.001) < 1e-9, 'one cent into the 10% bracket');
+  assert.equal(eng.taxAnnual(40010), 1, 'ten EGP into the 10% bracket (the smallest step the rounding rule allows)');
   assert.equal(eng.taxAnnual(55000), 1500, 'exactly at the 10% ceiling');
   assert.equal(eng.taxAnnual(70000), 1500 + 2250, 'exactly at the 15% ceiling');
   assert.equal(eng.taxAnnual(200000), 1500 + 2250 + 26000, 'exactly at the 20% ceiling');
+  assert.equal(eng.taxAnnual(400000), 1500 + 2250 + 26000 + 45000, 'exactly at the 22.5% ceiling');
 });
 
-test('income tax: annualized income at or below the exemption pays zero tax (clamped, never negative)', () => {
-  // basic=1500/month, full month, uninsured: annual = 1500*12 - 20000 = -2000 -> clamped to 0.
-  const eng = P.createEngine({
-    cfg: { martyrsFundPct: 0 }, today: '2026-11-30',
-    employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 1500, insured: false }],
-  });
+// HR Income Tax Overhaul (8 Dec 2026): there is no longer a separate flat "exemption" - Group A's
+// OWN 0% band (0 to 40,000/yr) is the allowance now, and it is reached by ordinary bracket math,
+// never a subtraction. Rewritten from the old "at or below the exemption" test to the equivalent
+// concept under the new rules, and extended to show the mandatory rounding step is what actually
+// decides the boundary (40,008 rounds down to 40,000 and still pays zero).
+test('income tax: annual income within Group A\'s own 0% band pays zero tax, including after rounding', () => {
+  const employees = [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 3000, insured: false }];
+  const eng = P.createEngine({ cfg: { martyrsFundPct: 0 }, today: '2026-11-30', employees });
   const r = eng.calcPay(eng.empsIn('2026-11')[0], '2026-11');
+  assert.equal(eng.taxAnnual(36000), 0, 'basic 3000/mo -> annual 36000, inside the 0% band');
   assert.equal(r.tax, 0);
-  assert.ok(Math.abs(r.net - 1500) < 1e-6, `net ${r.net}`);
+  assert.ok(Math.abs(r.net - 3000) < 1e-6, `net ${r.net}`);
+  // 3,334/mo -> annual 40,008 -> rounds DOWN to 40,000 -> still exactly the 0% ceiling -> zero tax.
+  const rounds = P.createEngine({ cfg: { martyrsFundPct: 0 }, today: '2026-11-30', employees: [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 3334, insured: false }] });
+  assert.equal(rounds.taxAnnual(40008), 0, 'rounds down to 40000 before bracket selection, still zero');
 });
 
-test('income tax: the exemption is read from config, never hardcoded', () => {
-  // basic=5000/month, full month, uninsured. With the default 20000 exemption, annual =
-  // 60000-20000=40000, exactly the 0% ceiling -> tax 0. With exemption overridden to 0, the same
-  // pay produces a different, non-zero tax - proving the engine reads c.exemption, not a literal.
-  const employees = [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 5000, insured: false }];
-  const withDefault = P.createEngine({ cfg: {}, today: '2026-11-30', employees });
+test('income tax: the group schedules are read from config, never hardcoded', () => {
+  // basic=30000/month, full month, uninsured -> annual 360000, Group A. Default Group A's first
+  // bracket is 0% up to 40000, so some of this income is untaxed. Overriding that bracket's RATE in
+  // config (0% -> 5%) must change the resulting tax by exactly the overridden bracket's own share -
+  // proving the engine reads c.incomeTax.groups, never a literal copy of the schedule.
+  const employees = [{ id: 'a', code: 'A', hire: '2025-01-01', basic: 30000, insured: false }];
+  const withDefault = P.createEngine({ cfg: { martyrsFundPct: 0 }, today: '2026-11-30', employees });
   const rDefault = withDefault.calcPay(withDefault.empsIn('2026-11')[0], '2026-11');
-  assert.equal(rDefault.tax, 0);
-  const withZeroExemption = P.createEngine({ cfg: { exemption: 0 }, today: '2026-11-30', employees });
-  const rZero = withZeroExemption.calcPay(withZeroExemption.empsIn('2026-11')[0], '2026-11');
-  // annual = 60000 - 0 = 60000 -> 0+1500(40-55k)+750(55-60k@15%) = 2250/yr.
-  assert.equal(withZeroExemption.taxAnnual(60000), 2250);
-  assert.ok(Math.abs(rZero.tax - 2250 / 12) < 1e-6, `tax ${rZero.tax}`);
+  assert.equal(rDefault.tax, 65750 / 12);
+  const custom = JSON.parse(JSON.stringify(P.DEFAULTS.incomeTax));
+  custom.groups[0].brackets[0][1] = 5; // Group A's 0-40000 band: 0% -> 5%.
+  const withCustom = P.createEngine({ cfg: { martyrsFundPct: 0, incomeTax: custom }, today: '2026-11-30', employees });
+  const rCustom = withCustom.calcPay(withCustom.empsIn('2026-11')[0], '2026-11');
+  // The extra tax is exactly 40000 * 5% = 2000/yr more than the default.
+  assert.ok(Math.abs(withCustom.taxAnnual(360000) - (65750 + 2000)) < 1e-6);
+  assert.ok(Math.abs(rCustom.tax - rDefault.tax - 2000 / 12) < 1e-6, `custom tax ${rCustom.tax} vs default ${rDefault.tax}`);
 });
 
 test('commission rules: PRO RATA by default (50% achieved pays 50%), capped at 150%; the old rule (full at 100%, nothing below) when set', () => {
@@ -468,7 +510,15 @@ test('commission rules: PRO RATA by default (50% achieved pays 50%), capped at 1
 // OWN "additional mandatory test" (below) says the engine must never do. The authoritative formula
 // is, and remains, the existing one: annualize the employee's TRUE recurring monthly gross, add
 // THIS period's actual variable earnings unscaled, then prorate the resulting tax by days employed.
-test('Mandatory test case (HR Salary & Budget Overhaul spec): Yasser - real taxable earnings for 16 days ~12,167 (fixed 10,666.67 + commission 1,500), full-month-equivalent tax is 1,702.22, NOT the spec\'s 1,859.80', () => {
+// HR Income Tax Overhaul (8 Dec 2026): the point of this test - that the engine's real formula
+// (annualize the true recurring gross, add this period's actual variable pay unscaled) disagrees
+// with the spec's rejected gross-up formula (scale the WHOLE period's pay, one-time items
+// included, up to a full month) - is unrelated to and unaffected by the exemption/rounding/group
+// change, and is preserved exactly. Only the intermediate and final tax figures are recomputed:
+// neither formula subtracts an "exemption" any more, and both now round their annual figure down
+// to the nearest 10 EGP before bracket selection (isolating the comparison to the ONE thing this
+// test is actually about: gross-up method, not these unrelated rule changes).
+test('Mandatory test case (HR Salary & Budget Overhaul spec): Yasser - real taxable earnings for 16 days ~12,167 (fixed 10,666.67 + commission 1,500), full-month-equivalent tax is 1,902.22, NOT the rejected gross-up formula\'s 2,059.72', () => {
   const eng = P.createEngine({
     cfg: { taxMethod: 'fullMonthEquivalent' }, today: '2026-11-30',
     employees: [{ id: 'a', code: 'A', hire: '2026-11-15', basic: 12000, transport: 4000, incentive: 3000, other: 1000, commission: 3000, insured: false }],
@@ -480,22 +530,24 @@ test('Mandatory test case (HR Salary & Budget Overhaul spec): Yasser - real taxa
   const periodTaxableEarnings = r.fixed + r.comm; // taxM with no absence/late/OT/insurance (uninsured here).
   assert.ok(Math.abs(periodTaxableEarnings - 12166.67) < 1, `period taxable earnings ${periodTaxableEarnings} (the spec's "12,167")`);
 
-  // The REJECTED spec arithmetic, computed here only to prove it is NOT what the engine produces.
+  // The REJECTED gross-up arithmetic, computed here only to prove it is NOT what the engine
+  // produces (no exemption on either side any more - isolating the gross-up-method difference).
   const rejectedMonthlyEquivalent = (periodTaxableEarnings / 16) * 30;
-  const rejectedAnnual = rejectedMonthlyEquivalent * 12 - 20000;
+  const rejectedAnnual = rejectedMonthlyEquivalent * 12;
   const rejectedTax = (eng.taxAnnual(rejectedAnnual) / 12) * (16 / 30);
-  assert.ok(Math.abs(rejectedTax - 1859.8) < 1, `the spec's own arithmetic gives ${rejectedTax} (~1,859.80) - confirmed, and confirmed NOT applied below`);
+  assert.ok(Math.abs(rejectedTax - 2059.72) < 1, `the rejected gross-up formula gives ${rejectedTax} (~2,059.72) - confirmed, and confirmed NOT applied below`);
 
   // What the engine actually charges: true recurring monthly gross (20,000) + this period's ACTUAL
-  // commission unscaled (1,500) = 21,500/month -> annual 258,000 -16 exemption 20,000 = 238,000 ->
-  // bracket tax 38,300/yr -> 3,191.67/mo -> x 16/30 = 1,702.22 for the period.
-  assert.ok(Math.abs(r.tax - 1702.22) < 1, `tax actually applied ${r.tax} (expected 1,702.22, not the spec's 1,859.80)`);
+  // commission unscaled (1,500) = 21,500/month -> annual 258,000 (Group A, no exemption) ->
+  // bracket tax 42,800/yr -> 3,566.67/mo -> x 16/30 = 1,902.22 for the period.
+  assert.ok(Math.abs(r.tax - 1902.22) < 1, `tax actually applied ${r.tax} (expected 1,902.22, not the rejected formula's 2,059.72)`);
   assert.ok(Math.abs(r.tax - rejectedTax) > 100, 'the two formulas must visibly disagree - this is the point of the test');
 
   // Traceability (requirement 4): every figure that went into the applied tax must be inspectable.
   assert.equal(r.taxTrace.method, 'fullMonthEquivalent');
-  assert.ok(Math.abs(r.taxTrace.exemption - 20000) < 1e-6);
-  assert.ok(Math.abs(r.taxTrace.annualTaxableIncome - 238000) < 1);
+  assert.equal(r.taxTrace.incomeGroup, 'A');
+  assert.ok(Math.abs(r.taxTrace.roundedAnnualIncome - 258000) < 1e-6);
+  assert.ok(Math.abs(r.taxTrace.annualTaxableIncome - 258000) < 1);
   assert.ok(Math.abs(r.taxTrace.periodTax - r.tax) < 1e-9, 'taxTrace.periodTax must equal the figure actually charged');
   const sumOfBracketTax = r.taxTrace.brackets.reduce((s, b) => s + b.tax, 0);
   assert.ok(Math.abs(sumOfBracketTax - r.taxTrace.annualTax) < 1e-6, 'the bracket breakdown must sum to the annual tax exactly - no silent drift');
@@ -520,18 +572,103 @@ test('Mandatory test case: 12,167 EGP as a FULL MONTH salary is never confused w
   // "the actual period earnings" and annualizing "the true recurring rate" are the same number when
   // the period IS the whole month. This is the formula-level guarantee behind the spec's warning.
   assert.ok(Math.abs(r.taxProrated - r.taxFullMonthEquivalent) < 1e-6, `taxProrated ${r.taxProrated} must equal taxFullMonthEquivalent ${r.taxFullMonthEquivalent} at f=1`);
-  // annual = 12167*12 - 20000 = 126,004 -> 0+1500+2250+(126004-70000)*20%=11,200.8 -> total 14,950.8/yr.
-  assert.ok(Math.abs(eng.taxAnnual(146004 - 20000) - 14950.8) < 1, 'sanity-checked by hand against the real bracket table');
-  assert.ok(Math.abs(r.tax - 14950.8 / 12) < 1, `tax ${r.tax}`);
+  // annual = 12167*12 = 146,004 (no exemption), rounds down to 146,000 -> Group A ->
+  // 0+1500+2250+(146000-70000)*20%=15,200 -> total 18,950/yr.
+  assert.equal(eng.taxAnnual(146004), 18950, 'sanity-checked by hand against the real bracket table');
+  assert.ok(Math.abs(r.tax - 18950 / 12) < 1, `tax ${r.tax}`);
 });
 
-test('taxAnnualDetail: the per-bracket trace reconciles exactly with taxAnnual for a value spanning every bracket', () => {
-  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
-  const x = 1500000; // spans every one of the DEFAULTS brackets, including the open-ended top one.
-  const detail = eng.taxAnnualDetail(x);
-  assert.ok(Math.abs(detail.total - eng.taxAnnual(x)) < 1e-9, 'taxAnnual must remain a thin wrapper over taxAnnualDetail - one calculation, not two');
-  assert.equal(detail.brackets.length, P.DEFAULTS.brackets.length, 'every bracket is crossed and reported, including the open-ended top one');
+// HR Income Tax Overhaul (8 Dec 2026): no single group's schedule has 7 brackets any more (the old
+// universal schedule did), so this test is redirected to the new low-level `cascadeTax` utility -
+// the one mechanical bracket-cascade implementation shared by every group, the engine's own
+// taxAnnualDetail, and the Settings tax-preview endpoint - exercised directly against an explicit,
+// synthetic multi-bracket array, independent of which (or how many) groups exist today.
+test('cascadeTax: the per-bracket trace reconciles exactly with its own total for a value spanning every bracket', () => {
+  const brackets = [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [1200000, 25], [null, 27.5]];
+  const x = 1500000; // spans every one of these 7 brackets, including the open-ended top one.
+  const detail = P.cascadeTax(x, brackets);
+  assert.equal(detail.brackets.length, brackets.length, 'every bracket is crossed and reported, including the open-ended top one');
   assert.equal(detail.brackets.at(-1).to, null, 'the open-ended top bracket reports to: null, never Infinity (not JSON-safe)');
   const reconciled = detail.brackets.reduce((s, b) => s + b.taxableAmount, 0);
   assert.ok(Math.abs(reconciled - x) < 1e-6, 'the bracket slices must sum back to the full taxable income');
+  const total = detail.brackets.reduce((s, b) => s + b.tax, 0);
+  assert.ok(Math.abs(total - detail.total) < 1e-9, 'the bracket breakdown must sum to the reported total exactly');
+});
+
+// The engine's own taxAnnualDetail (round -> select group -> cascade) must reconcile the same way
+// for an income landing in each of the six configured groups, not only a synthetic array.
+test('taxAnnualDetail: the per-bracket trace reconciles for an income in every configured income group', () => {
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
+  const samples = { A: 500000, B: 650000, C: 750000, D: 850000, E: 1000000, F: 1300000 };
+  Object.entries(samples).forEach(([group, x]) => {
+    const detail = eng.taxAnnualDetail(x);
+    assert.equal(detail.incomeGroup, group, `income ${x} should select group ${group}`);
+    assert.ok(Math.abs(detail.total - eng.taxAnnual(x)) < 1e-9, 'taxAnnual must remain a thin wrapper over taxAnnualDetail - one calculation, not two');
+    assert.equal(detail.brackets.at(-1).to, null, 'the open-ended top bracket of the selected group reports to: null');
+    const reconciled = detail.brackets.reduce((s, b) => s + b.taxableAmount, 0);
+    assert.ok(Math.abs(reconciled - detail.roundedTaxableIncome) < 1e-6, `group ${group}: bracket slices must sum back to the rounded taxable income`);
+  });
+});
+
+/* =================================================================================================
+ * HR Income Tax Overhaul (8 Dec 2026) - plan section 8 test matrix (approved implementation plan,
+ * "peaceful-dancing-pixel"): rounding (A), income-group boundaries (B), progressive totals checked
+ * against independently hand-verified figures (C). Configuration validation (D) lives in
+ * incomeTaxConfig.test.js (hrCore.js#validateSettings, not the calculation engine); full payroll
+ * integration including the closed-run immutability check (E) lives in hrPortal.test.js, next to
+ * the other DB-backed close/reopen/rulesVersion coverage.
+ * ===============================================================================================*/
+
+test('income tax rounding (plan 8.A): annual income floors to the nearest configured step, exactly once, before any bracket math', () => {
+  assert.equal(P.roundAnnualIncome(123456, 10), 123450);
+  assert.equal(P.roundAnnualIncome(123450, 10), 123450, 'already a multiple of the step: unchanged');
+  assert.equal(P.roundAnnualIncome(9, 10), 0);
+  assert.equal(P.roundAnnualIncome(0, 10), 0);
+  assert.equal(P.roundAnnualIncome(599999.99, 10), 599990);
+  // A different configured step rounds differently - proving the step itself is configurable, not
+  // a literal 10 baked into the rounding function.
+  assert.equal(P.roundAnnualIncome(123456, 100), 123400);
+  // incomeTaxDetail applies the configured c.incomeTax.roundToNearest, not a hardcoded 10.
+  const cfg100 = { roundToNearest: 100, groups: P.DEFAULTS.incomeTax.groups };
+  assert.equal(P.incomeTaxDetail(123456, cfg100).roundedTaxableIncome, 123400);
+});
+
+test('income group selection (plan 8.B): boundary-inclusive-upper at every one of the five group thresholds', () => {
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
+  const thresholds = [[600000, 'A', 'B'], [700000, 'B', 'C'], [800000, 'C', 'D'], [900000, 'D', 'E'], [1200000, 'E', 'F']];
+  thresholds.forEach(([t, below, atAndAbove]) => {
+    assert.equal(eng.taxAnnualDetail(t - 10).incomeGroup, below, `${t - 10} (just below ${t}) -> group ${below}`);
+    assert.equal(eng.taxAnnualDetail(t).incomeGroup, atAndAbove, `${t} (exactly at the threshold) -> group ${atAndAbove}, not ${below}`);
+    assert.equal(eng.taxAnnualDetail(t + 10).incomeGroup, atAndAbove, `${t + 10} (just above ${t}) -> group ${atAndAbove}`);
+  });
+  // The last group (F) is the open-ended catch-all: nothing is ever "above" it.
+  assert.equal(eng.taxAnnualDetail(50000000).incomeGroup, 'F');
+});
+
+// Every row below was independently hand-verified against the supplied Section 3 tables (see the
+// approved plan's "Tax table verification" section): each group's bracket schedule applied
+// progressively (marginal, never flat), using the group's OWN income-group-selection boundary
+// (boundary-inclusive-upper, confirmed) and the mandatory 10-EGP rounding. Two of the originally
+// supplied reference figures (700,000 EGP under the label "Group C, 163,000" and 900,000 EGP under
+// "Group E, 90,000") could not be reconciled with the marginal bracket math under any boundary
+// convention and are documented, not forced to match, per the explicit instruction in the spec:
+// "If any supplied reference values conflict with the mathematically calculated results, document
+// the discrepancy rather than changing the formula to force a match." The values used here
+// (156,500 and 215,000) are this engine's own, shown-working computation - see the plan file.
+test('progressive annual tax (plan 8.C): hand-verified totals for a representative income in every group', () => {
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-30', employees: [] });
+  const cases = [
+    ['A', 500000, 99750], // 0+1,500+2,250+26,000+45,000+25,000 (worked example in the approved plan)
+    ['B', 600000, 128750],
+    ['C', 700000, 156500], // documented discrepancy vs. the supplied 163,000 - see comment above
+    ['D', 800000, 185000],
+    ['E', 900000, 215000], // documented discrepancy vs. the supplied 90,000 - see comment above
+    ['F', 1200000, 300000],
+    ['F', 1300000, 327500],
+  ];
+  cases.forEach(([group, income, expected]) => {
+    const detail = eng.taxAnnualDetail(income);
+    assert.equal(detail.incomeGroup, group, `${income} should select group ${group}`);
+    assert.equal(detail.total, expected, `${income} (group ${group}): expected annual tax ${expected}`);
+  });
 });

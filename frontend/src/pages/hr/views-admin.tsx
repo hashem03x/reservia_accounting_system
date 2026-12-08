@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
-import { canDecideHr, canEdit, DN, fmt, Form, mLabel, r1, sum, useHr, canActOn } from "./hr-context";
-import { ArmedButton, Chk, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, statusPill, Top, Txt, useFormVals, useModal } from "./ui";
+import { canDecideHr, canEdit, DN, fmt, Form, mLabel, r1, sum, TaxBracketLine, useHr, canActOn } from "./hr-context";
+import { ArmedButton, Chk, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, statusPill, TaxBreakdownTable, Top, Txt, useFormVals, useModal } from "./ui";
 import { probationSoon, useEmp, usePendingCount } from "./views-people";
 import RecordFiles from "./record-files";
 
@@ -1021,6 +1021,7 @@ export function Policy() {
 }
 
 /* ===================== Settings ===================== */
+type IncomeTaxCfg = { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[] };
 export function Settings() {
   const { state, month, call, toast } = useHr();
   const { translate } = useLanguage();
@@ -1028,15 +1029,47 @@ export function Settings() {
   const f = useFormVals(c ? { ...c, commRule: c.commPro ? "pro" : "full" } : {});
   const [eff, setEff] = useState(month);
   const [note, setNote] = useState("");
+  const [sampleIncome, setSampleIncome] = useState<number | "">(500000);
+  const [preview, setPreview] = useState<{ taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number } | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   if (!state || !c) return null;
   const edit = canEdit(state.role);
   const cities = (f.v.cities || []) as { n: string; z: string }[];
   const req = (f.v.req || []) as { n: string; m: number; d: string }[];
-  const brackets = (f.v.brackets || []) as [number | null, number][];
+  const incomeTax = f.v.incomeTax as IncomeTaxCfg;
   const ww = (f.v.workWeek || []) as number[];
+  const setIncomeTax = (next: IncomeTaxCfg) => f.set("incomeTax", next);
+  const setGroupMax = (gi: number, val: number) => setIncomeTax({ ...incomeTax, groups: incomeTax.groups.map((g, i) => (i !== gi ? g : { ...g, maxAnnual: val })) });
+  const setGroupBrackets = (gi: number, brackets: [number | null, number][]) => setIncomeTax({ ...incomeTax, groups: incomeTax.groups.map((g, i) => (i !== gi ? g : { ...g, brackets })) });
+  const addBracket = (gi: number) => {
+    const bs = incomeTax.groups[gi].brackets;
+    const priorLimit = bs.length >= 2 ? (bs[bs.length - 2][0] as number) : 0;
+    const catchAll = bs[bs.length - 1];
+    setGroupBrackets(gi, [...bs.slice(0, -1), [priorLimit + 10000, catchAll[1]], catchAll]);
+  };
+  const removeBracket = (gi: number, bi: number) => {
+    const bs = incomeTax.groups[gi].brackets;
+    if (bs.length <= 1) return;
+    const next = bs.filter((_, j) => j !== bi);
+    next[next.length - 1] = [null, next[next.length - 1][1]];
+    setGroupBrackets(gi, next);
+  };
+  const runPreview = async () => {
+    if (sampleIncome === "" || !Number.isFinite(+sampleIncome)) return;
+    setPreviewBusy(true);
+    try {
+      const r = await call("POST", "settings/tax-preview", { incomeTax, income: +sampleIncome });
+      const results = r.data as { taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number }[];
+      setPreview(results[0]);
+    } catch {
+      setPreview(null);
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
   const save = () => {
     const values: Record<string, unknown> = {};
-    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "exemption", "brackets", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
+    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "incomeTax", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
@@ -1120,7 +1153,6 @@ export function Settings() {
             {N(translate("Owner minimum insurable income (EGP a month)", "الحد الأدنى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMin", translate("Blank = no minimum (not confirmed yet). The employee floor is never used for owners.", "فارغ = بلا حد أدنى (غير مؤكد بعد). لا يُطبَّق الحد الأدنى للموظف على المالك."), "1")}
             {N(translate("Owner maximum insurable income (EGP a month)", "الحد الأقصى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMax", translate("Blank = no maximum (not confirmed yet). The employee ceiling is never used for owners.", "فارغ = بلا حد أقصى (غير مؤكد بعد). لا يُطبَّق الحد الأقصى للموظف على المالك."), "1")}
             <Chk label={translate("Owner insurance is deductible for salary tax", "تأمين المالك يُخصم من وعاء ضريبة المرتبات")} k="ownerInsTaxDeductible" f={f} full />
-            {N(translate("Personal exemption (EGP a year)", "الإعفاء الشخصي (جنيه سنويًا)"), "exemption", translate("Applied before the brackets", "يُطبَّق قبل الشرائح"), "1")}
             <Sel
               label={translate("Insurable wage is based on", "الأجر التأميني يُحسب على")}
               k="insBaseMode"
@@ -1161,28 +1193,99 @@ export function Settings() {
             />
             <Chk label={translate("Treat site allowances as taxable pay", "معاملة بدلات الموقع كأجر خاضع للضريبة")} k="siteTaxable" f={f} full />
             <Chk label={translate("Treat receipted reimbursements as taxable pay", "معاملة المبالغ المستردة بإيصالات كأجر خاضع للضريبة")} k="reimbTaxable" f={f} full />
-            <div className="full">
-              <span className="lbl">{translate("Annual tax brackets (Law 7 of 2024, as reported by payroll guides)", "شرائح الضريبة السنوية (القانون 7 لسنة 2024، كما ورد في دلائل الرواتب)")}</span>
-              <table className="mini">
-                <thead>
-                  <tr>
-                    <th>{translate("Up to (EGP a year)", "حتى (جنيه سنويًا)")}</th>
-                    <th>{translate("Rate %", "النسبة %")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {brackets.map((b, i) => (
-                    <tr key={i}>
-                      <td>{b[0] == null ? <span className="sub">{translate("Above the last limit", "ما يتجاوز الحد الأخير")}</span> : <input type="number" value={b[0]} disabled={!edit} onChange={(e) => f.set("brackets", brackets.map((x, j) => (j === i ? [+e.target.value, x[1]] : x)))} />}</td>
-                      <td>
-                        <input type="number" step="0.5" value={b[1]} disabled={!edit} onChange={(e) => f.set("brackets", brackets.map((x, j) => (j === i ? [x[0], +e.target.value] : x)))} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <label>
+              {translate("Round annual income down to nearest (EGP)", "تقريب الدخل السنوي للأسفل لأقرب (جنيه)")}
+              <input type="number" step="1" value={incomeTax.roundToNearest ?? ""} disabled={!edit} onChange={(e) => setIncomeTax({ ...incomeTax, roundToNearest: +e.target.value })} data-testid="set-incomeTax-round" />
+              <span className="hint">{translate("Applied once, before the income group is selected (e.g. 10 turns 123,456 into 123,450)", "يُطبَّق مرة واحدة قبل اختيار فئة الدخل (مثلاً 10 تجعل 123,456 تصبح 123,450)")}</span>
+            </label>
           </div>
+        </Panel>
+        <Panel
+          title={translate("Income tax groups and brackets (Law 7 of 2024)", "فئات وشرائح ضريبة الدخل (القانون 7 لسنة 2024)")}
+          small={translate("Which group applies is decided by total annual income; each group has its own independent progressive brackets", "تُحدَّد الفئة المطبَّقة حسب إجمالي الدخل السنوي؛ ولكل فئة شرائحها التصاعدية المستقلة")}
+        >
+          {incomeTax.groups.map((g, gi) => {
+            const last = gi === incomeTax.groups.length - 1;
+            return (
+              <details className="full" key={g.id} open={gi === 0}>
+                <summary>
+                  {translate(`Group ${g.id}`, `الفئة ${g.id}`)}
+                  {" — "}
+                  {last ? translate("above all other groups (no upper limit)", "أعلى من جميع الفئات الأخرى (بلا حد أقصى)") : translate(`annual income under ${fmt(g.maxAnnual)} EGP`, `دخل سنوي أقل من ${fmt(g.maxAnnual)} جنيه`)}
+                </summary>
+                <div className="fg">
+                  {!last && (
+                    <label>
+                      {translate("Applies while annual income is below (EGP)", "يُطبَّق إذا كان الدخل السنوي أقل من (جنيه)")}
+                      <input type="number" step="1" value={g.maxAnnual ?? ""} disabled={!edit} onChange={(e) => setGroupMax(gi, +e.target.value)} data-testid={`set-incomeTax-${g.id}-max`} />
+                    </label>
+                  )}
+                  <div className="full">
+                    <table className="mini">
+                      <thead>
+                        <tr>
+                          <th>{translate("Up to (EGP a year)", "حتى (جنيه سنويًا)")}</th>
+                          <th>{translate("Rate %", "النسبة %")}</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {g.brackets.map((b, bi) => (
+                          <tr key={bi}>
+                            <td>{b[0] == null ? <span className="sub">{translate("Above the last limit", "ما يتجاوز الحد الأخير")}</span> : <input type="number" value={b[0]} disabled={!edit} onChange={(e) => setGroupBrackets(gi, g.brackets.map((x, j) => (j === bi ? [+e.target.value, x[1]] : x)))} />}</td>
+                            <td>
+                              <input type="number" step="0.5" value={b[1]} disabled={!edit} onChange={(e) => setGroupBrackets(gi, g.brackets.map((x, j) => (j === bi ? [x[0], +e.target.value] : x)))} />
+                            </td>
+                            <td>
+                              {edit && g.brackets.length > 1 && (
+                                <button className="btn sm danger" onClick={() => removeBracket(gi, bi)}>
+                                  {translate("Remove", "إزالة")}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {edit && (
+                      <div style={{ marginTop: 8 }}>
+                        <button className="btn" onClick={() => addBracket(gi)}>
+                          {translate("Add bracket", "إضافة شريحة")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </details>
+            );
+          })}
+        </Panel>
+        <Panel title={translate("Preview income tax on a sample income", "معاينة ضريبة الدخل على دخل تجريبي")}>
+          <div className="fg">
+            <label>
+              {translate("Sample ANNUAL income (EGP)", "دخل سنوي تجريبي (جنيه)")}
+              <input
+                type="number"
+                step="1"
+                value={sampleIncome}
+                onChange={(e) => {
+                  setPreview(null);
+                  setSampleIncome(e.target.value === "" ? "" : +e.target.value);
+                }}
+                data-testid="tax-preview-income"
+              />
+            </label>
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <button className="btn primary" disabled={previewBusy} onClick={runPreview} data-testid="tax-preview-run">
+              {translate("Preview", "معاينة")}
+            </button>
+          </div>
+          {preview && (
+            <div style={{ marginTop: 12 }}>
+              <TaxBreakdownTable brackets={preview.brackets} total={preview.total} roundedAnnualIncome={preview.roundedTaxableIncome} incomeGroup={preview.incomeGroup} />
+            </div>
+          )}
         </Panel>
         <Panel title={translate("Cities and zones", "المدن والمناطق")}>
           <div className="sub" style={{ marginBottom: 8 }}>

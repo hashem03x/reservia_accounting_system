@@ -87,8 +87,33 @@ const DEFAULTS = Object.freeze({
   // save, so a changed default there would never reach months whose stored settings say 0); the old
   // key is ignored.
   martyrsFundPct: 0.05,
-  exemption: 20000,
-  brackets: [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [1200000, 25], [null, 27.5]],
+  // Egyptian income tax (HR Income Tax Overhaul, 8 Dec 2026): the official rules are SIX complete
+  // bracket schedules ("income groups"), selected by the employee's own TOTAL annual net income -
+  // not one universal schedule with a flat personal exemption, which is what this file had before
+  // (and which is WRONG against the official tables: a flat exemption on top of a single schedule
+  // double-counts the allowance the official Group A schedule's own 0% band already provides, and
+  // never reduces to a smaller allowance for someone whose income is high enough to lose it, the way
+  // the real law does by dropping the low-rate brackets entirely once total income crosses each
+  // group's threshold). There is deliberately no shared/derived master table across groups - each
+  // group is its OWN independent, self-contained bracket array (the exact shape the engine already
+  // used for the old single schedule) so a future law change to one group's thresholds, bracket
+  // count or rates needs a Settings edit, never a code change. `roundToNearest`: annual income is
+  // floored to this unit (the official rule: "تقريب... لأقرب عشرة جنيهات أقل") exactly once, before
+  // group selection and before the bracket cascade - see roundAnnualIncome/selectIncomeGroup below.
+  // Boundary convention (confirmed by the business, 8 Dec 2026): an income exactly ON a group's
+  // `maxAnnual` belongs to the NEXT (upper) group, not this one - selectIncomeGroup uses a strict
+  // `<` comparison for exactly this reason.
+  incomeTax: {
+    roundToNearest: 10,
+    groups: [
+      { id: 'A', maxAnnual: 600000, brackets: [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [null, 25]] },
+      { id: 'B', maxAnnual: 700000, brackets: [[55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [null, 25]] },
+      { id: 'C', maxAnnual: 800000, brackets: [[70000, 15], [200000, 20], [400000, 22.5], [null, 25]] },
+      { id: 'D', maxAnnual: 900000, brackets: [[200000, 20], [400000, 22.5], [null, 25]] },
+      { id: 'E', maxAnnual: 1200000, brackets: [[400000, 22.5], [null, 25]] },
+      { id: 'F', maxAnnual: null, brackets: [[1200000, 25], [null, 27.5]] },
+    ],
+  },
   // Commission (1 Dec 2026, business decision): paid PRO RATA to the target achieved - 50% achieved
   // pays 50% of the contract commission, capped at 150%. The old rule (in full at 100%, nothing
   // below) stays selectable in Settings (commPro: false).
@@ -156,6 +181,61 @@ const LEAVE_CODE = { 'Annual leave': 'L', 'Casual leave': 'L', 'Sick leave': 'S'
 /** Settings merged over the defaults (the prototype's C()). */
 function config(stored) {
   return Object.assign({}, DEFAULTS, stored || {});
+}
+
+/**
+ * Egyptian income tax (HR Income Tax Overhaul, 8 Dec 2026), the three building blocks - each a
+ * pure, independently testable function, deliberately kept separate from each other:
+ *
+ *  - cascadeTax: the marginal bracket cascade over ONE already-chosen bracket array. No rounding,
+ *    no group selection - exactly what taxAnnualDetail always did, just with the brackets passed
+ *    in rather than closed over, so it can be exercised directly against any bracket array (a
+ *    group's own, a hypothetical one in the Settings preview, or a test fixture).
+ *  - roundAnnualIncome: the official rounding rule, floor to the nearest `step` (default 10 EGP),
+ *    applied to a RAW annual income - never to an already-adjusted or per-bracket figure.
+ *  - selectIncomeGroup: which of the configured income groups applies to a (rounded) annual
+ *    income. Boundary-inclusive-UPPER (confirmed by the business, 8 Dec 2026): a group's own
+ *    `maxAnnual` itself belongs to the NEXT group, so the comparison is strict `<`; the last group
+ *    (`maxAnnual: null`) always matches as the catch-all.
+ */
+function cascadeTax(x, brackets) {
+  let prev = 0;
+  let total = 0;
+  const out = [];
+  for (let i = 0; i < brackets.length; i++) {
+    const up = brackets[i][0];
+    const r = brackets[i][1];
+    const hi = up == null ? Infinity : up;
+    if (x > prev) {
+      const taxableAmount = Math.min(x, hi) - prev;
+      const tax = (taxableAmount * r) / 100;
+      total += tax;
+      out.push({ from: prev, to: up == null ? null : hi, rate: r, taxableAmount, tax });
+    }
+    prev = hi;
+    if (x <= hi) break;
+  }
+  return { taxableIncome: x, brackets: out, total };
+}
+function roundAnnualIncome(x, step) {
+  const s = step > 0 ? step : 10;
+  return Math.floor((x || 0) / s) * s;
+}
+function selectIncomeGroup(roundedAnnualIncome, groups) {
+  for (const g of groups) {
+    if (g.maxAnnual == null || roundedAnnualIncome < g.maxAnnual) return g;
+  }
+  return groups[groups.length - 1];
+}
+/** The whole pipeline for one raw annual income: round -> select group -> cascade. Used by both
+ * the engine's own taxAnnualDetail (below) and the Settings tax-preview endpoint, so preview and
+ * the real payroll calculation can never disagree. */
+function incomeTaxDetail(rawAnnualIncome, incomeTaxCfg) {
+  const cfg = incomeTaxCfg || DEFAULTS.incomeTax;
+  const rounded = roundAnnualIncome(rawAnnualIncome, cfg.roundToNearest);
+  const group = selectIncomeGroup(rounded, cfg.groups);
+  const detail = cascadeTax(rounded, group.brackets);
+  return { taxableIncome: rawAnnualIncome, roundedTaxableIncome: rounded, incomeGroup: group.id, brackets: detail.brackets, total: detail.total };
 }
 
 /**
@@ -259,30 +339,16 @@ function createEngine(data) {
   }
 
   /**
-   * HR/Payroll Overhaul (6 Dec 2026, Part 1.4): the ONE bracket-cascade implementation - traceable.
-   * Returns every slice actually taxed (from, to, rate, the taxable amount in that slice, the tax it
-   * produced) alongside the total, so HR/Finance can inspect exactly how an annual tax figure was
-   * reached rather than trust an opaque number. `taxAnnual` below is now a thin wrapper that keeps
-   * returning exactly the number it always did - every existing caller is unaffected.
+   * HR Income Tax Overhaul (8 Dec 2026): `x` is a RAW annual income (no exemption subtracted - the
+   * official groups' own first bracket already is the allowance). Rounds to the nearest
+   * `c.incomeTax.roundToNearest`, selects the matching income group (A-F), then cascades through
+   * that group's own bracket schedule - see `incomeTaxDetail` above, the single implementation
+   * shared with the Settings tax-preview endpoint. Returns the same `{taxableIncome, brackets,
+   * total}` shape as before plus two new fields (`roundedTaxableIncome`, `incomeGroup`).
+   * `taxAnnual` remains a thin wrapper returning just the number - every existing caller unaffected.
    */
   function taxAnnualDetail(x) {
-    let prev = 0;
-    let total = 0;
-    const brackets = [];
-    for (let i = 0; i < c.brackets.length; i++) {
-      const up = c.brackets[i][0];
-      const r = c.brackets[i][1];
-      const hi = up == null ? Infinity : up;
-      if (x > prev) {
-        const taxableAmount = Math.min(x, hi) - prev;
-        const tax = (taxableAmount * r) / 100;
-        total += tax;
-        brackets.push({ from: prev, to: up == null ? null : hi, rate: r, taxableAmount, tax });
-      }
-      prev = hi;
-      if (x <= hi) break;
-    }
-    return { taxableIncome: x, brackets, total };
+    return incomeTaxDetail(x, c.incomeTax);
   }
   function taxAnnual(x) {
     return taxAnnualDetail(x).total;
@@ -434,21 +500,22 @@ function createEngine(data) {
     // remains, the true recurring monthly gross (never re-derived from this period's actual pay) with
     // THIS period's actual variable earnings added unscaled - the only definition that cannot
     // confuse a one-time payment with a recurring one.
-    const annualTaxableProrated = Math.max(0, (taxM - insTaxDeduction) * 12 - c.exemption);
+    const annualTaxableProrated = Math.max(0, (taxM - insTaxDeduction) * 12);
     const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
     const taxProrated = taxProratedDetail.total / 12;
     const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
     const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * (c.ownerInsRate || 0)) / 100 : 0;
-    const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12 - c.exemption);
+    const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12);
     const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
     const taxFullMonthEquivalent = (taxFullMonthEquivalentDetail.total / 12) * f;
     const tax = c.taxMethod === 'fullMonthEquivalent' ? taxFullMonthEquivalent : taxProrated;
     // Full trace of whichever method is actually applied (requirement: HR/Finance must be able to
-    // inspect taxable earnings, annualized earnings, exemption, per-bracket amounts, rate, annual
-    // tax, monthly tax and the actual period tax for every payroll calculation).
+    // inspect taxable earnings, annualized earnings, the rounded income and selected income group,
+    // per-bracket amounts, rate, annual tax, monthly tax and the actual period tax for every
+    // payroll calculation).
     const taxTrace = c.taxMethod === 'fullMonthEquivalent'
-      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, exemption: c.exemption, annualTaxableIncome: annualTaxableFullMonth, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
-      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, exemption: c.exemption, annualTaxableIncome: annualTaxableProrated, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
+      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
+      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
     const net = earn - absDed - lateDed - ded - insEmp - insOwner - martyrsAmt - tax;
     return {
@@ -623,4 +690,5 @@ module.exports = {
   createEngine, config, DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
   EXPENSE_TYPES, CERT_KINDS, LEAVE_TYPES, OT_KINDS, FORM_STATUS, LEAVE_CODE,
   pad, ymd, r1, r2, fmt, daysIn, mLabel, mAdd, dAdd, diffDays, addMonthsTo, mins,
+  cascadeTax, roundAnnualIncome, selectIncomeGroup, incomeTaxDetail,
 };
