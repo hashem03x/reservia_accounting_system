@@ -139,6 +139,8 @@ const COM_PricingConfig = lazy(() => import("@/pages/commercial/pricing-config")
 const COM_Suppliers = lazy(() => import("@/pages/commercial/suppliers"));
 const COM_Supplier = lazy(() => import("@/pages/commercial/suppliers/[id]"));
 const COM_ApprovalTasks = lazy(() => import("@/pages/commercial/approval-tasks"));
+const COM_Sandbox = lazy(() => import("@/pages/commercial/sandbox"));
+const COM_SandboxSimulation = lazy(() => import("@/pages/commercial/sandbox/[id]"));
 
 // Website Management Pages
 const WebsiteOverview = lazy(() => import("@/pages/website"));
@@ -428,6 +430,12 @@ export default function App() {
                   <Route path={paths.commercialSuppliers} element={<COM_Suppliers />} />
                   <Route path={`${paths.commercialSuppliers}/:id`} element={<COM_Supplier />} />
                   <Route path={paths.commercialApprovalTasks} element={<COM_ApprovalTasks />} />
+                  {/* MD Project Sandbox (8 Dec 2026) - private BOQ/pricing simulations, entirely
+                      separate storage and workflow from the routes above; MD only (server-enforced,
+                      see routes/commercial/sandboxRoute.js; the nav link is hidden to everyone else
+                      as a convenience only). */}
+                  <Route path={paths.commercialSandbox} element={<COM_Sandbox />} />
+                  <Route path={paths.commercialSandbox + "/:id"} element={<COM_SandboxSimulation />} />
                 </Route>
                 <Route path={paths.commercial + "/*"} element={<NotFound />} />
               </Route>

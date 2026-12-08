@@ -16,7 +16,7 @@ import { canView, enginePageAccess, widestLevel, PROJECT_TAB_MATRIX } from "../c
 // membership" read gate) are open to every Commercial role, unfiltered, as before.
 // 30 Nov 2026 (Part B3): the dashboard and Pricing Configuration have their own matrix rows too
 // (dashboard hidden from Sales and Marketing; Pricing Configuration the MD's only).
-const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; Icon: (typeof outlineIcons)[keyof typeof outlineIcons]; page?: "materials" | "suppliers" | "dashboard" | "pricingPolicy" | "approvalTasks" }[] = [
+const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; Icon: (typeof outlineIcons)[keyof typeof outlineIcons]; page?: "materials" | "suppliers" | "dashboard" | "pricingPolicy" | "approvalTasks" | "sandbox" }[] = [
   { key: "de-dashboard", to: `/${paths.commercial}/${paths.dashboard}`, label: { en: "Dashboard", ar: "لوحة التحكم" }, Icon: outlineIcons.Squares, page: "dashboard" },
   { key: "de-projects", to: `/${paths.commercial}/${paths.commercialProjects}`, label: { en: "Projects", ar: "المشاريع" }, Icon: outlineIcons.ChartBar },
   // 1 Dec 2026: the approval stages waiting for the signed-in user (roles that can see Approvals).
@@ -24,6 +24,8 @@ const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; I
   { key: "de-materials", to: `/${paths.commercial}/${paths.commercialMaterials}`, label: { en: "Materials", ar: "قائمة الأسعار" }, Icon: outlineIcons.Users, page: "materials" },
   { key: "de-suppliers", to: `/${paths.commercial}/${paths.commercialSuppliers}`, label: { en: "Suppliers", ar: "الموردون" }, Icon: outlineIcons.Users, page: "suppliers" },
   { key: "de-pricing", to: `/${paths.commercial}/${paths.commercialPricingConfig}`, label: { en: "Pricing Config", ar: "إعدادات التسعير" }, Icon: outlineIcons.Squares, page: "pricingPolicy" },
+  // MD Project Sandbox (8 Dec 2026): private BOQ/pricing simulations, MD only.
+  { key: "de-sandbox", to: `/${paths.commercial}/${paths.commercialSandbox}`, label: { en: "Project Sandbox", ar: "بيئة تجارب المشاريع" }, Icon: outlineIcons.ChartBar, page: "sandbox" },
 ];
 
 export default function CommercialLayout() {

@@ -370,6 +370,25 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   };
 }
 
+/**
+ * MD Sandbox / Public Project Estimator (Deal Engine simulation features, 8 Dec 2026) - the exact
+ * same calculation `computeAndSave` performs for a real project/revision, with no real project or
+ * revision at all. Verified by reading `computeAndSave` above: it only ever READS
+ * `project.category`/`project.country`/`project.region`/`project._id` (never a Mongoose method,
+ * never a write), and `revision` is already optional (defaults to null, taking the "new revision"
+ * lever-resolution branch). So a plain `{category, country, region}` object - no real `_id` at all,
+ * `projectId: null` falling back to the pure global Pricing Config (pricingConfigService.js
+ * #getEffectiveConfig: `if (!projectId...) return global`) - produces an IDENTICAL calculation via
+ * the exact same function, with zero persistence and zero coupling to a real project. This is the
+ * shared calculation core the sandbox and the public estimator both call - never a second
+ * implementation of the engineering/pricing rules, so it can never drift from the real Deal Engine.
+ * Never call this with a real, saved project's data expecting it to persist anything - it doesn't,
+ * by design; real deals still go through createRevision/recomputeCurrentRevision above.
+ */
+async function calculateDeal({ category, country, region, engineeringInput, pricingOverrides = {}, manualOverrides = {}, supplierSelections = null, manualLines = [], itemPicks = [], userId = null } = {}) {
+  return computeAndSave({ _id: null, category, country, region }, engineeringInput, { manualOverrides, pricingOverrides, userId, revision: null, supplierSelections, manualLines, itemPicks });
+}
+
 async function createRevision(projectId, engineeringInput, opts = {}) {
   const project = await CommercialProject.findById(projectId);
   if (!project) throw new ApiError('Deal Engine project not found.', 404);
@@ -995,4 +1014,4 @@ async function setItemPick(revisionId, component, pick, { roles = [], userId = n
   return recomputeCurrentRevision(revisionId, null, { userId, roles, itemPicks: picks, manualOverrides: { [component]: null } });
 }
 
-module.exports = { applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier };
+module.exports = { applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier, calculateDeal };

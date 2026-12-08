@@ -190,6 +190,10 @@ const mountRoutes = app => {
   // QA finding B5 - CRM -> Commercial handoff (staff-session, CRM-access gated; see the route file).
   app.use('/api/v1/commercial/handoff', require('./commercial/handoffRoute'));
   app.use('/api/v1/commercial/attachments', require('./commercial/projectAttachmentRoute').byId);
+  // MD Project Sandbox (8 Dec 2026): a private BOQ/pricing simulation environment, MD-only,
+  // entirely separate storage from the real project/revision collections above - see
+  // services/commercial/sandboxService.js's own header comment for the isolation guarantee.
+  app.use('/api/v1/commercial/sandbox', require('./commercial/sandboxRoute'));
 
   // Website Management (CMS for the public Reservia website, Reservia_Website repo) - Pages,
   // Sections (nested under /website/pages/:pageId/sections - see routes/website/pageRoute.js) and

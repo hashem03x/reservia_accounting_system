@@ -571,3 +571,55 @@ export type ProjectDependencyReport = {
   blockers: string[];
   canDelete: boolean;
 };
+
+// MD Project Sandbox (8 Dec 2026): a private BOQ/pricing simulation, entirely separate from
+// CommercialProject/CommercialRevision above. `lastResult`/scenario `result` carry whatever
+// backend `calculateDeal()` returned - the SAME shape a real revision's own fields would have
+// (boqLines/pricing/feasibility), so the workspace page renders it with the same building blocks,
+// never a second result schema.
+export type SandboxCalculateResult = {
+  engineeringInput: Record<string, unknown>;
+  engineeringResult: Record<string, unknown> & { kWp?: number | null };
+  boqLines: BoqLine[];
+  boqTotal: number | null;
+  pricing: CommercialPricing;
+  feasibility: Record<string, unknown> | null;
+};
+
+export type SandboxScenario = {
+  _id: string;
+  name: string;
+  engineeringInput: Record<string, unknown>;
+  pricingOverrides: Record<string, unknown>;
+  result: SandboxCalculateResult | null;
+  createdAt: string;
+};
+
+export type SandboxSimulation = {
+  _id: string;
+  simCode: string;
+  name: string;
+  createdBy: string;
+  category: CommercialCategory;
+  country: string | null;
+  region: string | null;
+  engineeringInput: Record<string, unknown>;
+  pricingOverrides: Record<string, unknown>;
+  lastResult: SandboxCalculateResult | null;
+  lastCalculatedAt: string | null;
+  scenarios: SandboxScenario[];
+  status: "draft" | "calculated";
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SandboxComparisonRow = {
+  name: string;
+  kWp: number | null;
+  boqTotal: number | null;
+  cogs: number | null;
+  sellingPrice: number | null;
+  grossProfit: number | null;
+  grossProfitPct: number | null;
+  lineCount: number | null;
+};

@@ -41,6 +41,10 @@ export const ENGINE_PAGE_MATRIX: Record<string, MatrixRow> = {
   suppliers: { md: "edit", commercial_director: "edit", sales: "view", technical: "edit", procurement: "edit", member: "view", bdm: "edit", marketing: "edit" },
   pricingPolicy: { md: "edit", commercial_director: "hidden", sales: "hidden", technical: "hidden", procurement: "hidden", member: "hidden", bdm: "hidden", marketing: "hidden" },
   priceLists: { md: "edit", commercial_director: "edit", sales: "view", technical: "edit", procurement: "hidden", member: "hidden", bdm: "edit", marketing: "edit" },
+  // MD Project Sandbox (8 Dec 2026): the MD only - same client-side convenience gate as Pricing
+  // Config above. The server (requireCommercialRole('md') on every /commercial/sandbox route)
+  // enforces this regardless; hiding the nav link is never a substitute for that.
+  sandbox: { md: "edit", commercial_director: "hidden", sales: "hidden", technical: "hidden", procurement: "hidden", member: "hidden", bdm: "hidden", marketing: "hidden" },
 };
 
 /** SELLING roles (mirrors backend PRICING_ROLES): selling prices, margins, summary, feasibility, proposal values. */
