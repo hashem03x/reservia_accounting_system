@@ -48,26 +48,59 @@ exports.receiveUnifiedLead = asyncHandler(async (req, res) => {
 
 // ---------------------------------------------------------------- Meta Lead Ads webhook
 
+/** One structured, secret-free diagnostic line per verification attempt (CRM Meta webhook fix, 9 Dec 2026). */
+function logMetaVerify(req, fields) {
+  console.info(JSON.stringify({ type: 'meta_webhook_verify', requestId: req.requestId, method: 'GET', ...fields }));
+}
+
 exports.verifyMetaWebhook = asyncHandler(async (req, res) => {
-  if (!(await settings.isEnabled('meta'))) return res.status(403).send('Integration disabled.');
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challengeParam = req.query['hub.challenge'];
+  const hasMode = mode != null && mode !== '';
+  const hasToken = token != null && token !== '';
+  const hasChallenge = challengeParam != null && challengeParam !== '';
+
+  if (!(await settings.isEnabled('meta'))) {
+    logMetaVerify(req, { hasMode, hasToken, hasChallenge, result: 'integration_disabled' });
+    return res.status(403).type('text/plain').send('Integration disabled.');
+  }
   const expected = await settings.getValue('meta', 'verifyToken');
-  const challenge = metaLeadAdsService.verifySubscription({ mode: req.query['hub.mode'], token: req.query['hub.verify_token'], challenge: req.query['hub.challenge'] }, expected);
-  if (challenge == null) return res.status(403).send('Verification failed.');
+  const challenge = metaLeadAdsService.verifySubscription({ mode, token, challenge: challengeParam }, expected);
+  // The underlying check is one timing-safe comparison (mode + token + presence folded together) -
+  // this does not re-derive or weaken it, only reports which parts were present for diagnostics.
+  const tokenMatched = challenge != null;
+  if (challenge == null) {
+    logMetaVerify(req, { hasMode, hasToken, hasChallenge, modeIsSubscribe: mode === 'subscribe', tokenMatched, challengeReturned: false, result: 'rejected' });
+    return res.status(403).type('text/plain').send('Verification failed.');
+  }
   await settings.recordWebhookVerified('meta');
-  return res.status(200).send(String(challenge));
+  logMetaVerify(req, { hasMode, hasToken, hasChallenge, modeIsSubscribe: true, tokenMatched, challengeReturned: true, result: 'verified' });
+  // Plain text, exactly the challenge value - Meta's documented handshake rejects a JSON body or a
+  // quoted/wrapped string (see routes/crm/integrationRoute.js's header comment).
+  return res.status(200).type('text/plain').send(String(challenge));
 });
 
 exports.receiveMetaWebhook = asyncHandler(async (req, res, next) => {
-  if (!(await settings.isEnabled('meta'))) return res.status(200).send('IGNORED_DISABLED');
+  const requestId = req.requestId;
+  if (!(await settings.isEnabled('meta'))) {
+    console.info(JSON.stringify({ type: 'meta_webhook_receive', requestId, method: 'POST', result: 'integration_disabled' }));
+    return res.status(200).send('IGNORED_DISABLED');
+  }
   const { values } = await settings.getAll('meta');
-  if (!metaLeadAdsService.verifySignature(req.rawBody, req.header('X-Hub-Signature-256'), values.appSecret)) {
+  const signatureOk = metaLeadAdsService.verifySignature(req.rawBody, req.header('X-Hub-Signature-256'), values.appSecret);
+  console.info(JSON.stringify({ type: 'meta_webhook_receive', requestId, method: 'POST', hasSignatureHeader: !!req.header('X-Hub-Signature-256'), signatureOk }));
+  if (!signatureOk) {
     return next(new ApiError('Invalid webhook signature.', 403));
   }
   const { results, retryable } = await metaLeadAdsService.processWebhookPayload(req.body, {
     credentials: { pageAccessToken: values.pageAccessToken, appSecret: values.appSecret },
   });
   const failed = results.filter(r => r.error);
-  if (failed.length) await settings.recordDeliveryError('meta', failed[0].error);
+  if (failed.length) {
+    await settings.recordDeliveryError('meta', failed[0].error);
+    console.warn(JSON.stringify({ type: 'meta_webhook_receive', requestId, result: 'lead_error', count: failed.length }));
+  }
   // A transient failure (Graph API down, DB hiccup) answers 500 so Meta redelivers; every lead
   // that DID succeed replays idempotently on that redelivery, so nothing is duplicated.
   if (retryable) return res.status(500).json({ success: false, processed: results.filter(r => !r.error).length });

@@ -130,7 +130,22 @@ const limiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, error: 'Too many requests. Please try again later.' },
 });
-app.use(mongoSanitize());
+// Meta's webhook verification handshake (GET .../meta/webhook and .../whatsapp/webhook) sends
+// hub.mode / hub.verify_token / hub.challenge as literal dotted query-string keys - Meta's own,
+// non-negotiable format (https://developers.facebook.com/docs/graph-api/webhooks/getting-started).
+// express-mongo-sanitize strips any key containing "." from req.query by default (it guards against
+// Mongo operator injection, which also historically disallowed dots in field names) - verified
+// directly: a request to a bare mongoSanitize()-protected route with ?hub.mode=... arrives with
+// req.query === {} entirely. That silently emptied every hub.* param before either webhook
+// controller ever saw them, so the verify-token comparison always failed regardless of its value -
+// the actual root cause of "Meta verification failed" despite correct env vars. Neither webhook
+// route constructs a Mongo query from its query string (the GET handshake only compares three
+// strings; the POST body goes through structured, field-by-field processing - see
+// metaLeadAdsService.js / whatsappService.js), so skipping sanitization for exactly these two
+// prefixes carries no injection risk; every other route keeps the global protection unchanged.
+const WEBHOOK_SANITIZE_EXEMPT_PREFIXES = ['/api/v1/crm/integrations/meta/webhook', '/api/v1/crm/whatsapp/webhook'];
+const skipForWebhookRoutes = middleware => (req, res, next) => (WEBHOOK_SANITIZE_EXEMPT_PREFIXES.some(p => req.path.startsWith(p)) ? next() : middleware(req, res, next));
+app.use(skipForWebhookRoutes(mongoSanitize()));
 // `xss-clean` HTML-entity-escapes every `<`/`>` in every request body string (verified: a payload
 // of '<p>hi</p>' becomes '&lt;p>hi&lt;/p>' before any controller runs) - correct for every field in
 // this app except the ONE field that is deliberately meant to carry real HTML: a blog post's rich-
