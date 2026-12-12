@@ -13,7 +13,10 @@ const { normalizeEgyptianPhone } = require('../../crm/phone');
 // reveal the detection to whatever is submitting it).
 
 const WEBSITE_SEGMENTS = ['villas', 'compounds', 'agriculture', 'industrial', 'service', 'general', 'calc'];
-const WEBSITE_SOURCES = ['contact_form', 'landing_form'];
+// 'estimator_form': the Deal-Engine-backed public estimator's "Request a Detailed Quotation" step
+// (Reservia_Website /estimate-your-project) - maps to the existing 'web_form' channel below
+// (services/crm/publicLeadIntakeService.js), never a new CRM channel.
+const WEBSITE_SOURCES = ['contact_form', 'landing_form', 'estimator_form'];
 const { PARAM_KEYS: ATTRIBUTION_PARAM_KEYS } = require('../../crm/attribution');
 
 exports.publicLeadValidators = [
@@ -29,6 +32,9 @@ exports.publicLeadValidators = [
   check('segment').trim().notEmpty().withMessage('Segment is required.').isIn(WEBSITE_SEGMENTS),
   check('source').trim().notEmpty().withMessage('Source is required.').isIn(WEBSITE_SOURCES),
   check('governorate').optional({ nullable: true }).isString().trim().isLength({ max: 100 }),
+  // Lead model already has an `email` field (models/crm/leadModel.js) - never wired from the
+  // website until the estimator's quotation-request step needed it (spec 3.6: "Email address").
+  check('email').optional({ nullable: true }).isEmail().withMessage('Enter a valid email address.').isLength({ max: 200 }),
   check('message').optional({ nullable: true }).isString().trim().isLength({ max: 2000 }),
   check('siteInput').optional({ nullable: true }).isFloat({ min: 0, max: 1_000_000 }),
   check('pageUrl').optional({ nullable: true }).isString().trim().isLength({ max: 300 }),

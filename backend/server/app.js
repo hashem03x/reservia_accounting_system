@@ -76,10 +76,14 @@ const PUBLIC_CORS_PREFIX = '/api/v1/crm/public/';
 // cookie-less, with its own GET-only website-origin policy (routes/website/publicSiteRoute.js).
 const PREVIEW_CORS_PREFIX = '/api/v1/website/public/preview/';
 const VISUAL_PREVIEW_CORS_PREFIX = '/api/v1/website/public/visual-preview/';
-const skipForPublicRoutes = middleware => (req, res, next) => (req.path.startsWith(PUBLIC_CORS_PREFIX) || req.path.startsWith(PREVIEW_CORS_PREFIX) || req.path.startsWith(VISUAL_PREVIEW_CORS_PREFIX) ? next() : middleware(req, res, next));
+// The public "Estimate Your Solar Project" calculator (routes/commercial/publicEstimatorRoute.js) -
+// same anonymous, cookie-less, website-origin-only shape as the public lead route above.
+const PUBLIC_ESTIMATOR_CORS_PREFIX = '/api/v1/commercial/public/';
+const skipForPublicRoutes = middleware => (req, res, next) => (req.path.startsWith(PUBLIC_CORS_PREFIX) || req.path.startsWith(PREVIEW_CORS_PREFIX) || req.path.startsWith(VISUAL_PREVIEW_CORS_PREFIX) || req.path.startsWith(PUBLIC_ESTIMATOR_CORS_PREFIX) ? next() : middleware(req, res, next));
 // ...and the public route's own policy answers its preflights right here, before
 // ensureDbConnected - a preflight never needs the database.
 app.use(PUBLIC_CORS_PREFIX, require('./middleware/publicLeadCors'));
+app.use(PUBLIC_ESTIMATOR_CORS_PREFIX, require('./middleware/publicEstimatorCors'));
 
 app.use(
   skipForPublicRoutes(cors({

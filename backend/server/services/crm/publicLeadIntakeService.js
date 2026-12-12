@@ -39,7 +39,10 @@ const WEBSITE_SEGMENT_TO_CRM = {
 // paid-campaign pages (/lp/*) - exactly the two automated intake paths
 // utils/crm/constants.js's CHANNELS comment already anticipated ("web_form from the website's
 // lead-capture endpoint, landing_page from a campaign page").
-const WEBSITE_SOURCE_TO_CHANNEL = { contact_form: 'web_form', landing_form: 'landing_page' };
+// 'estimator_form' (Public Project Estimator, Dec 2026): the estimator's own "Request a Detailed
+// Quotation" step reuses the existing 'web_form' channel - it is one of the website's own pages,
+// not a paid landing page - rather than adding a new CRM-wide channel for one source value.
+const WEBSITE_SOURCE_TO_CHANNEL = { contact_form: 'web_form', landing_form: 'landing_page', estimator_form: 'web_form' };
 
 const MAX_NOTE_LENGTH = 2000;
 
@@ -91,6 +94,7 @@ function mapWebsitePayload(body) {
   return {
     name: body.name,
     phone: body.phone,
+    email: body.email || undefined,
     segment,
     channel,
     // Free text on the website form -> the official governorate, or none (then asked at Qualified).

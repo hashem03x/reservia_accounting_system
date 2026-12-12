@@ -194,6 +194,11 @@ const mountRoutes = app => {
   // entirely separate storage from the real project/revision collections above - see
   // services/commercial/sandboxService.js's own header comment for the isolation guarantee.
   app.use('/api/v1/commercial/sandbox', require('./commercial/sandboxRoute'));
+  // Public Project Estimator ("Estimate Your Solar Project", Reservia website) - unauthenticated,
+  // its own CORS/rate limit (app.js, middleware/publicEstimatorCors.js/publicEstimatorRateLimit.js),
+  // calls only the shared calculation core (services/commercial/publicEstimatorService.js). Not
+  // nested under the authenticated /api/v1/commercial/* routes above despite the path prefix.
+  app.use('/api/v1/commercial/public/estimate', require('./commercial/publicEstimatorRoute'));
 
   // Website Management (CMS for the public Reservia website, Reservia_Website repo) - Pages,
   // Sections (nested under /website/pages/:pageId/sections - see routes/website/pageRoute.js) and
