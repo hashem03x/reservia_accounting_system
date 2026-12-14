@@ -121,6 +121,12 @@ const commercialProjectSchema = new Schema(
     outcomeAt: { type: Date, default: null },
     lostReason: { type: String, trim: true, default: null },
     wonValueEgp: { type: Number, default: null },
+    // Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026): the option (A/B/C) the customer
+    // accepted - required before Won whenever the current revision's option set has more than one
+    // option (services/crm/commercialHandoffService.js#wonReadiness). Null for every project whose
+    // current revision has 0-1 options (unaffected by this change). Lives on the project (not just
+    // the revision) so it survives for the Deal Register even after later revisions are created.
+    selectedOptionKey: { type: String, enum: ['A', 'B', 'C', null], default: null },
     // Cost-only ERP budget lines captured on Won (brief 3.5 / 6.2: "Profit is never sent"). A
     // snapshot for the ERP project setup - creating it here posts NOTHING to accounting.
     erpBudget: {

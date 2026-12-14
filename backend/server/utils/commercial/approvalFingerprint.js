@@ -36,9 +36,8 @@ function pick(obj, keys, include) {
   return out;
 }
 
-/** The three fingerprints of a calculated revision (plain object or document). */
-function fingerprints(revision) {
-  const r = typeof revision.toObject === 'function' ? revision.toObject() : revision;
+/** The three fingerprints of one option (or a legacy revision's own top-level fields - same shape). */
+function fingerprintsOf(r) {
   const input = r.engineeringInput || {};
   const lines = r.boqLines || [];
   const technicalInput = pick(pick(input, CUSTOMER_INPUT_KEYS, false), PRICE_INPUT_KEYS, false);
@@ -51,6 +50,28 @@ function fingerprints(revision) {
       pricing: Object.fromEntries(Object.entries(r.pricing || {}).map(([k, v]) => [k, round(v)])),
     }),
   };
+}
+
+/**
+ * The three fingerprints of a calculated revision (plain object or document). Deal Engine Change
+ * Request DE-CR-OPT-01 (14 Dec 2026): when the revision holds more than one option, each
+ * fingerprint folds together every option's own fingerprint, so a change to ANY option's technical
+ * /customer/commercial data changes the combined one - exactly what makes `invalidateForChanges`
+ * reset the WHOLE option set's shared approval, not just the option that was actually edited. A
+ * revision with 0-1 options is byte-identical to before this change (fingerprintsOf of its own
+ * top-level fields) - no behavior change for any existing revision.
+ */
+function fingerprints(revision) {
+  const r = typeof revision.toObject === 'function' ? revision.toObject() : revision;
+  if (r.options && r.options.length > 1) {
+    const perOption = r.options.map(fingerprintsOf);
+    return {
+      technical: hash(perOption.map(f => f.technical)),
+      customer: hash(perOption.map(f => f.customer)),
+      commercial: hash(perOption.map(f => f.commercial)),
+    };
+  }
+  return fingerprintsOf(r.options && r.options.length === 1 ? r.options[0] : r);
 }
 
 /** Which fingerprint changed between two calculations ({technical, customer, commercial} booleans). */

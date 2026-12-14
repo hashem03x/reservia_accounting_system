@@ -121,6 +121,8 @@ export default function CommercialProjects() {
                   <Table.Th>{translate("Engineering", "الهندسة")}</Table.Th>
                   <Table.Th>{translate("Commercial", "التجاري")}</Table.Th>
                   <Table.Th>{translate("Outcome", "النتيجة")}</Table.Th>
+                  {/* DE-CR-OPT-01 (14 Dec 2026): which option the customer accepted, on deals that have more than one. */}
+                  <Table.Th>{translate("Accepted option", "الخيار المقبول")}</Table.Th>
                   {archived && <Table.Th>{translate("Archived", "تاريخ الأرشفة")}</Table.Th>}
                   <Table.Th>{translate("Created", "تاريخ الإنشاء")}</Table.Th>
                   <Table.Th />
@@ -153,6 +155,7 @@ export default function CommercialProjects() {
                         {p.outcome || "Open"}
                       </Badge>
                     </Table.Td>
+                    <Table.Td className="text-xs text-gray-600">{p.selectedOptionKey || "-"}</Table.Td>
                     {archived && (
                       <Table.Td className="text-xs">
                         {p.archivedAt ? dayjs(p.archivedAt).format("DD MMM YYYY") : "-"}

@@ -26,6 +26,8 @@ router.route('/:id').get(projectController.getProject).patch(projectController.u
 // MD only (2 Dec 2026, services/commercial/projectLifecycleService.js): archive / restore / delete.
 router.patch('/:id/archive', requireCommercialRole('md'), projectController.archiveProject);
 router.patch('/:id/restore', requireCommercialRole('md'), projectController.restoreProject);
+// DE-CR-OPT-01 (14 Dec 2026): records the option the customer accepted - required before Won on a multi-option deal.
+router.patch('/:id/select-option', projectController.selectOption);
 router.get('/:id/delete-check', requireCommercialRole('md'), projectController.deleteCheck);
 router.get('/:id/lifecycle', projectController.getLifecycle);
 router.post('/:id/duplicate', projectController.duplicateProject);

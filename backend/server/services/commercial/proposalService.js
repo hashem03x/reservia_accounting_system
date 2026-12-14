@@ -61,6 +61,75 @@ function systemWords(project, revision) {
   }
 }
 
+/**
+ * Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026), Part 1 section 6: one option's worth of
+ * everything the proposal PDF prints - the exact same fields buildProposalData always computed from
+ * `revision` directly, now computed from one OPTION (same field names: pricing/boqLines/
+ * feasibility/engineeringResult/engineeringInput/ruleVersion - see revisionOptions.js).
+ */
+function buildOptionData({ project, option, words, settings }) {
+  // eslint-disable-next-line global-require
+  const p = option.pricing ? require('./commercialPricingService').withGrossProfit(option.pricing) : {};
+  const er = option.engineeringResult || {};
+  const ei = option.engineeringInput || {};
+  const designKwp = p.designKwp || ei.kWp || null;
+  const lines = option.boqLines || [];
+  const moduleLine = lines.find(l => /^PV Modules/i.test(l.component));
+  const batteryLine = lines.find(l => /batter/i.test(l.component));
+  const smallMax = settings.paymentTerms.smallDealMaxNetEgp;
+  return {
+    key: option.key || 'A',
+    name: option.name || null,
+    isRecommended: !!option.isRecommended,
+    title: `${designKwp ? `${designKwp} kWp ` : ''}${words.title}`,
+    systemNoun: words.noun,
+    pricing: p,
+    feasibility: option.feasibility || null,
+    engineering: {
+      designKwp,
+      moduleCount: moduleLine ? moduleLine.qty : null,
+      moduleW: er.module && er.module.pmaxW ? er.module.pmaxW : er.pv && er.pv.selectedCapacityKwp && er.pv.modulesRequired ? Math.round((er.pv.selectedCapacityKwp * 1000) / er.pv.modulesRequired) : null,
+      inverterKw: er.inverter ? er.inverter.ratedKw : null,
+      inverterModel: er.inverter ? er.inverter.model : null,
+      inverterBrand: er.inverter ? er.inverter.brand || null : null,
+      moduleBrand: er.module ? er.module.brand || null : null,
+      dcAcRatio: er.dcAcRatio ?? null,
+      structure: ei.structureType || null,
+      acFeeder: er.acCable && er.acCable.protectionOk !== false && er.acCable.sizingVersion ? acFeederSpec(er.acCable) : null,
+      acFeederRuns: er.acCable && er.acCable.sizingVersion ? er.acCable.parallelRuns ?? null : null,
+      acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
+      batteryKwh: er.battery?.usableCapacityKwh ?? er.battery?.nameplateCapacityKwh ?? (batteryLine ? batteryLine.qty * (batteryLine.unitCapacityKwh || 0) || null : null),
+    },
+    boqLines: withoutSupplierOffers(lines),
+    smallDeal: smallMax != null && p.netExclVat != null && p.netExclVat <= smallMax,
+    ruleVersion: option.ruleVersion || null,
+    paymentTerms: option.paymentTermsOverride || settings.paymentTerms,
+  };
+}
+
+/**
+ * The customer-facing comparison-table row for one option (Part 1 section 6's table): no unit
+ * prices, no GP, no EBITDA, no margins - only what the spec explicitly lists as customer-safe.
+ */
+function comparisonRow(optionData) {
+  const h = optionData.feasibility?.headline || null;
+  return {
+    key: optionData.key,
+    name: optionData.name,
+    isRecommended: optionData.isRecommended,
+    capacityKwp: optionData.engineering?.designKwp ?? null,
+    batteryKwh: optionData.engineering?.batteryKwh ?? null,
+    yearlyGenerationKwh: h?.year1GenerationKwh ?? null,
+    netPrice: optionData.pricing?.netExclVat ?? null,
+    finalPrice: optionData.pricing?.grossInclVat ?? null,
+    pricePerKwp: optionData.pricing?.perKwpInclVat ?? null,
+    paybackYears: h?.paybackYears ?? null,
+    // No existing data source holds a warranty headline today - left null rather than invented;
+    // flagged in the implementation report as a gap a future pass would need a real field for.
+    warrantyHeadline: null,
+  };
+}
+
 function approvalsOf(revision) {
   return ['stage1', 'stage2', 'md']
     .filter(k => k !== 'md' || revision.mdRequired)
@@ -73,20 +142,25 @@ function approvalsOf(revision) {
 /**
  * Every value the PDF prints, as plain data - computed once from the project, revision and proposal
  * settings. Stored on an issued proposal so its internal copy re-renders identically later.
+ *
+ * Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026): when the revision holds more than one
+ * option, `comparisonTable` (customer-safe) and `options` (full per-option data, for the internal
+ * copy's GP/EBITDA breakdown) are added. Every top-level field that existed before this change
+ * (title/pricing/feasibility/engineering/boqLines/smallDeal/ruleVersion) is still populated, from
+ * the RECOMMENDED option (or the sole option on a single-option revision, byte-identical to before)
+ * - so nothing that already reads `data.pricing` etc. directly needs to change.
  */
 function buildProposalData({ project, revision, proposalNumber, issueDate, settings }) {
   const words = systemWords(project, revision);
-  // eslint-disable-next-line global-require
-  const p = revision.pricing ? require('./commercialPricingService').withGrossProfit(revision.pricing) : {};
-  const er = revision.engineeringResult || {};
-  const ei = revision.engineeringInput || {};
-  const designKwp = p.designKwp || ei.kWp || null;
-  const moduleLine = (revision.boqLines || []).find(l => /^PV Modules/i.test(l.component));
   const approvals = approvalsOf(revision);
   const validUntil = new Date(issueDate.getTime() + settings.validityDays * 86400000);
-  const smallMax = settings.paymentTerms.smallDealMaxNetEgp;
-  const plainBoq = withoutSupplierOffers(revision.boqLines);
-  return {
+  // eslint-disable-next-line global-require
+  const { getOptions } = require('./revisionOptions');
+  const rawOptions = getOptions(revision);
+  const optionData = rawOptions.map(option => buildOptionData({ project, option, words, settings }));
+  const primary = optionData.find(o => o.isRecommended) || optionData[0];
+
+  const data = {
     proposalNumber,
     dealNumber: project.dealNumber || null,
     issueDate,
@@ -94,34 +168,26 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
     customerName: project.customer?.name || '-',
     site: [project.region, project.country].filter(Boolean).join(', '),
     category: project.category,
-    title: `${designKwp ? `${designKwp} kWp ` : ''}${words.title}`,
-    systemNoun: words.noun,
     preparedBy: `${settings.company.name.replace(/ LLC$/, '')}, Sales and Technical team`,
     approvedBy: approvals.filter(a => a.status === 'Approved').map(a => a.stage).join('; ') || null,
     approvals,
-    pricing: p,
-    feasibility: revision.feasibility || null,
-    engineering: {
-      designKwp,
-      moduleCount: moduleLine ? moduleLine.qty : null,
-      moduleW: er.module && er.module.pmaxW ? er.module.pmaxW : er.pv && er.pv.selectedCapacityKwp && er.pv.modulesRequired ? Math.round((er.pv.selectedCapacityKwp * 1000) / er.pv.modulesRequired) : null,
-      inverterKw: er.inverter ? er.inverter.ratedKw : null,
-      inverterModel: er.inverter ? er.inverter.model : null,
-      inverterBrand: er.inverter ? er.inverter.brand || null : null,
-      moduleBrand: er.module ? er.module.brand || null : null,
-      dcAcRatio: er.dcAcRatio ?? null,
-      structure: ei.structureType || null,
-      // "3 x 185 mm2" - from THIS revision's AC cable sizing (null when it has none / an older one).
-      acFeeder: er.acCable && er.acCable.protectionOk !== false && er.acCable.sizingVersion ? acFeederSpec(er.acCable) : null,
-      acFeederRuns: er.acCable && er.acCable.sizingVersion ? er.acCable.parallelRuns ?? null : null,
-      acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
-    },
-    boqLines: plainBoq,
-    smallDeal: smallMax != null && p.netExclVat != null && p.netExclVat <= smallMax,
     settings,
-    ruleVersion: revision.ruleVersion || null,
     revisionNumber: revision.revisionNumber,
+    // Legacy single-option mirror (unchanged for every revision with 0-1 options).
+    title: primary.title,
+    systemNoun: primary.systemNoun,
+    pricing: primary.pricing,
+    feasibility: primary.feasibility,
+    engineering: primary.engineering,
+    boqLines: primary.boqLines,
+    smallDeal: primary.smallDeal,
+    ruleVersion: primary.ruleVersion,
   };
+  if (optionData.length > 1) {
+    data.comparisonTable = optionData.map(comparisonRow);
+    data.options = optionData;
+  }
+  return data;
 }
 
 async function loadForDocument(revisionId) {
@@ -287,4 +353,4 @@ async function releaseCheck(revisionId) {
   return { blockers: releaseBlockers(revision), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
 }
 
-module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords };
+module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords, buildOptionData, comparisonRow };

@@ -14,7 +14,7 @@ exports.getDashboard = asyncHandler(async (req, res) => {
   // orphan revisions of a permanently deleted one) leaves the Estimated Project Value, the material
   // cost, the gross profit and the average margin (3 Dec 2026). Performance: the active project ids
   // are read in the same parallel batch as the counts (one round trip fewer).
-  const [totalProjects, draftProjects, byCategory, pendingEngineering, pendingCommercial, approved, recentProjects, activeProjectIds] = await Promise.all([
+  const [totalProjects, draftProjects, byCategory, pendingEngineering, pendingCommercial, approved, recentProjects, activeProjects] = await Promise.all([
     CommercialProject.countDocuments({ archived: false }),
     CommercialProject.countDocuments({ archived: false, currentRevision: null }),
     CommercialProject.aggregate([{ $match: { archived: false } }, { $group: { _id: '$category', count: { $sum: 1 } } }]),
@@ -22,25 +22,53 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     CommercialProject.countDocuments({ archived: false, commercialApprovalRollup: 'PENDING' }),
     CommercialProject.countDocuments({ archived: false, engineeringApprovalRollup: 'APPROVED', commercialApprovalRollup: 'APPROVED' }),
     CommercialProject.find({ archived: false }).sort({ createdAt: -1 }).limit(10).select('projectCode name category createdAt updatedAt'),
-    CommercialProject.find({ archived: false }).distinct('_id'),
+    // DE-CR-OPT-01 (14 Dec 2026): outcome/selectedOptionKey needed per project for the money KPIs
+    // (which option's figures count) and the new win-share metrics below.
+    CommercialProject.find({ archived: false }).select('_id outcome selectedOptionKey').lean(),
   ]);
+  const activeProjectIds = activeProjects.map(p => p._id);
+  const projectById = new Map(activeProjects.map(p => [String(p._id), p]));
 
-  const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal');
+  const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal options optionSetActive');
   // Gross profit = net price - COGS (commercialPricingService.js#withGrossProfit), also for revisions
   // priced before the definition changed.
   // eslint-disable-next-line global-require
   const { withGrossProfit } = require('../../services/commercial/commercialPricingService');
+  // eslint-disable-next-line global-require
+  const { getOptions, getOption, recommendedOption } = require('../../services/commercial/revisionOptions');
+
+  // DE-CR-OPT-01: for a multi-option deal, the money KPIs use the SELECTED option once Won, else
+  // the RECOMMENDED option (there is no other single "the" figure for a deal still offering 3
+  // priced alternatives) - a single/legacy-option revision is unaffected (getOptions returns its
+  // one synthesized option either way, same figures as before this feature existed).
+  let multiOptionDealsCount = 0;
+  const winShareByOption = { A: 0, B: 0, C: 0 };
+  let recommendedWins = 0;
+  let nonRecommendedWins = 0;
   const totals = currentRevisions.reduce(
     (acc, r) => {
-      const p = withGrossProfit(r.pricing) || {};
+      const proj = projectById.get(String(r.project));
+      const opts = getOptions(r);
+      if (opts.length > 1) {
+        multiOptionDealsCount += 1;
+        if (proj?.outcome === 'Won' && proj.selectedOptionKey) {
+          winShareByOption[proj.selectedOptionKey] = (winShareByOption[proj.selectedOptionKey] || 0) + 1;
+          const selected = getOption(r, proj.selectedOptionKey);
+          if (selected?.isRecommended) recommendedWins += 1;
+          else nonRecommendedWins += 1;
+        }
+      }
+      const chosen = proj?.outcome === 'Won' && proj.selectedOptionKey ? getOption(r, proj.selectedOptionKey) : recommendedOption(r);
+      const p = withGrossProfit(chosen?.pricing) || {};
       acc.estimatedProjectValue += p.grossInclVat || 0;
-      acc.estimatedMaterialCost += r.boqTotal || 0;
+      acc.estimatedMaterialCost += chosen?.boqTotal || 0;
       acc.expectedGrossProfit += p.grossProfit || 0;
       if (p.grossProfitPct != null) { acc.marginSum += p.grossProfitPct; acc.marginCount += 1; }
       return acc;
     },
     { estimatedProjectValue: 0, estimatedMaterialCost: 0, expectedGrossProfit: 0, marginSum: 0, marginCount: 0 }
   );
+  const mostSelectedOption = Object.entries(winShareByOption).sort((a, b) => b[1] - a[1])[0];
 
   const data = {
     totalProjects,
@@ -54,6 +82,13 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     averageMarginPct: totals.marginCount ? totals.marginSum / totals.marginCount : null,
     projectsByCategory: byCategory.map(c => ({ category: c._id, count: c.count })),
     recentProjects,
+    // DE-CR-OPT-01 (14 Dec 2026), Part 1 section 9 - these are all zero/null on a portfolio with no
+    // multi-option deals, so they carry no meaning (and no risk) for any deployment before this
+    // feature was used even once.
+    multiOptionDealsCount,
+    winShareByOption,
+    recommendedVsNonRecommendedWinShare: { recommended: recommendedWins, nonRecommended: nonRecommendedWins },
+    mostSelectedOption: mostSelectedOption && mostSelectedOption[1] > 0 ? mostSelectedOption[0] : null,
   };
 
   // Go-live Developer Pack section 5.4: Technical Engineer "must never... see gross profit" -

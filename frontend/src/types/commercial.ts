@@ -388,9 +388,39 @@ export type ManualBoqLine = {
   addedAt?: string | null;
 };
 
+/**
+ * Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026) - one priced alternative (A/B/C) inside a
+ * revision. Same field names as the top-level CommercialRevision fields it parallels; see
+ * backend services/commercial/revisionOptions.js for the accessor this mirrors.
+ */
+export type CommercialRevisionOption = {
+  key: "A" | "B" | "C";
+  name: string;
+  isRecommended: boolean;
+  category?: string | null;
+  engineeringInput: Record<string, unknown>;
+  engineeringResult: Record<string, unknown>;
+  ruleVersion?: string | null;
+  boqLines: BoqLine[];
+  manualLines?: ManualBoqLine[];
+  itemPicks?: { component: string; materialItemKey: string; qty: number; byName?: string | null; at?: string | null }[];
+  boqTotal: number | null;
+  supplierSummary?: SupplierSummary | null;
+  pricing: CommercialPricing;
+  feasibility: Record<string, unknown> | null;
+  dieselComparison: Record<string, unknown> | null;
+  mdRequired: boolean;
+  paymentTermsOverride?: Record<string, unknown> | null;
+};
+
 export type CommercialRevision = {
   manualLines?: ManualBoqLine[];
   itemPicks?: { component: string; materialItemKey: string; qty: number; byName?: string | null; at?: string | null }[];
+  // DE-CR-OPT-01: absent/length <= 1 = this revision behaves exactly as before Options existed -
+  // every field below (boqLines/pricing/feasibility/...) is still the one source of truth.
+  options?: CommercialRevisionOption[];
+  optionSetActive?: boolean;
+  selectedOptionKey?: "A" | "B" | "C" | null;
   _id: string;
   project: string;
   revisionNumber: number;
@@ -489,6 +519,9 @@ export type CommercialProject = {
   lostReason?: string | null;
   wonValueEgp?: number | null;
   erpBudget?: { lines: { costCode: string; line: string; budgetEgp: number }[]; totalBudgetEgp: number; check: number; capturedAt: string } | null;
+  // DE-CR-OPT-01 (14 Dec 2026): the option the customer accepted - null until recorded, required
+  // before Won whenever the current revision holds more than one option.
+  selectedOptionKey?: "A" | "B" | "C" | null;
   editHistory?: { at: string; byName: string | null; changes: { field: string; from: unknown; to: unknown }[]; revisionReset: boolean }[];
 };
 
@@ -560,6 +593,12 @@ export type CommercialDashboard = {
   averageMarginPct: number | null;
   projectsByCategory: { category: string; count: number }[];
   recentProjects: { _id: string; projectCode: string; name: string; category: string; createdAt: string; updatedAt: string }[];
+  // DE-CR-OPT-01 (14 Dec 2026), Part 1 section 9 - all zero/null on a portfolio with no
+  // multi-option deals yet.
+  multiOptionDealsCount?: number;
+  winShareByOption?: { A: number; B: number; C: number };
+  recommendedVsNonRecommendedWinShare?: { recommended: number; nonRecommended: number };
+  mostSelectedOption?: "A" | "B" | "C" | null;
 };
 
 /** GET commercial/projects/:id/delete-check (MD) - what is linked, and whether permanent deletion is allowed. */

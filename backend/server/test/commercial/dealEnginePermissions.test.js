@@ -291,6 +291,43 @@ test('shapeRevisionForRole: technical keeps BOQ costs and COGS, loses selling (p
   assert.equal(shaped.engineeringInput.acPricePerMOverride, 600, 'cost input visible');
 });
 
+// Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026): a revision's `options[]` must be redacted
+// EXACTLY like its top-level fields - each option carries its own full pricing/feasibility/selling
+// data, so leaving the array untouched would hand a Technical Engineer the selling price, GP and
+// EBITDA of Option B/C even though the top-level redaction correctly hides Option A's.
+test('shapeRevisionForRole: an option set is redacted per option - technical never sees ANY option\'s selling price, GP or feasibility', () => {
+  const revision = {
+    pricing: { netExclVat: 999, grossProfit: 300, categoryAdditionPct: 0.1, discountPct: 0.05 }, feasibility: { paybackYears: 5 },
+    boqLines: [{ component: 'Pump', unitPrice: 50, total: 50, unitSellingPrice: 80, lineSellingTotal: 80 }], boqTotal: 50,
+    options: [
+      { key: 'A', name: 'Essential', isRecommended: true, pricing: { netExclVat: 999, grossProfit: 300, ebitda: 50 }, feasibility: { paybackYears: 5 }, boqLines: [{ component: 'Pump', unitPrice: 50, unitSellingPrice: 80 }], boqTotal: 50 },
+      { key: 'B', name: 'Recommended', isRecommended: false, pricing: { netExclVat: 1999, grossProfit: 700, ebitda: 120 }, feasibility: { paybackYears: 4 }, boqLines: [{ component: 'Pump', unitPrice: 90, unitSellingPrice: 150 }], boqTotal: 90 },
+    ],
+  };
+  const shaped = shapeRevisionForRole(revision, ['technical']);
+  assert.equal(shaped.options.length, 2);
+  for (const opt of shaped.options) {
+    assert.equal(opt.feasibility, undefined, `${opt.key}: feasibility hidden`);
+    assert.equal(opt.pricing.grossProfit, undefined, `${opt.key}: GP hidden`);
+    assert.equal(opt.pricing.ebitda, undefined, `${opt.key}: EBITDA hidden`);
+    assert.equal(opt.boqLines[0].unitPrice, opt.key === 'A' ? 50 : 90, `${opt.key}: unit cost stays visible to Technical`);
+    assert.equal(opt.boqLines[0].unitSellingPrice, undefined, `${opt.key}: selling price hidden`);
+  }
+  // Metadata (key/name/isRecommended) is never money - it must survive untouched for every role.
+  assert.equal(shaped.options[0].name, 'Essential');
+  assert.equal(shaped.options[1].isRecommended, false);
+});
+
+test('shapeRevisionForRole: md sees every option fully untouched, including pricing/GP/EBITDA/feasibility', () => {
+  const revision = {
+    pricing: { netExclVat: 999 },
+    options: [{ key: 'A', name: 'Essential', pricing: { netExclVat: 999, grossProfit: 300, ebitda: 50 }, feasibility: { paybackYears: 5 } }],
+  };
+  const shaped = shapeRevisionForRole(revision, ['md']);
+  assert.deepEqual(shaped.options[0].pricing, revision.options[0].pricing);
+  assert.deepEqual(shaped.options[0].feasibility, revision.options[0].feasibility);
+});
+
 // Go-live section 5.4: Sales Engineer gains BOQ view access (items AND costs) - was fully hidden
 // under the old Rev 02 matrix. Pricing/Feasibility stay visible too (both 'view').
 test('shapeRevisionForRole keeps pricing/feasibility/BOQ (incl. costs) for sales - all view-level, nothing hidden', () => {

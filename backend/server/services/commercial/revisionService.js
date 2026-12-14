@@ -17,6 +17,7 @@ const { linePriceFields, normalizeUnit } = require('./supplierPricing');
 const { assertSalesPricingWithinLimits, assertLinePricingWithinLimits, canEditCosts, canEdit, widestLevel, PROJECT_TAB_MATRIX } = require('../../utils/commercial/dealEnginePermissions');
 const priceBook = require('./priceBookLookup');
 const boqManualLines = require('./boqManualLines');
+const revisionOptions = require('./revisionOptions');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
 // versioning: creating a new revision never edits a previous one, it flips the previous
@@ -409,7 +410,7 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
 
   // Feature 2/B3 + supplier selection - a brand NEW revision carries forward the BOQ-line vendor and
   // the manual supplier choices of the revision it supersedes (read first: the choices price the lines).
-  const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines manualLines itemPicks').lean();
+  const previousCurrent = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('boqLines manualLines itemPicks options optionSetActive').lean();
   // A new revision keeps the BOQ-tab lines and picked items of the one it supersedes (like supplier choices).
   const computed = await computeAndSave(project, engineeringInput, { ...opts, revision: null, supplierSelections: selectionsFromLines(previousCurrent?.boqLines), manualLines: opts.manualLines || previousCurrent?.manualLines || null, itemPicks: opts.itemPicks || previousCurrent?.itemPicks || null });
   computed.approvalBasis = fingerprints(computed);
@@ -440,6 +441,24 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
   project.currentRevision = revision._id;
   project.engineeringApprovalRollup = 'PENDING';
   project.commercialApprovalRollup = 'PENDING';
+  // Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026), Part 1 section 8: a new revision copies
+  // the ENTIRE option set, not just the single BOQ/manualLines/itemPicks above. The new calculation
+  // (what the engineering form just submitted) becomes Option A's fresh content; every other option
+  // (B, C) is carried forward UNCHANGED (its own BOQ/engineering/pricing/feasibility, frozen exactly
+  // as the previous revision had it) - names and the Recommended flag are preserved too. A project
+  // whose previous revision had 0-1 options is entirely unaffected (no `options` array is created).
+  if (previousCurrent?.options?.length > 1) {
+    revisionOptions.startOptionSet(revision); // synthesizes Option A from what was just saved above
+    const a = revision.options.find(o => o.key === 'A');
+    const prevA = previousCurrent.options.find(o => o.key === 'A');
+    if (a && prevA) { a.name = prevA.name; a.isRecommended = prevA.isRecommended; }
+    for (const prevOpt of previousCurrent.options) {
+      if (prevOpt.key === 'A') continue;
+      revision.options.push({ ...prevOpt });
+    }
+    revision.markModified('options');
+    await revision.save();
+  }
   await project.save();
   return revision;
 }
@@ -514,6 +533,104 @@ async function recomputeCurrentRevision(revisionId, engineeringInput, opts = {})
   await recordResets(revision, resets);
   revision.$locals.recalcSummary = { ...recalcSummary(before, revision.toObject()), approvalsReset: resets.map(r => r.stage), workflowStatus: workflowStatus(revision) };
   await syncProjectRollups(revision);
+  return revision;
+}
+
+// ------------------------------------------------------------------ Options (DE-CR-OPT-01, 14 Dec 2026)
+
+/** Loads a current, unlocked (not Won) revision + its project - the shared guard every option action needs. */
+async function editableOptionRevision(revisionId) {
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber country region' });
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project && revision.project.outcome === 'Won') {
+    throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  }
+  return revision;
+}
+
+/** Starts the option set (Option A = today's content) and adds Option B/C as a duplicate of an existing one. */
+async function addOption(revisionId, { fromKey = 'A', name, userId } = {}) {
+  const revision = await editableOptionRevision(revisionId);
+  revisionOptions.startOptionSet(revision); // idempotent - ensures Option A exists before picking the next free key
+  const used = new Set(revision.options.map(o => o.key));
+  const nextKey = revisionOptions.OPTION_KEYS.find(k => !used.has(k));
+  if (!nextKey) throw new ApiError('A revision can hold at most 3 options (A, B, C).', 400);
+  const created = revisionOptions.duplicateOption(revision, fromKey, nextKey, name);
+  revision.approvalBasis = fingerprints(revision);
+  await revision.save();
+  await syncProjectRollups(revision);
+  return { revision, option: created };
+}
+
+async function renameRevisionOption(revisionId, key, name) {
+  const revision = await editableOptionRevision(revisionId);
+  revisionOptions.renameOption(revision, key, name);
+  await revision.save();
+  return revision;
+}
+
+async function setOptionRecommended(revisionId, key) {
+  const revision = await editableOptionRevision(revisionId);
+  revisionOptions.setRecommended(revision, key);
+  await revision.save();
+  return revision;
+}
+
+async function removeRevisionOption(revisionId, key, { userId } = {}) {
+  const revision = await editableOptionRevision(revisionId);
+  revisionOptions.removeOption(revision, key);
+  revision.approvalBasis = fingerprints(revision);
+  await revision.save();
+  await syncProjectRollups(revision);
+  return revision;
+}
+
+/**
+ * Recomputes ONE option's engineering input independently - the core of "modify Option B's
+ * quantities" / "change Option C's inverter" (Part 1 section 2: each option has its own independent
+ * BOQ, pricing and feasibility; changing one option never touches another). Reuses the exact same
+ * `computeAndSave` pure core every single-option revision already uses - the option's own stored
+ * fields (boqLines/pricing/pricingConfigApplied/manualLines/itemPicks) are passed in as the
+ * `revision` argument, exactly like recomputeCurrentRevision passes the whole revision, so an
+ * option keeps its own levers/vendor-carry-forward/category-addition the same way a revision does.
+ *
+ * Scope note (see the implementation report): this is the option-aware path for the engineering
+ * recalculation itself. The narrower single-line mutations (vendor pick, supplier-comparison
+ * selection, apply-pricing-config, refresh-prices, manual-line/item-pick CRUD) remain single-option
+ * for now - they still read/write the revision's legacy top-level fields, which this module keeps
+ * mirrored to Option A, so they keep working for Option A specifically.
+ */
+async function recomputeOption(revisionId, optionKey, engineeringInput, opts = {}) {
+  if (!revisionOptions.OPTION_KEYS.includes(optionKey)) throw new ApiError(`Option key must be one of ${revisionOptions.OPTION_KEYS.join(', ')}.`, 400);
+  const revision = await editableOptionRevision(revisionId);
+  const project = revision.project;
+  const existing = revisionOptions.getOption(revision, optionKey);
+  if (!existing) throw new ApiError(`Option ${optionKey} does not exist on this revision yet - add it first.`, 404);
+  const effectiveCategory = existing.category || project.category;
+  const projectLike = { _id: project._id, category: effectiveCategory, country: project.country, region: project.region };
+  const optionLike = { boqLines: existing.boqLines, manualLines: existing.manualLines, itemPicks: existing.itemPicks, pricing: existing.pricing, pricingConfigApplied: existing.pricingConfigApplied, createdBy: null };
+
+  const computed = await computeAndSave(projectLike, engineeringInput ?? existing.engineeringInput, { ...opts, revision: optionLike });
+  const before = revision.toObject();
+  const summaryBefore = { boqLines: existing.boqLines, pricing: existing.pricing, boqTotal: existing.boqTotal, revisionNumber: revision.revisionNumber };
+  revisionOptions.applyOptionResult(revision, optionKey, computed);
+  revision.approvalBasis = fingerprints(revision);
+  revision.markModified('engineeringInput');
+  revision.markModified('engineeringResult');
+  revision.markModified('feasibility');
+
+  let resets = [];
+  const actor = opts.userId ? await mongoose.model('User').findById(opts.userId).select('name').lean() : null;
+  const previousBasis = before.approvalBasis || null;
+  resets = invalidateForChanges(revision, previousBasis, revision.approvalBasis, { userId: opts.userId, userName: actor?.name || null, role: (opts.roles || [])[0] || null });
+  revision.releaseStatus = computeReleaseStatus(revision);
+  await revision.save();
+  await recordResets(revision, resets);
+  await syncProjectRollups(revision);
+  const optionAfter = revisionOptions.getOption(revision, optionKey);
+  const summaryAfter = { boqLines: optionAfter.boqLines, pricing: optionAfter.pricing, boqTotal: optionAfter.boqTotal, revisionNumber: revision.revisionNumber };
+  revision.$locals.recalcSummary = { ...recalcSummary(summaryBefore, summaryAfter), optionKey, approvalsReset: resets.map(r => r.stage), workflowStatus: workflowStatus(revision) };
   return revision;
 }
 
@@ -1014,4 +1131,9 @@ async function setItemPick(revisionId, component, pick, { roles = [], userId = n
   return recomputeCurrentRevision(revisionId, null, { userId, roles, itemPicks: picks, manualOverrides: { [component]: null } });
 }
 
-module.exports = { applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling, createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier, calculateDeal };
+module.exports = {
+  applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling,
+  createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier, calculateDeal,
+  // Options (DE-CR-OPT-01, 14 Dec 2026)
+  addOption, renameRevisionOption, setOptionRecommended, removeRevisionOption, recomputeOption, editableOptionRevision,
+};

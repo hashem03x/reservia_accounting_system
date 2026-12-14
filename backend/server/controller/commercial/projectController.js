@@ -13,7 +13,7 @@ const { waitingOn } = require('../../services/commercial/approvalService');
 const { CATEGORIES, SCOPES } = require('../../utils/commercial/constants');
 const { resolveProjectRegion, EGYPT_REGIONS, RATES_MATRIX_COUNTRIES, COMMERCIAL_COUNTRIES, canonicalCountry } = require('../../utils/commercial/regions');
 const sharedCustomers = require('../../services/customer/sharedCustomerService');
-const { shapeProjectForRole, shapeRevisionForRole } = require('../../utils/commercial/dealEnginePermissions');
+const { shapeProjectForRole, shapeRevisionForRole, assertCanIssueProposal } = require('../../utils/commercial/dealEnginePermissions');
 const { assertSelectableProjectManager } = require('../../services/project/projectManagerService');
 const { syncProjectManagerToErp } = require('../../services/commercial/projectService');
 const ProjectManager = require('../../models/project/projectManagerModel');
@@ -259,6 +259,33 @@ exports.deleteCheck = asyncHandler(async (req, res) => {
 exports.deleteProject = asyncHandler(async (req, res) => {
   const result = await lifecycle.deleteProject(req.params.id, { user: req.user, roles: req.commercialRoles, reason: req.body?.reason, confirm: req.body?.confirm });
   res.status(200).json(apiResponse('Project permanently deleted', true, result));
+});
+
+/**
+ * DE-CR-OPT-01 (14 Dec 2026), Part 1 section 7 - records which option the customer accepted.
+ * Required before Won on any deal whose current revision holds more than one option
+ * (commercialHandoffService.js#wonReadiness's W4 gate); gated the same way as issuing a proposal,
+ * since accepting an option is a proposal-adjacent commercial decision. Locked once the deal is
+ * Won, like every other commercial change to a Won deal.
+ */
+exports.selectOption = asyncHandler(async (req, res, next) => {
+  assertCanIssueProposal(req.commercialRoles);
+  const project = await CommercialProject.findById(req.params.id);
+  if (!project) return next(new ApiError('Deal Engine project not found.', 404));
+  if (project.outcome === 'Won') throw new ApiError(`Deal ${project.dealNumber || ''} is already Won - the accepted option cannot be changed.`, 400);
+  if (!project.currentRevision) throw new ApiError('This deal has no revision yet.', 400);
+  const revision = await CommercialRevision.findById(project.currentRevision);
+  if (!revision) throw new ApiError('This deal has no revision yet.', 400);
+  // eslint-disable-next-line global-require
+  const { getOption } = require('../../services/commercial/revisionOptions');
+  const key = req.body?.optionKey;
+  const option = getOption(revision, key);
+  if (!option) throw new ApiError(`Option ${key} was not found on the current revision.`, 404);
+  project.selectedOptionKey = key;
+  await project.save();
+  revision.selectedOptionKey = key;
+  await revision.save();
+  res.status(200).json(apiResponse(`Option ${key} (${option.name || key}) recorded as the customer's accepted option.`, true, shapeProjectForRole(project.toObject(), req.commercialRoles)));
 });
 
 /** The project's archive / restore trail (who, when, why) - visible to every Deal Engine user. */

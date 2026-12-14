@@ -6,6 +6,7 @@ const User = require('../../models/userModel');
 const { roleLabel } = require('../../utils/commercial/dealEnginePermissions');
 const { fingerprints, changedParts } = require('../../utils/commercial/approvalFingerprint');
 const auditService = require('../system/auditService');
+const { getOptions } = require('./revisionOptions');
 
 // Reservia Deal Engine - the approval workflow. Everything is enforced HERE (server side, from the
 // authenticated user's own Commercial roles) - the Approvals tab only reflects it.
@@ -78,21 +79,42 @@ function computeMdRequired(netExclVat, mdThreshold = MD_THRESHOLD_EGP_DEFAULT) {
  * (Part C), a BOQ line discounted below its cost (Part A3; lines flagged `belowCost` by the pricing),
  * or gross profit below the GP floor (decision D-7: an explicit MD override instead of a dead end).
  */
-/** The revision's gross margin under the current definition (net - COGS) / net - never net of the sales bonus. */
-function gpPctOf(revision) {
+/** One option's gross margin under the current definition (net - COGS) / net - never net of the sales bonus. */
+function gpPctOfOption(opt) {
   // eslint-disable-next-line global-require
-  return revision?.pricing ? require('./commercialPricingService').withGrossProfit(revision.pricing).grossProfitPct ?? null : null;
+  return opt?.pricing ? require('./commercialPricingService').withGrossProfit(opt.pricing).grossProfitPct ?? null : null;
+}
+
+/**
+ * The revision's gross margin for approval-tier purposes. Deal Engine Change Request DE-CR-OPT-01
+ * (14 Dec 2026), Part 1 section 5: "the approval tier must be determined by the option with the
+ * LOWEST GP%" - when the revision holds more than one option, this is the minimum across all of
+ * them; a revision with 0-1 options is exactly the figure this function always returned (no change).
+ */
+function gpPctOf(revision) {
+  const opts = getOptions(revision);
+  if (opts.length <= 1) return gpPctOfOption(opts[0] || revision);
+  const values = opts.map(gpPctOfOption).filter(v => v != null);
+  return values.length ? Math.min(...values) : null;
 }
 
 function mdSignoffReasons(revision) {
   const reasons = [];
-  const net = revision.pricing?.netExclVat ?? 0;
+  const opts = getOptions(revision);
   const threshold = revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT;
-  if (computeMdRequired(net, threshold)) reasons.push(`Net price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
-  const below = (revision.boqLines || []).filter(l => l && l.belowCost === true);
-  if (below.length) reasons.push(`Discount below cost on: ${below.map(l => l.component).join(', ')}`);
-  if (revision.pricing && gpPctOf(revision) != null && gpPctOf(revision) < GP_FLOOR_DEFAULT) {
-    reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
+  // Part 1 section 5: MD sign-off is required when ANY option's net price exceeds the threshold, or
+  // ANY option has a line discounted below cost - not just the option a user happens to be viewing.
+  const overThreshold = opts.filter(o => computeMdRequired(o.pricing?.netExclVat ?? 0, threshold));
+  if (overThreshold.length) {
+    const label = opts.length > 1 ? `Option${overThreshold.length > 1 ? 's' : ''} ${overThreshold.map(o => o.key).join(', ')}: n` : 'N';
+    reasons.push(`${label}et price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
+  }
+  for (const opt of opts) {
+    const below = (opt.boqLines || []).filter(l => l && l.belowCost === true);
+    if (below.length) reasons.push(`${opts.length > 1 ? `Option ${opt.key}: d` : 'D'}iscount below cost on: ${below.map(l => l.component).join(', ')}`);
+  }
+  if (gpPctOf(revision) != null && gpPctOf(revision) < GP_FLOOR_DEFAULT) {
+    reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor${opts.length > 1 ? ' (lowest-GP option)' : ''}`);
   }
   // D10: a Stage 1 / Stage 2 signature given above the signer's own net approval limit.
   const overLimit = [];
@@ -587,6 +609,7 @@ module.exports = {
   waitingOn,
   workflowStatus,
   fingerprints,
+  gpPctOf,
   STAGE_ROLES,
   STAGE_ROLES_V2,
   STAGE_ROLES_V3,

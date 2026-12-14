@@ -32,4 +32,11 @@ router.delete('/:id/boq-lines/:component/item', requireActiveProject('revision')
 router.get('/:id/boq-lines/:component/procurement-status', revisionController.getBoqLineProcurementStatus);
 router.post('/:id/boq-lines/:component/create-pr', requireActiveProject('revision'), revisionController.createPr);
 
+// Options (DE-CR-OPT-01, 14 Dec 2026) - up to 3 priced alternatives (A/B/C) inside one revision.
+router.post('/:id/options', requireActiveProject('revision'), revisionController.addOption);
+router.patch('/:id/options/:key', requireActiveProject('revision'), revisionController.renameOption);
+router.patch('/:id/options/:key/recommend', requireActiveProject('revision'), revisionController.setRecommendedOption);
+router.patch('/:id/options/:key/recompute', requireActiveProject('revision'), revisionController.recomputeOption);
+router.delete('/:id/options/:key', requireActiveProject('revision'), revisionController.removeOption);
+
 module.exports = router;

@@ -381,6 +381,42 @@ function writeBody(w, d, internal) {
     ]
   );
 
+  // Option comparison (DE-CR-OPT-01, 14 Dec 2026, Part 1 section 6) - only when the deal actually
+  // has more than one option; a single-option proposal is unchanged from before this feature.
+  if (d.comparisonTable && d.comparisonTable.length > 1) {
+    const recommendedIdx = d.comparisonTable.findIndex(o => o.isRecommended);
+    w.heading('Option comparison');
+    w.table(
+      [
+        { header: 'Option', width: 0.2 },
+        { header: 'Capacity', width: 0.11, align: 'right' },
+        { header: 'Battery', width: 0.11, align: 'right' },
+        { header: 'Generation', width: 0.14, align: 'right' },
+        { header: 'Net Price', width: 0.14, align: 'right' },
+        { header: 'Final Price', width: 0.14, align: 'right' },
+        { header: 'Payback', width: 0.16, align: 'right' },
+      ],
+      d.comparisonTable.map(o => [
+        `${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
+        o.capacityKwp != null ? `${o.capacityKwp} kWp` : '-',
+        o.batteryKwh != null ? `${kwh(o.batteryKwh)} kWh` : '-',
+        o.yearlyGenerationKwh != null ? `${kwh(o.yearlyGenerationKwh)} kWh` : '-',
+        egpText(o.netPrice),
+        egpText(o.finalPrice),
+        o.paybackYears != null ? `${Number(o.paybackYears).toFixed(1)} years` : '-',
+      ]),
+      { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [] }
+    );
+    if (internal) {
+      w.heading('Option comparison - internal (GP / EBITDA)');
+      w.table(
+        [{ header: 'Option', width: 0.3 }, { header: 'COGS', width: 0.23, align: 'right' }, { header: 'Gross profit %', width: 0.23, align: 'right' }, { header: 'EBITDA %', width: 0.24, align: 'right' }],
+        (d.options || []).map(o => [`${o.name}${o.isRecommended ? ' (Recommended)' : ''}`, egpText(o.pricing?.cogs), pct(o.pricing?.grossProfitPct), pct(o.pricing?.ebitdaPctOfNet)])
+      );
+    }
+    w.para(`The sections below detail the Recommended option (${d.comparisonTable[recommendedIdx >= 0 ? recommendedIdx : 0].name}). The other options above are available on request in the same format.`);
+  }
+
   // 1. Summary
   w.heading('1. Summary');
   const h = f && f.headline;

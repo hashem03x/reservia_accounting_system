@@ -135,6 +135,138 @@ const boqLineSchema = new Schema(
   { _id: false }
 );
 
+// 1 Dec 2026 (boqManualLines.js) - hoisted to a named schema (was inline) so it can be reused inside
+// optionSchema below without redeclaring the same fields; no change to its shape or behavior.
+const manualLineSchema = new Schema(
+  {
+    component: { type: String, required: true, trim: true, maxlength: 120 },
+    description: { type: String, trim: true, maxlength: 300, default: '' },
+    costGroup: { type: String, trim: true, maxlength: 60, default: null },
+    unit: { type: String, required: true, trim: true, maxlength: 20 },
+    qty: { type: Number, required: true, min: 0 },
+    materialItemKey: { type: String, default: null },
+    unitPrice: { type: Number, min: 0, default: null },
+    addedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    addedByName: { type: String, default: null },
+    addedAt: { type: Date, default: null },
+    updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    updatedAt: { type: Date, default: null },
+  },
+  { _id: true }
+);
+
+// 1 Dec 2026 - hoisted to a named schema (was inline), same reuse reason as manualLineSchema above.
+const itemPickSchema = new Schema(
+  {
+    component: { type: String, required: true },
+    materialItemKey: { type: String, required: true },
+    qty: { type: Number, required: true, min: 0 },
+    by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    byName: { type: String, default: null },
+    at: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
+// Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026): the per-line pricing stack, identical in
+// shape to the legacy top-level `pricing` field below - named here so an Option (optionSchema) can
+// have its own fully independent copy without hand-duplicating ~35 fields. The legacy top-level
+// `pricing`/`pricingConfigApplied` fields are left exactly as they were (inline literals, untouched)
+// so no existing revision's stored shape or Mongoose subdocument `_id` behavior changes.
+const optionPricingSchema = new Schema(
+  {
+    pricingMethod: { type: String, enum: ['pool', 'gp', null], default: null },
+    markupMultiplier: { type: Number, default: null },
+    cogs: { type: Number, default: null },
+    listCogs: { type: Number, default: null },
+    supplierDiscountPct: { type: Number, default: 0 },
+    supplierDiscountAmt: { type: Number, default: 0 },
+    overheadPct: { type: Number, default: 0 },
+    overheadAmt: { type: Number, default: 0 },
+    contingencyPct: { type: Number, default: 0 },
+    contingencyAmt: { type: Number, default: 0 },
+    profitPct: { type: Number, default: 0 },
+    profitAmt: { type: Number, default: 0 },
+    poolAmt: { type: Number, default: null },
+    basePrice: { type: Number, default: null },
+    salesBonusPct: { type: Number, default: 0 },
+    salesBonusAmt: { type: Number, default: 0 },
+    engineeringIncentivePct: { type: Number, default: 0 },
+    engineeringIncentiveAmt: { type: Number, default: 0 },
+    categoryAdditionPct: { type: Number, default: 0 },
+    categoryAdditionAmt: { type: Number, default: 0 },
+    discountPct: { type: Number, default: 0 },
+    discountAmt: { type: Number, default: 0 },
+    netExclVat: { type: Number, default: null },
+    vatPct: { type: Number, default: 14 },
+    vatAmt: { type: Number, default: null },
+    grossInclVat: { type: Number, default: null },
+    perKwpExclVat: { type: Number, default: null },
+    perKwpInclVat: { type: Number, default: null },
+    designKwp: { type: Number, default: null },
+    grossProfit: { type: Number, default: null },
+    grossProfitPct: { type: Number, default: null },
+    operatingProfit: { type: Number, default: null },
+    operatingProfitPct: { type: Number, default: null },
+    ebitda: { type: Number, default: null },
+    ebitdaPctOfNet: { type: Number, default: null },
+    ebitdaPctOfGp: { type: Number, default: null },
+    discountAboveAuthority: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
+const optionPricingConfigAppliedSchema = new Schema(
+  {
+    configVersion: { type: Number, default: null },
+    projectConfigVersion: { type: Number, default: null },
+    pricingMethod: { type: String, default: null },
+    appliedAt: { type: Date, default: null },
+    source: { type: String, enum: ['config', 'revision', 'legacy', null], default: null },
+    levers: { type: Schema.Types.Mixed, default: null },
+    vatPct: { type: Number, default: null },
+    discountAuthorityPct: { type: Number, default: null },
+  },
+  { _id: false }
+);
+
+// Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026): one priced alternative (A/B/C) inside a
+// single revision - everything a revision used to hold at its top level, duplicated per option so
+// each is fully independent (own BOQ, engineering, pricing, feasibility). See
+// services/commercial/revisionOptions.js for the accessor every consumer uses instead of reading
+// these fields, or the legacy top-level fields, directly - that is what keeps a revision with no
+// `options` behaving exactly as it did before this change existed.
+const optionSchema = new Schema(
+  {
+    key: { type: String, enum: ['A', 'B', 'C'], required: true },
+    name: { type: String, trim: true, maxlength: 80, required: true },
+    isRecommended: { type: Boolean, default: false },
+    // Defaults to the project's category; overridable per option (e.g. Option C offered as Hybrid
+    // while A/B stay On-Grid) - see commercialProjectModel.js's own `category` field for the default.
+    category: { type: String, default: null },
+    engineeringInput: { type: Schema.Types.Mixed, default: {} },
+    engineeringResult: { type: Schema.Types.Mixed, default: {} },
+    ruleVersion: { type: String, default: null },
+    engineSettingsApplied: { type: Schema.Types.Mixed, default: null },
+    priceChangedSinceCalculation: { type: Boolean, default: false },
+    priceChangedItems: { type: [String], default: [] },
+    boqLines: { type: [boqLineSchema], default: [] },
+    manualLines: { type: [manualLineSchema], default: [] },
+    itemPicks: { type: [itemPickSchema], default: [] },
+    boqTotal: { type: Number, default: null },
+    supplierSummary: { type: Schema.Types.Mixed, default: null },
+    pricing: { type: optionPricingSchema, default: () => ({}) },
+    pricingConfigApplied: { type: optionPricingConfigAppliedSchema, default: () => ({}) },
+    feasibility: { type: Schema.Types.Mixed, default: null },
+    dieselComparison: { type: Schema.Types.Mixed, default: null },
+    mdRequired: { type: Boolean, default: false },
+    // Part 1 section 6: default = the shared proposal default (dealEngineSettings.js); set here only
+    // when an authorized user configures different terms for this one option.
+    paymentTermsOverride: { type: Schema.Types.Mixed, default: null },
+  },
+  { _id: false }
+);
+
 const approvalStageSchema = new Schema(
   {
     status: { type: String, enum: APPROVAL_STATUSES, default: 'Pending' },
@@ -200,46 +332,10 @@ const commercialRevisionSchema = new Schema(
     // the engineering input and rebuilt into boqLines on EVERY calculation (after the engine's own lines),
     // so a recalculation never drops, duplicates or overwrites them; priced from a Price Book item (supplier
     // comparison / switching like any other line) or a typed unit cost (Technical Engineer / MD).
-    manualLines: {
-      type: [
-        new Schema(
-          {
-            component: { type: String, required: true, trim: true, maxlength: 120 },
-            description: { type: String, trim: true, maxlength: 300, default: '' },
-            costGroup: { type: String, trim: true, maxlength: 60, default: null },
-            unit: { type: String, required: true, trim: true, maxlength: 20 },
-            qty: { type: Number, required: true, min: 0 },
-            materialItemKey: { type: String, default: null },
-            unitPrice: { type: Number, min: 0, default: null },
-            addedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
-            addedByName: { type: String, default: null },
-            addedAt: { type: Date, default: null },
-            updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
-            updatedAt: { type: Date, default: null },
-          },
-          { _id: true }
-        ),
-      ],
-      default: [],
-    },
+    manualLines: { type: [manualLineSchema], default: [] },
     // 1 Dec 2026 - a Price Book item picked for an engine placeholder line (the DC Circuit Breaker): the line
     // is then priced from that item (supplier comparison / switching) with the quantity entered here.
-    itemPicks: {
-      type: [
-        new Schema(
-          {
-            component: { type: String, required: true },
-            materialItemKey: { type: String, required: true },
-            qty: { type: Number, required: true, min: 0 },
-            by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
-            byName: { type: String, default: null },
-            at: { type: Date, default: null },
-          },
-          { _id: false }
-        ),
-      ],
-      default: [],
-    },
+    itemPicks: { type: [itemPickSchema], default: [] },
     boqTotal: { type: Number, default: null },
     // BOQ costing summary over the supplier-compared lines (boqSupplierSelection.js#supplierSummary):
     // Best-Price total vs selected-supplier total, savings, manual-override cost, review counts.
@@ -370,6 +466,18 @@ const commercialRevisionSchema = new Schema(
     },
 
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+
+    // Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026). Absent/length <= 1 = this revision
+    // behaves exactly as before (every legacy top-level field above is still the one source of
+    // truth) - see services/commercial/revisionOptions.js. `optionSetActive` is set once, the first
+    // time a second option is added, and never unset (removing back down to one option still keeps
+    // the option-set representation, it just has one entry).
+    options: { type: [optionSchema], default: [] },
+    optionSetActive: { type: Boolean, default: false },
+    // Which option the customer accepted - set once, at or before Won (services/crm/
+    // commercialHandoffService.js). Mirrors CommercialProject.selectedOptionKey for the historical
+    // record on this specific revision; null for every revision with 0-1 options.
+    selectedOptionKey: { type: String, enum: ['A', 'B', 'C', null], default: null },
   },
   { timestamps: true }
 );

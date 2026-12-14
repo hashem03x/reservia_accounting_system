@@ -460,10 +460,15 @@ function costRecalcSummary(summary) {
   return strip(summary);
 }
 
-/** R12: redacts a plain CommercialRevision object - pricing/feasibility/BOQ-cost fields per the matrix. */
-function shapeRevisionForRole(revisionObj, roles) {
-  if (!revisionObj) return revisionObj;
-  const out = { ...(typeof revisionObj.toObject === 'function' ? revisionObj.toObject() : revisionObj) };
+/**
+ * The actual redaction logic of shapeRevisionForRole, factored out so it can run on the revision's
+ * own top-level fields AND, identically, on each entry of `out.options` (Deal Engine Change Request
+ * DE-CR-OPT-01, 14 Dec 2026) - an option has the exact same field names (pricing/boqLines/
+ * feasibility/engineeringInput/...) as a revision's top level, so the SAME redaction rules apply
+ * per option: a Technical Engineer must never see selling price/GP/EBITDA on ANY option, not just
+ * the one a client happens to request first. Mutates and returns `out`.
+ */
+function redactRevisionFields(out, roles) {
   // Gross profit / margin = net price - COGS on every revision served (a revision priced before 2 Dec
   // 2026 stored it net of the sales bonus and incentive) - commercialPricingService.js#withGrossProfit.
   // eslint-disable-next-line global-require
@@ -525,6 +530,19 @@ function shapeRevisionForRole(revisionObj, roles) {
     out.boqLines = out.boqLines.map(technicalBoqLine);
     delete out.boqTotal;
     delete out.supplierSummary;
+  }
+  return out;
+}
+
+/** R12: redacts a plain CommercialRevision object - pricing/feasibility/BOQ-cost fields per the matrix. */
+function shapeRevisionForRole(revisionObj, roles) {
+  if (!revisionObj) return revisionObj;
+  const out = { ...(typeof revisionObj.toObject === 'function' ? revisionObj.toObject() : revisionObj) };
+  redactRevisionFields(out, roles);
+  // DE-CR-OPT-01: every option gets the identical redaction a plain single-option revision would -
+  // same function, same rules, just run once per option instead of once on the top level.
+  if (Array.isArray(out.options)) {
+    out.options = out.options.map(opt => redactRevisionFields({ ...(typeof opt.toObject === 'function' ? opt.toObject() : opt) }, roles));
   }
   return out;
 }

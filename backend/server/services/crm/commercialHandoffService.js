@@ -13,6 +13,7 @@ const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { regionForGovernorate } = require('../../utils/commercial/regions');
 const { SYSTEM_TYPE_TO_CATEGORY } = require('../../utils/commercial/constants');
 const wonToErpService = require('./wonToErpService');
+const { getOptions, getOption } = require('../commercial/revisionOptions');
 
 // Reservia - the CRM -> Commercial handoff (QA finding B5; Developer Brief 6.1; handover section 4).
 //
@@ -155,6 +156,13 @@ async function wonReadiness(project) {
   if (!lines.some(l => /^installation/i.test(l.component))) return 'the BOQ has no Installation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
   if (!lines.some(l => /^transportation/i.test(l.component))) return 'the BOQ has no Transportation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
 
+  // W4 (DE-CR-OPT-01, 14 Dec 2026, Part 1 section 7): a deal with more than one live option must
+  // have the customer's accepted option recorded before it can be Won - only single/legacy-option
+  // deals (the overwhelming majority, and every deal that existed before this feature) are exempt.
+  if (getOptions(revision).length > 1 && !project.selectedOptionKey) {
+    return 'this deal has more than one option - select the option the customer accepted on the Deal Engine project before marking the lead Won.';
+  }
+
   return null;
 }
 
@@ -285,19 +293,27 @@ const COST_GROUP_BY_COMPONENT = [
   [/personnel/i, ['SV-04', 'Site personnel allowance']],
 ];
 
-function erpBudgetFromRevision(revision) {
+/**
+ * `optionKey`: which option's BOQ/pricing feeds the budget (DE-CR-OPT-01, 14 Dec 2026, Part 1
+ * section 7 - "only the selected option's actual COGS, not the combined COGS of all options").
+ * Defaults to 'A', which `revisionOptions.getOption` resolves to the revision's own top-level
+ * fields on every single/legacy-option revision - so every existing caller that never passes
+ * `optionKey` gets the exact same result as before this parameter existed.
+ */
+function erpBudgetFromRevision(revision, optionKey = 'A') {
+  const option = getOption(revision, optionKey) || revision;
   const buckets = new Map();
   const add = (code, label, amount) => {
     const b = buckets.get(code) || { costCode: code, line: label, budgetEgp: 0 };
     b.budgetEgp += amount || 0;
     buckets.set(code, b);
   };
-  for (const l of revision.boqLines || []) {
+  for (const l of option.boqLines || []) {
     const hit = COST_GROUP_BY_COMPONENT.find(([rx]) => rx.test(l.component));
     const [code, label] = hit ? hit[1] : ['AD-01', 'Utility adders / other'];
     add(code, label, l.total);
   }
-  const p = revision.pricing;
+  const p = option.pricing;
   add('OV-01', 'Overhead allocation', p.overheadAmt);
   add('OV-02', 'Contingency', p.contingencyAmt);
   add('IN-01', 'Sales bonus', p.salesBonusAmt);
@@ -313,10 +329,19 @@ async function applyOutcome(project, event, lead) {
   if (event === 'won') {
     set.outcome = 'Won';
     set.outcomeAt = new Date();
-    set.wonValueEgp = lead.valueEgp ?? null;
     set.lostReason = null;
     const revision = project.currentRevision ? await CommercialRevision.findById(project.currentRevision) : null;
-    if (revision && revision.status !== 'Draft' && revision.pricing?.cogs != null) set.erpBudget = erpBudgetFromRevision(revision);
+    const options = revision ? getOptions(revision) : [];
+    const multiOption = options.length > 1;
+    // W4 already refused the stage change when selectedOptionKey is missing on a multi-option deal
+    // (wonReadiness, above) - by the time applyOutcome runs, project.selectedOptionKey is set.
+    const selectedKey = multiOption ? project.selectedOptionKey : options[0]?.key || 'A';
+    const selectedOption = revision ? getOption(revision, selectedKey) : null;
+    // Part 1 section 7: "only the selected option alone determines the won deal value" - a
+    // multi-option deal's won value comes from the option itself; every single/legacy-option deal
+    // keeps the CRM lead's own estimate exactly as before this feature (no behavior change there).
+    set.wonValueEgp = multiOption && selectedOption?.pricing?.netExclVat != null ? selectedOption.pricing.netExclVat : (lead.valueEgp ?? null);
+    if (revision && revision.status !== 'Draft' && selectedOption?.pricing?.cogs != null) set.erpBudget = erpBudgetFromRevision(revision, selectedKey);
   } else if (event === 'lost') {
     set.outcome = 'Lost';
     set.outcomeAt = new Date();

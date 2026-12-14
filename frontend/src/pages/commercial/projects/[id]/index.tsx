@@ -12,7 +12,7 @@ import ErrorSection from "@/components/ui/sections/error";
 import { outlineIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { categoryLabel } from "../../_shared/categoryLabel";
-import { canView, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
+import { canView, canEditFully, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
 import EngineeringTab from "./_components/engineering-tab";
 import BoqTab from "./_components/boq-tab";
 import FeasibilityTab from "./_components/feasibility-tab";
@@ -23,6 +23,7 @@ import CreateProjectModal from "../_components/create-project-modal";
 import ProjectLifecycleActions, { ArchivedBanner } from "./_components/project-lifecycle-actions";
 import PricingTab from "./_components/pricing-tab";
 import { PricingConfigView } from "../../pricing-config";
+import OptionSwitcher from "./_components/option-switcher";
 
 export type RevisionLoaded = CommercialRevision | null;
 
@@ -132,6 +133,9 @@ export default function CommercialProjectDetail() {
             )}
           </div>
         </Alert>
+      )}
+      {revision && !project.archived && (
+        <OptionSwitcher project={project} revision={revision} canManage={canEditFully(widestLevel(PROJECT_TAB_MATRIX.proposal, roles))} onChanged={reload} />
       )}
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
         <Tabs.List>

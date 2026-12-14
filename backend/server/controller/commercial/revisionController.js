@@ -282,3 +282,56 @@ exports.setItemPick = asyncHandler(async (req, res) => {
   const revision = await revisionService.setItemPick(req.params.id, req.params.component, clear ? null : req.body || {}, actor(req));
   await respondRecalculated(res, revision, req.commercialRoles, clear ? 'Price Book item cleared and the revision recalculated.' : 'Price Book item chosen and the revision recalculated.');
 });
+
+// ------------------------------------------------------------------ Options (DE-CR-OPT-01, 14 Dec 2026)
+// A revision's options are redacted exactly like its top level (shapeRevisionForRole runs the same
+// rules on each entry of `options[]`) - every response below goes through it, never a raw revision.
+
+exports.addOption = asyncHandler(async (req, res) => {
+  const { fromKey, name } = req.body || {};
+  const { revision } = await revisionService.addOption(req.params.id, { fromKey: fromKey || 'A', name, userId: req.user._id });
+  res.status(201).json(apiResponse(`Option added.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+});
+
+exports.renameOption = asyncHandler(async (req, res) => {
+  const revision = await revisionService.renameRevisionOption(req.params.id, req.params.key, req.body?.name);
+  res.status(200).json(apiResponse('Option renamed.', true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+});
+
+exports.setRecommendedOption = asyncHandler(async (req, res) => {
+  const revision = await revisionService.setOptionRecommended(req.params.id, req.params.key);
+  res.status(200).json(apiResponse(`Option ${req.params.key} marked Recommended.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+});
+
+exports.removeOption = asyncHandler(async (req, res) => {
+  const revision = await revisionService.removeRevisionOption(req.params.id, req.params.key, { userId: req.user._id });
+  res.status(200).json(apiResponse(`Option ${req.params.key} removed.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+});
+
+/**
+ * Recomputes ONE option's engineering input independently - the option-scoped equivalent of
+ * recomputeRevision above, same field-level gate (a Sales user still cannot type a cost input, a
+ * Technical user still cannot touch a customer feasibility key, regardless of which option they
+ * are editing). The option's OWN stored engineering input/BOQ lines are the "what was already
+ * there" baseline for guardPriceWrites, not the revision's legacy top-level fields - Option B's
+ * price-input guard must never be judged against Option A's stored values.
+ */
+exports.recomputeOption = asyncHandler(async (req, res, next) => {
+  const { engineeringInput, applyCurrentConfig } = req.body;
+  assertEngineeringInputWriteAllowed(req.commercialRoles, engineeringInput);
+  const current = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category outcome dealNumber country region' });
+  if (!current) return next(new ApiError('Revision not found.', 404));
+  if (current.project.outcome === 'Won') {
+    throw new ApiError(`Deal ${current.project.dealNumber || ''} is Won - this revision is locked and can no longer be recalculated. Create a new revision for any further change.`, 400);
+  }
+  // eslint-disable-next-line global-require
+  const { getOption } = require('../../services/commercial/revisionOptions');
+  const existing = getOption(current, req.params.key);
+  if (!existing) throw new ApiError(`Option ${req.params.key} does not exist on this revision.`, 404);
+  const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: existing.engineeringInput, manualOverrides: {}, storedLines: existing.boqLines, applyCurrentConfig: applyCurrentConfig === true });
+  const revision = await revisionService.recomputeOption(req.params.id, req.params.key, safeInput, { userId: req.user._id, roles: req.commercialRoles });
+  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const summary = revision.$locals.recalcSummary || {};
+  data.recalcSummary = summaryForRole(summary, req.commercialRoles);
+  res.status(200).json(apiResponse(`Option ${req.params.key} recalculated and saved.`, true, data));
+});

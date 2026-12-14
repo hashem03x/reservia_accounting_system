@@ -266,6 +266,18 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
 
   const revision = await CommercialRevision.findById(project.currentRevision);
   if (!revision) throw new ApiError('The deal has no revision to create the ERP project from.', 400);
+  // DE-CR-OPT-01 (14 Dec 2026), Part 1 section 7: "only the selected option feeds the ERP project
+  // budget" - `priced` is the revision with its boqLines/pricing swapped for the SELECTED option's
+  // own (commercialHandoffService.js#wonReadiness already refused Won without a selection on a
+  // multi-option deal, so project.selectedOptionKey is set by the time this runs). On every
+  // single/legacy-option deal, `getOption(revision, 'A')` resolves to the revision's own top-level
+  // fields - byte-identical to using `revision` directly, so nothing changes for those deals.
+  // eslint-disable-next-line global-require
+  const { getOptions, getOption } = require('../commercial/revisionOptions');
+  const selectedKey = getOptions(revision).length > 1 ? project.selectedOptionKey : 'A';
+  const selectedOption = getOption(revision, selectedKey);
+  if (!selectedOption) throw new ApiError(`Option ${selectedKey} was not found on the revision - select a valid option before marking this deal Won.`, 400);
+  const priced = { ...revision.toObject(), boqLines: selectedOption.boqLines, pricing: selectedOption.pricing };
   const proposal = await CommercialProposal.findOne({ project: project._id }).sort({ version: -1 });
   if (!proposal) throw new ApiError('No issued proposal to create the ERP project from.', 400);
   // commercialProjectModel.js's own pre(/^find/) hook already populates `customer` with exactly
@@ -293,16 +305,16 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
       // matching Sector exists.
       const sector = await resolveProjectSector(project.category, { session });
 
-      // W7: Contract Value = NET price EXCLUDING VAT of the Won revision.
-      const contractValue = revision.pricing?.netExclVat;
+      // W7: Contract Value = NET price EXCLUDING VAT of the Won revision (the SELECTED option's own).
+      const contractValue = priced.pricing?.netExclVat;
       if (!(contractValue > 0)) throw new ApiError('The revision has no net price to use as the Contract Value.', 400);
 
-      const { lines: averageCostLines, warnings: costWarnings } = await buildAverageCostLines(revision, config, session);
-      const { lines: boqLines, warnings: boqWarnings } = await buildErpBoqLines(revision.boqLines, session);
+      const { lines: averageCostLines, warnings: costWarnings } = await buildAverageCostLines(priced, config, session);
+      const { lines: boqLines, warnings: boqWarnings } = await buildErpBoqLines(priced.boqLines, session);
       warnings = [...costWarnings, ...boqWarnings];
 
       const totalAverageCost = averageCostLines.reduce((s, l) => s + l.amount, 0);
-      const budgetCheck = computeBudgetCheck({ contractValue, totalAverageCost, pricing: revision.pricing });
+      const budgetCheck = computeBudgetCheck({ contractValue, totalAverageCost, pricing: priced.pricing });
       if (!budgetCheck.balanced) {
         warnings.push(`Budget check did not balance (difference EGP ${budgetCheck.difference.toLocaleString()}) - the project was created as on_hold ("DRAFT") for the MD to review.`);
       }
@@ -337,7 +349,7 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
             projectNumber,
             name: project.name,
             // W7: Description = deal number, proposal number, kWp and scope.
-            description: `${project.dealNumber || ''} / ${proposal.proposalNumber} - ${revision.pricing?.designKwp ? `${revision.pricing.designKwp} kWp - ` : ''}${project.scope || 'Supply & Installation'}`.trim(),
+            description: `${project.dealNumber || ''} / ${proposal.proposalNumber} - ${priced.pricing?.designKwp ? `${priced.pricing.designKwp} kWp - ` : ''}${project.scope || 'Supply & Installation'}`.trim(),
             contractValue,
             remainingMoney: contractValue,
             projectManager: projectManagerId,
