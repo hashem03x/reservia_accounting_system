@@ -284,6 +284,8 @@ export function EmployeeDrawer({ id }: { id?: string }) {
       // HR Portal D5: a blank override means "use the rule" (null), never the digit 0 - sending 0
       // here would re-create the exact bug D5 reports (the field always showing "0").
       body.insBase = f.v.insBase === "" || f.v.insBase == null ? null : +f.v.insBase || 0;
+      // Same convention: blank = use the global owner rate in Settings, never 0%.
+      body.ownerInsRateOverride = f.v.ownerInsRateOverride === "" || f.v.ownerInsRateOverride == null ? null : +f.v.ownerInsRateOverride || 0;
     }
     await (id ? call("PATCH", `employees/${id}`, body) : call("POST", "employees", body));
     toast(translate("Saved", "تم الحفظ"));
@@ -371,6 +373,16 @@ export function EmployeeDrawer({ id }: { id?: string }) {
               disabled={ro}
             />
             <Inp label={translate("Insurable wage override", "تجاوز الأجر التأميني")} k="insBase" f={f} type="number" placeholder={translate("Blank = rule in Settings", "فارغ = القاعدة في الإعدادات")} disabled={ro} />
+            {f.v.insCategory === "owner" && (
+              <Inp
+                label={translate("Owner insurance rate override (%)", "تجاوز نسبة تأمين المالك (%)")}
+                k="ownerInsRateOverride"
+                f={f}
+                type="number"
+                placeholder={translate("Blank = global owner rate in Settings", "فارغ = نسبة المالك العامة في الإعدادات")}
+                disabled={ro}
+              />
+            )}
             <div className="full sub">
               {translate("Total fixed: ", "الإجمالي الثابت: ")}
               <b className="mono">{fmt(grossOf(f.v))}</b>

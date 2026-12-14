@@ -476,8 +476,13 @@ function createEngine(data) {
     const insF = c.insProrate === false ? 1 : f;
     const insEmp = insCategory === 'employee' ? ((insBase * c.insEmp) / 100) * insF : 0;
     const insEr = insCategory === 'employee' ? ((insBase * c.insEr) / 100) * insF : 0;
+    // Owner rate: this employee's own override when set, else the global HrSettings.ownerInsRate -
+    // this is the one hook that lets a single owner (e.g. Ahmed A. Fattah at 21%) sit at a different
+    // rate from every other 'owner'-category employee (who stay on the global default) without any
+    // employee name ever appearing in this calculation.
+    const ownerRate = owner ? (typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : c.ownerInsRate || 0) : 0;
     // Owner: per month, prorated for a partial month (HR.pdf item 3), paid entirely by the person.
-    const insOwner = owner ? ((insBase * (c.ownerInsRate || 0)) / 100) * f : 0;
+    const insOwner = owner ? ((insBase * ownerRate) / 100) * f : 0;
     // What reduces the salary-tax base: the employee share, or the owner's insurance when deductible.
     const insTaxDeduction = owner ? (c.ownerInsTaxDeductible === false ? 0 : insOwner) : insEmp;
     // Martyrs and Veterans of War Fund: `martyrsFundPct` (default 0.05%) of the gross wages of the
@@ -504,7 +509,7 @@ function createEngine(data) {
     const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
     const taxProrated = taxProratedDetail.total / 12;
     const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
-    const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * (c.ownerInsRate || 0)) / 100 : 0;
+    const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * ownerRate) / 100 : 0;
     const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12);
     const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
     const taxFullMonthEquivalent = (taxFullMonthEquivalentDetail.total / 12) * f;
@@ -522,7 +527,7 @@ function createEngine(data) {
       id: e.id, name: e.name, code: e.code, dept: e.dept, role: e.role, email: e.email || '', t, gross, fixed,
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? c.ownerInsRate || 0 : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerRate : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
       // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
       // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
       // method that is not applied, so both can always be inspected side by side.

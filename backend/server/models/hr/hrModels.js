@@ -60,6 +60,10 @@ const employeeSchema = new Schema(
     // 'employee' (default) | 'owner' (second category, Law 148 art. 2 - 25% paid by the person) | 'none'.
     // Absent on records saved before it existed: read from `insured` (payrollEngine.insuranceCategoryOf).
     insCategory: { type: String, enum: ['employee', 'owner', 'none'], default: undefined },
+    // Per-employee owner-insurance rate override (0-100), e.g. a specific owner's agreed rate that
+    // differs from the global HrSettings.ownerInsRate every other 'owner'-category employee uses.
+    // Unset (null/undefined) = use the global rate. Only meaningful when insCategory === 'owner'.
+    ownerInsRateOverride: { type: Number, min: 0, max: 100, default: null },
     signedFile: String,
     payBox: { type: String, default: null }, // encrypted { basic, transport, incentive, commission, other, insBase }
     contractHistory: [{ at: Date, by: ref('User'), cno: String, cstart: String, cend: String, payBox: String, _id: false }],

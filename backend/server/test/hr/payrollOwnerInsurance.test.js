@@ -126,6 +126,45 @@ test('owner rate is configurable; with the deductible switch OFF the tax is on t
   close(notDeductible.net, 40000 - 10000 - notDeductible.tax - 20, 'net');
 });
 
+test('Deal Engine CR Part 2 (14 Dec 2026): per-employee owner rate override is exclusive to the one employee it is set on', () => {
+  // Fattah at his own 21% override; Abdou reclassified to owner too but WITHOUT an override, so he
+  // must stay on the global default (25%) in the exact same payroll run - proving the override
+  // never leaks to any other 'owner'-category employee, and no employee name is read anywhere in
+  // payrollEngine.js to produce this isolation (only e.ownerInsRateOverride on each employee's own
+  // record, and the global HrSettings.ownerInsRate as the fallback).
+  const r = pay([
+    { ...FATTAH, insCategory: 'owner', ownerInsRateOverride: 21 },
+    { ...ABDOU, insCategory: 'owner', insBase: 30000 },
+  ]);
+  close(r['EMP-01'].insOwner, 8400, "Fattah's own override: 21% of 40,000");
+  assert.equal(r['EMP-01'].ownerInsRate, 21);
+  assert.equal(r['EMP-01'].insEr, 0, 'Fattah: no employer insurance');
+  close(r['EMP-03'].insOwner, 7500, 'the other owner stays on the global default: 25% of 30,000');
+  assert.equal(r['EMP-03'].ownerInsRate, 25);
+  assert.equal(r['EMP-03'].insEr, 0, 'the other owner: no employer insurance either');
+});
+
+test('owner rate override left blank falls back to the global rate, not 0%', () => {
+  const r = pay([{ ...FATTAH, insCategory: 'owner', ownerInsRateOverride: null }])['EMP-01'];
+  close(r.insOwner, 10000, 'falls back to the global 25% rate, never 0%, when the override is unset');
+  assert.equal(r.ownerInsRate, 25);
+});
+
+test('Deal Engine CR Part 2: the ERP journal balances with Fattah at his 21% override, exactly like the 25% default case', () => {
+  const eng = P.createEngine({ cfg: {}, today: TODAY, employees: [{ ...FATTAH, insCategory: 'owner', ownerInsRateOverride: 21 }, MOUBAREK, { ...ABDOU, insCategory: 'employee' }] });
+  const rows = eng.empsIn(MONTH).map(e => eng.calcPay(e, MONTH));
+  const j = eng.erpJournal(MONTH, rows, 'draft', TODAY);
+  const dr = j.lines.reduce((s, l) => s + l.debit, 0);
+  const cr = j.lines.reduce((s, l) => s + l.credit, 0);
+  close(dr, cr, 'balanced at the 21% override rate');
+  const fattahRow = rows.find(r => r.code === 'EMP-01');
+  close(fattahRow.insOwner, 8400, '21% of the 40,000 insurable base');
+  const insPay = j.lines.find(l => l.key === 'insPay');
+  const expected = rows.reduce((s, r) => s + r.insEmp + r.insEr + r.insOwner, 0);
+  close(insPay.credit, Math.round(expected * 100) / 100, 'insurance payable includes the 21%-override owner insurance');
+  assert.equal(j.employees.find(x => x.code === 'EMP-01').insurance_owner, 8400);
+});
+
 test('the ERP journal balances with an owner: the owner insurance is credited to Social insurance payable', () => {
   const eng = P.createEngine({ cfg: {}, today: TODAY, employees: [{ ...FATTAH, insCategory: 'owner' }, MOUBAREK, { ...ABDOU, insCategory: 'employee' }] });
   const rows = eng.empsIn(MONTH).map(e => eng.calcPay(e, MONTH));

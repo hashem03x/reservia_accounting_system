@@ -60,6 +60,12 @@ async function cleanEmployee(body, existing) {
     o.insured = !!body.insured;
     o.insCategory = o.insured ? 'employee' : 'none';
   }
+  // Per-employee owner-insurance rate override - a plain field (not inside payBox, not pay). Blank
+  // clears it back to null ("use the global HrSettings.ownerInsRate"), same convention as insBase.
+  if (body.ownerInsRateOverride !== undefined) {
+    const n = num(body.ownerInsRateOverride, 'Owner insurance rate override', { min: 0, max: 100 });
+    o.ownerInsRateOverride = n === undefined ? null : n;
+  }
   if (body.mgrId !== undefined) o.mgrId = body.mgrId ? oid(body.mgrId) : null;
   if (body.user !== undefined) o.user = body.user ? oid(body.user) : null;
   // "Reports to" by name (as in the prototype) links the manager record when the name matches one.

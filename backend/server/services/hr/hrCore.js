@@ -272,6 +272,9 @@ function engineEmployee(e) {
   const o = {
     id: String(e._id), code: e.code, name: e.name, role: e.role, dept: e.dept, status: e.status, type: e.type, hire: e.hire, end: e.end || '',
     city: e.city, mgr: e.mgr, insured: e.insured !== false, insCategory: P.insuranceCategoryOf(e), docs: docsObj(e.docs), probEnd: e.probEnd, cend: e.cend, email: e.email,
+    // Plain field (not inside payBox) - kept as a real number or null, never coerced to 0, so
+    // payrollEngine's `typeof e.ownerInsRateOverride === 'number'` check can tell "no override" from "0%".
+    ownerInsRateOverride: typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null,
   };
   PAY_FIELDS.forEach(k => {
     o[k] = +pay[k] || 0;
@@ -300,6 +303,7 @@ function shapeEmployee(e, role) {
     PAY_FIELDS.forEach(k => {
       o[k] = +pay[k] || 0;
     });
+    o.ownerInsRateOverride = typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null;
   }
   return o;
 }

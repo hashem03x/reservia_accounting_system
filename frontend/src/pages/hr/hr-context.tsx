@@ -22,7 +22,7 @@ export type Employee = {
   mgrId: string | null; user: string | null; phone?: string; email?: string; emg?: string; emgp?: string; file?: string; nat?: string; sin?: string; edu?: string;
   cno?: string; offerDate?: string; cstart?: string; cend?: string; probEnd?: string; paym?: string; insured: boolean; insCategory?: "employee" | "owner" | "none";
   docs?: Record<string, { st: string; date?: string; exp?: string; loc?: string }>; exit?: { last?: string; reason?: string; steps?: Record<string, boolean> } | null; example?: boolean;
-  basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number;
+  basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number; ownerInsRateOverride?: number | null;
 };
 export type PayRow = {
   id: string; name: string; code: string; dept: string; role: string; email: string; t: Counts; gross: number; fixed: number; basic: number; transport: number; incentive: number; other: number;
