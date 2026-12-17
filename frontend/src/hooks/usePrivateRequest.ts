@@ -4,6 +4,7 @@ import apiRequest from "@/utils/helpers/api-request";
 import { useUser } from "@/context/UserContext";
 import useLogout from "@/hooks/useLogout";
 import useRefresh from "@/hooks/useRefresh";
+import { useOptionView, withOptionParam } from "@/pages/commercial/_shared/optionView";
 
 const accessTokenError = "jwt expired";
 const refreshTokenError = "Invalid refresh token.";
@@ -12,6 +13,8 @@ export default function usePrivateRequest() {
   const { user } = useUser();
   const logout = useLogout();
   const refreshAccessToken = useRefresh();
+  // Developer Note Rev 01, P2: inside a Deal Engine project page, revision requests carry the option being edited.
+  const optionKey = useOptionView();
 
   async function privateRequest({
     url,
@@ -26,6 +29,7 @@ export default function usePrivateRequest() {
     filename,
     responseType,
   }: ApiRequestOptions) {
+    params = withOptionParam(url, params, optionKey);
     try {
       if (!user) throw new Error("No user logged in.");
       // Add the access token to the request headers if it doesn't exist

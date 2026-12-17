@@ -34,7 +34,7 @@ beforeEach(async () => {
 });
 
 maybeTest("createQuotation: a persisted single-line farm-package quote at 5% discount reconciles the brief's own EGP 1,072,071 acceptance figure", async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01066677788', channel: 'phone', segment: 'farm' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01066677788', channel: 'phone', segment: 'farm' });
   const quotation = await quotationService.createQuotation(lead._id, {
     items: [{ description: 'Farm package', unitPriceEgp: 989908.59, quantity: 1, discountPercent: 5 }],
   });
@@ -44,7 +44,7 @@ maybeTest("createQuotation: a persisted single-line farm-package quote at 5% dis
 });
 
 maybeTest('createQuotation: multi-line totals are the sum of each line, not a recomputation against the combined subtotal', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01077788899', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01077788899', channel: 'phone' });
   const quotation = await quotationService.createQuotation(lead._id, {
     items: [
       { description: 'Panels', unitPriceEgp: 50000, quantity: 2, discountPercent: 0 },
@@ -77,7 +77,7 @@ async function ownedLead(phone) {
   OWNER = await person('sales');
   TECH = await person('technical');
   MD = await person('md');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone, channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone, channel: 'phone' });
   await Lead.updateOne({ _id: lead._id }, { $set: { owner: OWNER, technicalAssignee: TECH } });
   return lead;
 }
@@ -116,7 +116,7 @@ maybeTest('Change Request 2: sending a quote never makes a lead skip stages - a 
 });
 
 maybeTest('acceptQuotation: accepting a quote sets the lead\'s valueEgp to the quoted total', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01099900011', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01099900011', channel: 'phone' });
   const quotation = await quotationService.createQuotation(lead._id, { items: [{ description: 'Kit', unitPriceEgp: 200000, quantity: 1 }] });
   await quotationService.acceptQuotation(quotation._id);
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import ErrorWithItemLinks from "@/pages/commercial/_shared/ErrorWithItemLinks";
 import { ActionIcon, Alert, Button, NumberInput, Select, Table } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -270,7 +271,7 @@ export default function OffGridForm({ project, revision, onSaved }: { project: C
         </div>
       </SectionCard>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      <ErrorWithItemLinks error={error} />
       <Button onClick={handleSubmit} loading={loading} color="teal" className="self-start">
         {revision ? translate("Recalculate", "إعادة الحساب") : translate("Calculate & Create Revision", "حساب وإنشاء النسخة")}
       </Button>

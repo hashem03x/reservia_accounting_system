@@ -136,6 +136,15 @@ export default function CreateProjectModal({
     if (!category) errs.category = translate("Choose a category.", "اختر الفئة.");
     if (!editing && !crmChannel) errs.crmChannel = translate("Choose how the customer reached us.", "اختر كيف وصل إلينا العميل.");
     if (!editing && !crmSource && crmChannel !== "whatsapp") errs.crmSource = translate("Choose where the customer came from.", "اختر مصدر العميل.");
+    // Developer Note Rev 01, L4: the same size rule as the CRM's New Lead - mandatory, above 0, two decimals.
+    if (!editing) {
+      const kwpOk = typeof estimatedKwp === "number" && estimatedKwp > 0 && Math.abs(Math.round(estimatedKwp * 100) - estimatedKwp * 100) < 1e-6;
+      if (!kwpOk)
+        errs.estimatedKwp =
+          estimatedKwp === ""
+            ? translate("Estimated capacity, kWp is required - a number above 0 with up to two decimals.", "القدرة التقديرية بالكيلووات مطلوبة - رقم أكبر من صفر بحد أقصى منزلتين عشريتين.")
+            : translate("Estimated capacity, kWp must be above 0 with at most two decimals.", "القدرة التقديرية يجب أن تكون أكبر من صفر بحد أقصى منزلتين عشريتين.");
+    }
     if (regionRequired && !region) errs.region = translate("Region is required for Egypt - it decides the installation and transport rates.", "المنطقة مطلوبة لمصر - تحدد أسعار التركيب والنقل.");
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
@@ -309,7 +318,17 @@ export default function CreateProjectModal({
                 searchable
                 clearable
               />
-              <NumberInput label={translate("Estimated capacity, kWp (optional)", "القدرة التقديرية بالكيلووات (اختياري)")} min={0} value={estimatedKwp} onChange={(v) => setEstimatedKwp(v === "" ? "" : Number(v))} />
+              <NumberInput
+                label={translate("Estimated capacity, kWp", "القدرة التقديرية بالكيلووات")}
+                description={translate("Becomes the CRM lead's size and is compared with the design kWp.", "تصبح حجم العميل في CRM وتُقارن بالقدرة التصميمية.")}
+                min={0}
+                decimalScale={2}
+                required
+                error={fieldErrors.estimatedKwp}
+                value={estimatedKwp}
+                onChange={(v) => setEstimatedKwp(v === "" ? "" : Number(v))}
+                data-testid="project-estimated-kwp"
+              />
               <NumberInput
                 label={translate("Estimated project value, EGP (optional)", "القيمة التقديرية للمشروع بالجنيه (اختياري)")}
                 min={0}

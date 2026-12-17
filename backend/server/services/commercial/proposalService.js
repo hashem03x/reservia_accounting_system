@@ -5,10 +5,21 @@ const CommercialProposal = require('../../models/commercial/commercialProposalMo
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const { ensureDealIdentifiers, proposalNumberFor } = require('./dealNumberService');
 const pricingConfigService = require('./pricingConfigService');
-const { proposalSettings } = require('./dealEngineSettings');
+const { proposalSettings, engineSettings } = require('./dealEngineSettings');
 const { renderProposalPdf } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
-const { releaseBlockers } = require('./supplierPricing');
+const supplierPricing = require('./supplierPricing');
+
+/**
+ * Developer Note Rev 01, P1: the supplier-price release rule checked on EVERY option printed on the
+ * proposal (not only Option A) - each problem prefixed with its option when there are several.
+ */
+function releaseBlockers(revision) {
+  // eslint-disable-next-line global-require
+  const opts = require('./revisionOptions').proposalOptions(revision);
+  if (opts.length <= 1) return supplierPricing.releaseBlockers(opts[0] || revision);
+  return opts.flatMap(o => supplierPricing.releaseBlockers(o).map(r => `Option ${o.key} (${o.name}): ${r}`));
+}
 
 /**
  * BOQ lines as a proposal keeps them: without the supplier offer comparison (every supplier's purchase
@@ -72,7 +83,9 @@ function buildOptionData({ project, option, words, settings }) {
   const p = option.pricing ? require('./commercialPricingService').withGrossProfit(option.pricing) : {};
   const er = option.engineeringResult || {};
   const ei = option.engineeringInput || {};
-  const designKwp = p.designKwp || ei.kWp || null;
+  // eslint-disable-next-line global-require
+  const capacity = require('./revisionOptions').optionCapacity(option);
+  const designKwp = capacity.designKwp;
   const lines = option.boqLines || [];
   const moduleLine = lines.find(l => /^PV Modules/i.test(l.component));
   const batteryLine = lines.find(l => /batter/i.test(l.component));
@@ -98,9 +111,12 @@ function buildOptionData({ project, option, words, settings }) {
       acFeeder: er.acCable && er.acCable.protectionOk !== false && er.acCable.sizingVersion ? acFeederSpec(er.acCable) : null,
       acFeederRuns: er.acCable && er.acCable.sizingVersion ? er.acCable.parallelRuns ?? null : null,
       acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
-      batteryKwh: er.battery?.usableCapacityKwh ?? er.battery?.nameplateCapacityKwh ?? (batteryLine ? batteryLine.qty * (batteryLine.unitCapacityKwh || 0) || null : null),
+      batteryKwh: capacity.batteryKwh,
     },
     boqLines: withoutSupplierOffers(lines),
+    // Developer Note Rev 01, P1: the warranty headline of the comparison table - the configured
+    // proposal text (Pricing Config > Proposal), the same for every option unless one is set on it.
+    warrantyHeadline: option.warrantyHeadline || settings.warrantySummary || null,
     smallDeal: smallMax != null && p.netExclVat != null && p.netExclVat <= smallMax,
     ruleVersion: option.ruleVersion || null,
     paymentTerms: option.paymentTermsOverride || settings.paymentTerms,
@@ -123,10 +139,10 @@ function comparisonRow(optionData) {
     netPrice: optionData.pricing?.netExclVat ?? null,
     finalPrice: optionData.pricing?.grossInclVat ?? null,
     pricePerKwp: optionData.pricing?.perKwpInclVat ?? null,
+    pricePerKwpExclVat: optionData.pricing?.perKwpExclVat ?? null,
     paybackYears: h?.paybackYears ?? null,
-    // No existing data source holds a warranty headline today - left null rather than invented;
-    // flagged in the implementation report as a gap a future pass would need a real field for.
-    warrantyHeadline: null,
+    paybackLabel: h?.paybackLabel ?? null,
+    warrantyHeadline: optionData.warrantyHeadline || null,
   };
 }
 
@@ -150,14 +166,29 @@ function approvalsOf(revision) {
  * the RECOMMENDED option (or the sole option on a single-option revision, byte-identical to before)
  * - so nothing that already reads `data.pricing` etc. directly needs to change.
  */
-function buildProposalData({ project, revision, proposalNumber, issueDate, settings }) {
-  const words = systemWords(project, revision);
+function buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy = null }) {
   const approvals = approvalsOf(revision);
   const validUntil = new Date(issueDate.getTime() + settings.validityDays * 86400000);
   // eslint-disable-next-line global-require
-  const { getOptions } = require('./revisionOptions');
-  const rawOptions = getOptions(revision);
-  const optionData = rawOptions.map(option => buildOptionData({ project, option, words, settings }));
+  const { proposalOptions } = require('./revisionOptions');
+  // Developer Note Rev 01, P1: every option ticked "Include in proposal" is printed (the comparison
+  // table, then one section per option); the internal copy adds GP %, EBITDA % and the approval
+  // tier per option (approvalService.optionTierSummary - the same rule the Approvals tab shows).
+  const rawOptions = proposalOptions(revision);
+  // eslint-disable-next-line global-require
+  const tier = require('./approvalService').optionTierSummary(revision);
+  const optionData = rawOptions.map(option => {
+    const od = buildOptionData({ project, option, words: systemWords({ category: option.category || project.category }, option), settings });
+    const t = tier && tier.perOption.find(x => x.key === od.key);
+    if (t) od.approvalTier = { tier: t.tier, mdRequired: t.mdRequired, reasons: t.reasons };
+    // Developer Note Rev 01, M4: the option's O&M section - a separate annual fee under the EPC price.
+    if (omPolicy) {
+      // eslint-disable-next-line global-require
+      const offer = require('./omSection').omOfferFor(option, project, omPolicy);
+      if (offer && !offer.incomplete) od.omOffer = offer;
+    }
+    return od;
+  });
   const primary = optionData.find(o => o.isRecommended) || optionData[0];
 
   const data = {
@@ -183,9 +214,12 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
     smallDeal: primary.smallDeal,
     ruleVersion: primary.ruleVersion,
   };
+  // M4: a single-option proposal prints the O&M section from the top-level data.
+  if (primary.omOffer) data.omOffer = primary.omOffer;
   if (optionData.length > 1) {
     data.comparisonTable = optionData.map(comparisonRow);
     data.options = optionData;
+    data.optionTier = tier ? { text: tier.text, tier: tier.tier, note: tier.note } : null;
   }
   return data;
 }
@@ -203,8 +237,9 @@ async function loadForDocument(revisionId) {
 async function previewProposal(revisionId, { copy = 'customer' } = {}) {
   const { revision, project } = await loadForDocument(revisionId);
   if (await ensureDealIdentifiers(project)) await project.save();
-  const settings = proposalSettings(await pricingConfigService.getEffectiveConfig(project._id));
-  const data = buildProposalData({ project, revision, proposalNumber: project.proposalNumber || `${project.dealNumber}-P01`, issueDate: new Date(), settings });
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
+  const settings = proposalSettings(config);
+  const data = buildProposalData({ project, revision, proposalNumber: project.proposalNumber || `${project.dealNumber}-P01`, issueDate: new Date(), settings, omPolicy: engineSettings(config).om });
   return { pdf: await renderProposalPdf(data, { copy, draft: true }), proposalNumber: data.proposalNumber };
 }
 
@@ -280,9 +315,10 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
 
   const version = (await CommercialProposal.countDocuments({ project: revision.project })) + 1;
   const proposalNumber = proposalNumberFor(project.dealNumber, version);
-  const settings = proposalSettings(await pricingConfigService.getEffectiveConfig(project._id));
+  const config = await pricingConfigService.getEffectiveConfig(project._id);
+  const settings = proposalSettings(config);
   const issueDate = new Date();
-  const data = buildProposalData({ project, revision, proposalNumber, issueDate, settings });
+  const data = buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy: engineSettings(config).om });
   if (releaseOverride) data.releaseOverride = releaseOverride;
   const pdf = await renderProposalPdf(data, { copy: 'customer', draft: false });
   const pdfHash = crypto.createHash('sha256').update(pdf).digest('hex');

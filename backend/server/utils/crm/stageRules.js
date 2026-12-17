@@ -17,6 +17,8 @@
 // INTEGRITY never are: a won deal stays won, Lost needs a reason, Won needs a contract value, the
 // follow-up date stays mandatory, and the technical role's restrictions stay in force.
 
+const { sizeLabel } = require('./leadSize');
+
 const STAGES = ['new', 'contacted', 'qualified', 'site_survey', 'proposal_sent', 'negotiation', 'won', 'lost'];
 // The six "working" stages a deal moves through before it is decided - 'won'/'lost' are terminal
 // and follow their own separate rules below, never this list's adjacency checks.
@@ -86,6 +88,10 @@ const RULES = {
   // the actual fix is to finish the deal's approvals/pricing, not retry a sync. Not overridable -
   // the whole point of requiring MD sign-off is that the MD cannot wave past needing it.
   WON_GATE_NOT_READY: { message: null, overridable: false },
+  // Developer Note Rev 01, L4 (17 Dec 2026): a lead that arrived without a size (CSV import, website,
+  // ad form - "Size missing") cannot move past Contacted until one is entered. Checked only when the
+  // caller passes `systemSizeKwp` (the lead service always does). Data, not path: not overridable.
+  SIZE_REQUIRED: { message: null, overridable: false },
 };
 
 const STAGE_LABELS = {
@@ -174,6 +180,9 @@ function evaluateStageTransition(ctx) {
 
   if ('governorate' in ctx && (ctx.to === 'won' || (toIndex !== -1 && toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) && !String(ctx.governorate || '').trim()) {
     violations.push(violation('GOVERNORATE_REQUIRED'));
+  }
+  if ('systemSizeKwp' in ctx && !(Number(ctx.systemSizeKwp) > 0) && (ctx.to === 'won' || (toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX && toIndex > fromIndex))) {
+    violations.push(violation('SIZE_REQUIRED', `Size missing: enter the ${sizeLabel(ctx.dealType)} on the lead before moving it past Contacted.`));
   }
   if (ctx.to === 'won' && ctx.dealBlocker) {
     violations.push(

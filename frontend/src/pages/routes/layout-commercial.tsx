@@ -19,6 +19,8 @@ import { canView, enginePageAccess, widestLevel, PROJECT_TAB_MATRIX } from "../c
 const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; Icon: (typeof outlineIcons)[keyof typeof outlineIcons]; page?: "materials" | "suppliers" | "dashboard" | "pricingPolicy" | "approvalTasks" | "sandbox" }[] = [
   { key: "de-dashboard", to: `/${paths.commercial}/${paths.dashboard}`, label: { en: "Dashboard", ar: "لوحة التحكم" }, Icon: outlineIcons.Squares, page: "dashboard" },
   { key: "de-projects", to: `/${paths.commercial}/${paths.commercialProjects}`, label: { en: "Projects", ar: "المشاريع" }, Icon: outlineIcons.ChartBar },
+  // Developer Note Rev 01, Part A: O&M contracts (category O&M Services).
+  { key: "de-om", to: `/${paths.commercial}/${paths.commercialOmContracts}`, label: { en: "O&M Contracts", ar: "عقود التشغيل والصيانة" }, Icon: outlineIcons.CheckCircle },
   // 1 Dec 2026: the approval stages waiting for the signed-in user (roles that can see Approvals).
   { key: "de-approval-tasks", to: `/${paths.commercial}/${paths.commercialApprovalTasks}`, label: { en: "Approval Tasks", ar: "مهام الموافقة" }, Icon: outlineIcons.CheckCircle, page: "approvalTasks" },
   { key: "de-materials", to: `/${paths.commercial}/${paths.commercialMaterials}`, label: { en: "Materials", ar: "قائمة الأسعار" }, Icon: outlineIcons.Users, page: "materials" },

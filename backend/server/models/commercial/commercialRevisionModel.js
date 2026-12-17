@@ -6,6 +6,8 @@ const { BOQ_LINE_SOURCES, APPROVAL_STATUSES } = require('../../utils/commercial/
 // read in far more places, several of them performance-sensitive, so each caller that actually
 // needs the supplier's details populates it explicitly.
 require('./supplierModel');
+// Option view hooks (P2) - revisionOptions.js only requires utils/apiError, so no require cycle.
+const revisionOptions = require('../../services/commercial/revisionOptions');
 
 // Reservia Commercial - the versioned "deal" (mirrors models/crm/quotationModel.js's versioning:
 // `revisionNumber` increments on every re-quote, never overwrites a previous one). Only the
@@ -241,6 +243,9 @@ const optionSchema = new Schema(
     key: { type: String, enum: ['A', 'B', 'C'], required: true },
     name: { type: String, trim: true, maxlength: 80, required: true },
     isRecommended: { type: Boolean, default: false },
+    // Developer Note Rev 01, P1 (17 Dec 2026): "Include in proposal" - the options printed on the
+    // proposal (customer and internal copy). Absent on older options = included.
+    includeInProposal: { type: Boolean, default: true },
     // Defaults to the project's category; overridable per option (e.g. Option C offered as Hybrid
     // while A/B stay On-Grid) - see commercialProjectModel.js's own `category` field for the default.
     category: { type: String, default: null },
@@ -263,6 +268,8 @@ const optionSchema = new Schema(
     // Part 1 section 6: default = the shared proposal default (dealEngineSettings.js); set here only
     // when an authorized user configures different terms for this one option.
     paymentTermsOverride: { type: Schema.Types.Mixed, default: null },
+    // Developer Note Rev 01, M4: the option's "O&M (annual service)" section choice (services/commercial/omSection.js).
+    omSection: { type: Schema.Types.Mixed, default: null },
   },
   { _id: false }
 );
@@ -444,6 +451,8 @@ const commercialRevisionSchema = new Schema(
     feasibility: { type: Schema.Types.Mixed, default: null },
     // Off-Grid only - services/commercial/offGridFeasibility.js. Absent for every other category.
     dieselComparison: { type: Schema.Types.Mixed, default: null },
+    // Developer Note Rev 01, M4: the BOQ's O&M section choice (a legacy / single-option revision, and the mirror of the viewed option).
+    omSection: { type: Schema.Types.Mixed, default: null },
 
     stage1: { type: approvalStageSchema, default: () => ({}) },
     stage2: { type: approvalStageSchema, default: () => ({}) },
@@ -481,6 +490,23 @@ const commercialRevisionSchema = new Schema(
   },
   { timestamps: true }
 );
+
+// Developer Note Rev 01, P2 (17 Dec 2026): option-scoped editing - see services/commercial/
+// revisionOptions.js (module header). A revision loaded inside an option scope (`?option=B` on the
+// revision routes) holds that option's data on its top level in memory; saving files it back into
+// the option and keeps the stored top level on the mirror option. Outside a scope, saving keeps the
+// mirror option equal to the top level. A revision with no option set is untouched.
+commercialRevisionSchema.post('init', function applyRequestedOptionView() {
+  const key = revisionOptions.currentOptionKey();
+  if (key) revisionOptions.applyOptionView(this, key);
+});
+commercialRevisionSchema.pre('save', function syncOptionBeforeSave(next) {
+  revisionOptions.syncBeforeSave(this);
+  next();
+});
+commercialRevisionSchema.post('save', function restoreOptionViewAfterSave() {
+  revisionOptions.restoreAfterSave(this);
+});
 
 commercialRevisionSchema.index({ project: 1, revisionNumber: -1 });
 commercialRevisionSchema.index({ project: 1, isCurrent: 1 });

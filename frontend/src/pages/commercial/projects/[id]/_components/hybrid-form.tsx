@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ErrorWithItemLinks from "@/pages/commercial/_shared/ErrorWithItemLinks";
 import { ActionIcon, Alert, Badge, Button, NumberInput, Select, Table, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { formatAmount } from "@/utils/helpers/format-amount";
@@ -295,7 +296,7 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
         )}
       </SectionCard>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      <ErrorWithItemLinks error={error} />
       <Button onClick={handleSubmit} loading={loading} color="teal" className="self-start">
         {revision ? translate("Recalculate", "إعادة الحساب") : translate("Calculate & Create Revision", "حساب وإنشاء النسخة")}
       </Button>

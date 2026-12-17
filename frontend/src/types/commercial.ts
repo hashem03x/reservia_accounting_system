@@ -67,6 +67,10 @@ export type ApprovalWorkflowView = {
   isCurrent: boolean;
   workflowVersion: 1 | 2 | 3;
   mdSignoffReasons?: string[];
+  // Developer Note Rev 01: P6 - one approval for the option set, its tier set by the lowest-GP option;
+  // P1 - the Executive Review (options side by side; selling roles, deals above EGP 1.5M; null otherwise).
+  optionTier?: OptionTierSummary | null;
+  executiveReview?: ExecutiveReview;
   workflowStatus: string;
   fullyApproved: boolean;
   finalApproval: { approvedAt: string; byName: string | null; byRole: string | null; revisionNumber: number | null; calculatedAt: string | null } | null;
@@ -411,7 +415,30 @@ export type CommercialRevisionOption = {
   dieselComparison: Record<string, unknown> | null;
   mdRequired: boolean;
   paymentTermsOverride?: Record<string, unknown> | null;
+  // Developer Note Rev 01 (17 Dec 2026): P1 - in the customer proposal (at least one; the Recommended one always);
+  // P4 - the option's own design kWp and (hybrid) battery kWh, from its stored result (null = not in the result).
+  includeInProposal?: boolean;
+  capacity?: { designKwp: number | null; batteryKwh: number | null } | null;
 };
+
+/** Developer Note Rev 01, P6: the option set's approval tier comes from its lowest-GP option. */
+export type OptionTierSummary = {
+  optionCount: number;
+  setBy: { key: "A" | "B" | "C"; name: string; gpPct?: number | null } | null;
+  text: string;
+  tier: string | null;
+  note?: string | null;
+  perOption: { key: "A" | "B" | "C"; name: string; isRecommended: boolean; gpPct?: number | null; mdRequired: boolean; reasons?: string[]; tier: string | null }[];
+};
+
+/** Developer Note Rev 01, P1: the Opportunity Executive Review - the options side by side (selling roles, deals above EGP 1.5M). */
+export type ExecutiveReviewRow = {
+  key: "A" | "B" | "C"; name: string; isRecommended: boolean; includeInProposal?: boolean;
+  designKwp: number | null; batteryKwh: number | null; yearlyGenerationKwh: number | null;
+  netExclVat: number | null; grossInclVat: number | null; perKwpExclVat: number | null; paybackLabel: string | null;
+  cogs: number | null; grossProfitPct: number | null; ebitdaPctOfNet: number | null; tier: string | null; mdReasons?: string[];
+};
+export type ExecutiveReview = { thresholdEgp: number; tierText: string | null; options: ExecutiveReviewRow[] } | null;
 
 export type CommercialRevision = {
   manualLines?: ManualBoqLine[];
@@ -421,6 +448,11 @@ export type CommercialRevision = {
   options?: CommercialRevisionOption[];
   optionSetActive?: boolean;
   selectedOptionKey?: "A" | "B" | "C" | null;
+  // Developer Note Rev 01, P2: the option this response's top-level fields show (the one being edited).
+  viewOptionKey?: "A" | "B" | "C" | null;
+  optionTier?: OptionTierSummary | null;
+  // L5: the design capacity of what this response shows (revisions API only).
+  capacity?: { designKwp: number | null; batteryKwh: number | null } | null;
   _id: string;
   project: string;
   revisionNumber: number;
@@ -511,6 +543,8 @@ export type CommercialProject = {
   crmSync?: { status: "synced" | "failed" | null; lastEvent: string | null; lastSyncAt: string | null; lastError: string | null } | null;
   estimatedValueEgp?: number | null;
   estimatedKwp?: number | null;
+  // Developer Note Rev 01, L5: the lead estimate next to the design kWp (flag above a 30% gap).
+  capacityCheck?: { estimatedKwp: number | null; designKwp: number | null; gapPct: number | null; flag: boolean; thresholdPct: number } | null;
   leadSource?: string | null;
   leadCampaign?: string | null;
   regionNote?: string | null;
@@ -591,6 +625,8 @@ export type CommercialDashboard = {
   totalEstimatedMaterialCost: number;
   expectedGrossProfit: number;
   averageMarginPct: number | null;
+  // Developer Note Rev 01, M12: recurring O&M revenue, reported separately from the EPC figures (money for selling roles only).
+  omRevenue?: { wonContracts: number; activeContracts: number; openPipeline: number; annualRecurringRevenueEgp?: number; totalContractValueEgp?: number };
   projectsByCategory: { category: string; count: number }[];
   recentProjects: { _id: string; projectCode: string; name: string; category: string; createdAt: string; updatedAt: string }[];
   // DE-CR-OPT-01 (14 Dec 2026), Part 1 section 9 - all zero/null on a portfolio with no
@@ -661,4 +697,39 @@ export type SandboxComparisonRow = {
   grossProfit: number | null;
   grossProfitPct: number | null;
   lineCount: number | null;
+};
+
+// Developer Note Rev 01, Part A (DE-CR-OM-01): an O&M contract (backend models/commercial/commercialOmContractModel.js).
+export type OmTier = "essential" | "standard" | "premium";
+export type OmSegment = "home" | "commercial" | "farm";
+export type OmSite = { _id?: string; project?: string | null; name: string; kwp: number; inverterBrand?: string | null; commissioningYear?: number | null; builtByReservia: boolean; region?: string | null };
+export type OmCostLine = { type: string; description?: string; qty: number; unit?: string; rate: number; region?: string | null; reason?: string | null; total?: number };
+export type OmTierPrice = { kwp: number; tier: OmTier; segment: OmSegment; termYears: number; ratePerKwpYear: number; rateFee: number; minimumFee: number; minimumFeeApplied: boolean; yearlyFee: number; pricePerKwpYear: number; contractValue: number };
+export type OmContractPricing = {
+  incomplete?: boolean; missing?: string[];
+  yearlyCost?: number; markupMultiplier?: number; markupPrice?: number; leversSource?: "om" | "epc"; method?: string;
+  yearlyFee?: number | null; pricePerKwpYear?: number | null; tierPrice?: OmTierPrice | null; minimumFee?: number | null; termYears?: number; contractValue?: number | null;
+  gpPct?: number | null; flags?: { code: string; message: string }[]; redFlag?: boolean; mdRequired?: boolean; mdReasons?: string[];
+};
+export type OmScheduleItem = { _id?: string; kind: "invoice" | "visit" | "cleaning" | "renewal_reminder"; dueDate: string; amountEgp?: number | null; label: string; status: string };
+export type CommercialOmContract = {
+  _id: string; code: string; category: "O&M Services"; origin: "project" | "standalone" | "lead"; dealNumber: string;
+  parentProject?: string | { _id: string; projectCode: string; name: string; dealNumber?: string } | null; parentDealNumber?: string | null; sequence?: number | null;
+  customer: { _id: string; name: string; phone?: string; customerNumber?: number } | string; crmLead?: string | null; name: string; serviceCall?: boolean;
+  sites: OmSite[]; segment: OmSegment; tier: OmTier | null; termYears: number | null; startDate?: string | null;
+  conditionSurvey: { required: boolean; done: boolean; at?: string | null; note?: string | null };
+  costLines?: OmCostLine[]; pricing?: OmContractPricing | null;
+  status: "Draft" | "Approved" | "Issued" | "Won" | "Lost";
+  approval?: { approvedByName?: string | null; approvedRole?: string | null; approvedAt?: string | null; reason?: string | null } | null;
+  serviceContract?: { number?: string | null; startDate?: string | null; endDate?: string | null; yearlyFeeEgp?: number | null; schedule: OmScheduleItem[]; renewalReminderAt?: string | null } | null;
+  history?: { at: string; byName?: string | null; action: string; note?: string | null }[];
+  readiness?: string[]; totalKwp?: number; createdAt: string;
+};
+export type OmPolicyView = {
+  tiers: { value: OmTier; label: string; scope: { text: string; visitsPerYear: number; cleaningsPerYear: number; responseHours: number | null } }[];
+  segments: { value: OmSegment; label: string }[];
+  terms: number[];
+  costLineTypes: { value: string; label: string; basis: string; source: string }[];
+  ratesEgpPerKwpYear?: Record<OmTier, Record<OmSegment, number>>; minimumFeeEgp?: Record<OmSegment, number>; leversSource?: "om" | "epc"; escalationPct?: number | null;
+  paymentTerms: string; renewalReminderDays: number;
 };

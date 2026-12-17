@@ -3,7 +3,7 @@ const CommercialRevision = require('../../models/commercial/commercialRevisionMo
 const CommercialApproval = require('../../models/commercial/commercialApprovalModel');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const User = require('../../models/userModel');
-const { roleLabel } = require('../../utils/commercial/dealEnginePermissions');
+const { roleLabel, canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
 const { fingerprints, changedParts } = require('../../utils/commercial/approvalFingerprint');
 const auditService = require('../system/auditService');
 const { getOptions } = require('./revisionOptions');
@@ -122,6 +122,83 @@ function mdSignoffReasons(revision) {
   for (const s of (revision.stage2 && revision.stage2.signatures) || []) if (s.status === 'Approved' && s.aboveOwnLimitEgp != null) overLimit.push({ name: s.approverName, limit: s.aboveOwnLimitEgp });
   for (const o of overLimit) reasons.push(`Net price above ${o.name || 'the signer'}'s approval limit of EGP ${Number(o.limit).toLocaleString('en-US')}`);
   return reasons;
+}
+
+/**
+ * Developer Note Rev 01, P6 (17 Dec 2026): one approval for the whole option set. The tier is taken
+ * from the LOWEST-GP option (gpPctOf), and the MD sign-off still applies when ANY option needs it
+ * (mdSignoffReasons - stricter, never relaxed). Per option: its GP, whether it alone would need the
+ * MD, and why. null for a revision with 0-1 options (nothing to explain).
+ */
+function optionTierSummary(revision) {
+  const opts = getOptions(revision);
+  if (opts.length <= 1) return null;
+  const threshold = revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT;
+  const perOption = opts.map(o => {
+    const gpPct = gpPctOfOption(o);
+    const reasons = [];
+    if (computeMdRequired(o.pricing?.netExclVat ?? 0, threshold)) reasons.push(`net price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
+    if ((o.boqLines || []).some(l => l && l.belowCost === true)) reasons.push('a BOQ line discounted below cost');
+    if (gpPct != null && gpPct < GP_FLOOR_DEFAULT) reasons.push(`gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
+    return { key: o.key, name: o.name || o.key, isRecommended: !!o.isRecommended, gpPct, mdRequired: reasons.length > 0, reasons, tier: reasons.length ? 'Stage 1 + Stage 2 + MD sign-off' : 'Stage 1 + Stage 2' };
+  });
+  const priced = perOption.filter(p => p.gpPct != null);
+  const setter = priced.length ? priced.reduce((low, p) => (p.gpPct < low.gpPct ? p : low)) : null;
+  const mdRequired = mdSignoffReasons(revision).length > 0;
+  return {
+    optionCount: opts.length,
+    setBy: setter ? { key: setter.key, name: setter.name, gpPct: setter.gpPct } : null,
+    text: setter ? `Tier set by option ${setter.key}, GP ${(setter.gpPct * 100).toFixed(1)}%` : 'Tier set by the lowest-GP option (no option is priced yet)',
+    tier: mdRequired ? 'Stage 1 + Stage 2 + MD sign-off' : 'Stage 1 + Stage 2',
+    note: `One approval covers all ${opts.length} options. Any change to any option resets it.`,
+    perOption,
+  };
+}
+
+/**
+ * Developer Note Rev 01, P1: the Opportunity Executive Review - for a deal above the MD threshold
+ * (EGP 1.5M by default, any option), the options side by side with the figures the MD signs on.
+ * Selling roles only (it carries prices, GP and EBITDA); null otherwise or for a single option.
+ */
+function executiveReview(revision, roles) {
+  const opts = getOptions(revision);
+  if (opts.length <= 1 || !canSeePricing(roles)) return null;
+  const threshold = revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT;
+  if (!opts.some(o => computeMdRequired(o.pricing?.netExclVat ?? 0, threshold))) return null;
+  // eslint-disable-next-line global-require
+  const { optionCapacity } = require('./revisionOptions');
+  // eslint-disable-next-line global-require
+  const { withGrossProfit } = require('./commercialPricingService');
+  const tiers = optionTierSummary(revision);
+  return {
+    thresholdEgp: threshold,
+    tierText: tiers?.text || null,
+    options: opts.map(o => {
+      const p = o.pricing ? withGrossProfit(o.pricing) : {};
+      const h = o.feasibility?.headline || null;
+      const t = tiers?.perOption.find(x => x.key === o.key);
+      return {
+        key: o.key, name: o.name || o.key, isRecommended: !!o.isRecommended, includeInProposal: o.includeInProposal !== false,
+        ...optionCapacity(o),
+        yearlyGenerationKwh: h?.year1GenerationKwh ?? null,
+        netExclVat: p.netExclVat ?? null, grossInclVat: p.grossInclVat ?? null, perKwpExclVat: p.perKwpExclVat ?? null,
+        paybackLabel: h?.paybackLabel ?? null, cogs: p.cogs ?? null, grossProfitPct: p.grossProfitPct ?? null, ebitdaPctOfNet: p.ebitdaPctOfNet ?? null,
+        tier: t?.tier || null, mdReasons: t?.reasons || [],
+      };
+    }),
+  };
+}
+
+/** optionTierSummary for a role: GP figures for the selling roles only (pricing confidentiality). */
+function optionTierSummaryForRole(revision, roles) {
+  const summary = optionTierSummary(revision);
+  if (!summary || canSeePricing(roles)) return summary;
+  return {
+    ...summary,
+    setBy: summary.setBy ? { key: summary.setBy.key, name: summary.setBy.name } : null,
+    text: summary.setBy ? `Tier set by option ${summary.setBy.key} (lowest gross profit)` : summary.text,
+    perOption: summary.perOption.map(({ gpPct, reasons, ...rest }) => rest),
+  };
 }
 
 /** Workflow 3, Stage 2: the roles that have approved so far, and the ones still missing. */
@@ -267,7 +344,12 @@ function refusal(revision, stage, { userId, roles = [], ownerId = null }) {
  */
 function supplierSelectionProblems(revision) {
   // eslint-disable-next-line global-require
-  return require('./boqSupplierSelection').selectionBlockers(revision.boqLines);
+  // Developer Note Rev 01: every option of the set (one approval covers them all).
+  const opts = getOptions(revision);
+  // eslint-disable-next-line global-require
+  const { selectionBlockers } = require('./boqSupplierSelection');
+  if (opts.length <= 1) return selectionBlockers(revision.boqLines);
+  return opts.flatMap(o => selectionBlockers(o.boqLines).map(p => `Option ${o.key}: ${p}`));
 }
 
 /** boqService.js#verifyAcCableSizing - a no-op ({ ok: true }) for categories without an AC feeder. */
@@ -524,6 +606,9 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
     isCurrent: revision.isCurrent,
     workflowVersion: revision.approvalWorkflow || 1,
     mdSignoffReasons: mdReasons,
+    // P6: which option set the tier (lowest GP) - GP shown to the selling roles only.
+    optionTier: optionTierSummaryForRole(revision, roles),
+    executiveReview: executiveReview(revision, roles),
     workflowStatus: workflowStatus(revision),
     fullyApproved: revision.releaseStatus === 'APPROVED FOR ISSUE',
     finalApproval: revision.finalApproval?.approvedAt ? { approvedAt: revision.finalApproval.approvedAt, byName: revision.finalApproval.byName, byRole: roleLabel(revision.finalApproval.byRole), revisionNumber: revision.finalApproval.revisionNumber, calculatedAt: revision.finalApproval.calculatedAt } : null,
@@ -616,6 +701,9 @@ module.exports = {
   STAGE2_SIGNERS_V3,
   CURRENT_WORKFLOW,
   mdSignoffReasons,
+  optionTierSummary,
+  optionTierSummaryForRole,
+  executiveReview,
   stage2Progress,
   GP_FLOOR_DEFAULT,
   MD_THRESHOLD_EGP_DEFAULT,

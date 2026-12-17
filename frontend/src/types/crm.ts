@@ -93,7 +93,8 @@ export const CRM_LOST_REASONS = [
   "Other",
 ];
 
-export type CrmActivityType = "note" | "call" | "email" | "survey" | "proposal" | "whatsapp_in" | "whatsapp_out" | "system";
+// Developer Note Rev 01, L1: "comment" - the lead form's internal Comments (author and date kept).
+export type CrmActivityType = "note" | "call" | "email" | "survey" | "proposal" | "whatsapp_in" | "whatsapp_out" | "system" | "comment";
 
 /** One attributable arrival (backend utils/crm/attribution.js) - first touch, last touch and history entries. */
 export type CrmTouch = {
@@ -156,6 +157,11 @@ export type CrmLead = {
   partnerName: string | null;
   monthlyBillEgp: number | null;
   systemSizeKwp: number | null;
+  // Developer Note Rev 01 (Part A M1 / L6): what the enquiry is for; absent on older responses = "new_system".
+  dealType?: "new_system" | "om_contract" | "expansion" | "service_call";
+  // M2 / M3: the installed system of an O&M / service-call lead, and the existing customer it links to.
+  om?: { inverterBrand: string | null; commissioningYear: number | null; builtByReservia: boolean | null; project: string | null } | null;
+  customer?: string | { _id: string; name: string } | null;
   valueEgp: number | null;
   owner: { _id: string; name: string; email?: string } | null;
   // 30 Nov 2026 (Part A1 / B2): the Technical Engineer with the lead's technical task (null = none).

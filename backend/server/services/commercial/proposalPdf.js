@@ -365,7 +365,7 @@ function renderProposalPdf(data, { copy = 'customer', draft = false } = {}) {
 }
 
 function writeBody(w, d, internal) {
-  const { pricing: p, feasibility: f, engineering: e, settings: s } = d;
+  const { settings: s } = d;
   w.title(internal ? 'Commercial Proposal - internal copy' : 'Commercial Proposal', d.title);
   w.table(
     [{ header: 'Item', width: 0.3 }, { header: 'Detail', width: 0.7 }],
@@ -381,54 +381,115 @@ function writeBody(w, d, internal) {
     ]
   );
 
-  // Option comparison (DE-CR-OPT-01, 14 Dec 2026, Part 1 section 6) - only when the deal actually
-  // has more than one option; a single-option proposal is unchanged from before this feature.
-  if (d.comparisonTable && d.comparisonTable.length > 1) {
+  // Option comparison - Developer Note Rev 01, P1 (17 Dec 2026): every option ticked "Include in
+  // proposal" is printed - this table on the first price page (Recommended highlighted), then one
+  // full section per option. A single-option proposal is unchanged from before this feature.
+  const multi = !!(d.comparisonTable && d.comparisonTable.length > 1 && d.options && d.options.length > 1);
+  if (multi) {
     const recommendedIdx = d.comparisonTable.findIndex(o => o.isRecommended);
     w.heading('Option comparison');
     w.table(
       [
-        { header: 'Option', width: 0.2 },
-        { header: 'Capacity', width: 0.11, align: 'right' },
-        { header: 'Battery', width: 0.11, align: 'right' },
-        { header: 'Generation', width: 0.14, align: 'right' },
-        { header: 'Net Price', width: 0.14, align: 'right' },
-        { header: 'Final Price', width: 0.14, align: 'right' },
-        { header: 'Payback', width: 0.16, align: 'right' },
+        { header: 'Option', width: 0.15 },
+        { header: 'Capacity', width: 0.08, align: 'right' },
+        { header: 'Battery', width: 0.08, align: 'right' },
+        { header: 'Yearly generation', width: 0.1, align: 'right' },
+        { header: 'Price excl. VAT', width: 0.12, align: 'right' },
+        { header: 'Price incl. VAT', width: 0.12, align: 'right' },
+        { header: 'Price per kWp excl. VAT', width: 0.1, align: 'right' },
+        { header: 'Payback', width: 0.08, align: 'right' },
+        { header: 'Warranty', width: 0.17 },
       ],
       d.comparisonTable.map(o => [
-        `${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
+        `${o.key}. ${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
         o.capacityKwp != null ? `${o.capacityKwp} kWp` : '-',
         o.batteryKwh != null ? `${kwh(o.batteryKwh)} kWh` : '-',
         o.yearlyGenerationKwh != null ? `${kwh(o.yearlyGenerationKwh)} kWh` : '-',
         egpText(o.netPrice),
         egpText(o.finalPrice),
-        o.paybackYears != null ? `${Number(o.paybackYears).toFixed(1)} years` : '-',
+        o.pricePerKwpExclVat != null ? egpText(o.pricePerKwpExclVat) : '-',
+        o.paybackLabel || (o.paybackYears != null ? `${Number(o.paybackYears).toFixed(1)} years` : '-'),
+        o.warrantyHeadline || 'See Delivery and warranty',
       ]),
-      { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [] }
+      { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [], size: 7.5 }
     );
     if (internal) {
-      w.heading('Option comparison - internal (GP / EBITDA)');
+      w.heading('Option comparison - internal (GP / EBITDA / approval tier)');
       w.table(
-        [{ header: 'Option', width: 0.3 }, { header: 'COGS', width: 0.23, align: 'right' }, { header: 'Gross profit %', width: 0.23, align: 'right' }, { header: 'EBITDA %', width: 0.24, align: 'right' }],
-        (d.options || []).map(o => [`${o.name}${o.isRecommended ? ' (Recommended)' : ''}`, egpText(o.pricing?.cogs), pct(o.pricing?.grossProfitPct), pct(o.pricing?.ebitdaPctOfNet)])
+        [{ header: 'Option', width: 0.2 }, { header: 'COGS', width: 0.14, align: 'right' }, { header: 'GP %', width: 0.1, align: 'right' }, { header: 'EBITDA %', width: 0.1, align: 'right' }, { header: 'Approval tier', width: 0.2 }, { header: 'Why', width: 0.26 }],
+        d.options.map(o => [
+          `${o.key}. ${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
+          egpText(o.pricing?.cogs),
+          pct(o.pricing?.grossProfitPct),
+          pct(o.pricing?.ebitdaPctOfNet),
+          o.approvalTier?.tier || '-',
+          o.approvalTier?.reasons?.length ? o.approvalTier.reasons.join('; ') : '-',
+        ])
       );
+      if (d.optionTier) w.para(`${d.optionTier.text}. One approval covers the whole option set (${d.optionTier.tier}).`, { size: 8.5, color: '#b42318' });
     }
-    w.para(`The sections below detail the Recommended option (${d.comparisonTable[recommendedIdx >= 0 ? recommendedIdx : 0].name}). The other options above are available on request in the same format.`);
+    w.para('Each option is detailed below with its own scope, price and feasibility. Delivery, warranty and terms apply to every option.');
   }
 
-  // 1. Summary
-  w.heading('1. Summary');
+  const sections = multi ? d.options : [{ ...d, paymentTerms: d.settings.paymentTerms }];
+  sections.forEach((od, i) => {
+    if (multi) {
+      if (i > 0) {
+        w.doc.addPage();
+        w.y = PAGE.top;
+      }
+      w.title(`Option ${od.key}: ${od.name}${od.isRecommended ? ' (Recommended)' : ''}`, od.title);
+    }
+    writeOptionSections(w, d, od, multi ? `${od.key}.` : '');
+  });
+
+  // Shared closing sections (numbered after the option sections of a single-option proposal).
+  const single = sections[0];
+  const n0 = multi ? 1 : single.feasibility && single.feasibility.headline ? 6 : 5;
+  if (multi) {
+    w.doc.addPage();
+    w.y = PAGE.top;
+  }
+  w.heading(`${n0}. Delivery and warranty`);
+  w.bullets(s.deliveryWarranty);
+  w.heading(`${n0 + 1}. Terms and conditions`);
+  w.bullets(s.terms, { numbered: true });
+  w.y += 6;
+  w.signatures(s.company);
+
+  if (internal) {
+    sections.forEach(od => writeInternalOption(w, od, multi ? `Option ${od.key} (${od.name}) - ` : ''));
+    w.heading('Internal: approval log');
+    w.table(
+      [{ header: 'Stage', width: 0.3 }, { header: 'Status', width: 0.14 }, { header: 'By', width: 0.22 }, { header: 'Date', width: 0.16 }, { header: 'Note', width: 0.18 }],
+      (d.approvals || []).map(a => [a.stage, a.status, a.by || '-', a.at ? dateText(a.at) : '-', a.note || ''])
+    );
+    if (d.releaseOverride) w.para(`Release override: ${d.releaseOverride}`, { color: '#b42318' });
+  }
+}
+
+/**
+ * Summary, scope, technical design, feasibility and price of ONE option (`od` - proposalService.js
+ * #buildOptionData). `prefix` numbers the sections per option ("B.1") on a multi-option proposal;
+ * a single-option proposal keeps 1-5 exactly as before.
+ */
+function writeOptionSections(w, d, od, prefix) {
+  const { pricing: p, feasibility: f, engineering: e } = od;
+  const s = d.settings;
   const h = f && f.headline;
+  const num = k => `${prefix}${k}${prefix ? '' : '.'}`;
+
+  // 1. Summary
+  w.heading(`${num(1)} Summary`);
   if (h) {
     const coverage = f.year1CoverageOfConsumption != null ? ` and cover about ${Math.round(f.year1CoverageOfConsumption * 100)}% of the site's annual electricity consumption of ${kwh(f.annualConsumptionKwh)} kWh` : '';
     w.para(
-      `Reservia proposes ${article(e.designKwp)} ${e.designKwp} kWp ${d.systemNoun} that will generate about ${kwh(h.year1GenerationKwh)} kWh in its first year${coverage}. ` +
+      `Reservia proposes ${article(e.designKwp)} ${e.designKwp} kWp ${od.systemNoun} that will generate about ${kwh(h.year1GenerationKwh)} kWh in its first year${coverage}. ` +
         `At today's tariff of EGP ${f.assumptions.tariffEgpPerKwh.toFixed(2)} per kWh and ${escalationWords(h.label)} tariff escalation, the system pays for itself in ${h.paybackLabel} ` +
         `and saves about EGP ${(h.lifetimeSavings / 1e6).toFixed(1)} million over 25 years.`
     );
   } else {
-    w.para(`Reservia proposes ${e.designKwp ? `${article(e.designKwp)} ${e.designKwp} kWp ` : 'a '}${d.systemNoun}, supply and installation, as detailed below.`);
+    w.para(`Reservia proposes ${e.designKwp ? `${article(e.designKwp)} ${e.designKwp} kWp ` : 'a '}${od.systemNoun}, supply and installation, as detailed below.`);
   }
   const summaryRows = [
     ['Total system price, excl. VAT', egpText(p.netExclVat)],
@@ -440,19 +501,20 @@ function writeBody(w, d, internal) {
   w.table([{ header: '', width: 0.5 }, { header: 'Value', width: 0.5, align: 'right' }], summaryRows, { boldRows: h ? [summaryRows.length - 1] : [] });
 
   // 2. Scope
-  w.heading('2. Scope of supply and installation');
-  w.table([{ header: 'Item', width: 0.24 }, { header: 'Description', width: 0.58 }, { header: 'Qty', width: 0.18, align: 'right' }], scopeRows(d.boqLines, e));
+  w.heading(`${num(2)} Scope of supply and installation`);
+  w.table([{ header: 'Item', width: 0.24 }, { header: 'Description', width: 0.58 }, { header: 'Qty', width: 0.18, align: 'right' }], scopeRows(od.boqLines, e));
   w.para(`${s.inclusions} ${s.exclusions}`);
 
   // 3. Technical design
   if (e.designKwp) {
-    w.heading('3. Technical design');
+    w.heading(`${num(3)} Technical design`);
     const rows = [['Design capacity', `${Number(e.designKwp).toFixed(1)} kWp DC`, 'Sized to cover the annual consumption from the bills provided']];
     if (e.moduleCount) rows.push(['Module count', String(e.moduleCount), e.moduleW ? `ceil(${(e.designKwp * 1000).toLocaleString('en-US')} W / ${e.moduleW} W)` : '']);
     if (e.inverterKw) rows.push(['Inverter', `${e.inverterKw} kW AC`, `Price Book selection; DC/AC ratio ${e.dcAcRatio != null ? e.dcAcRatio.toFixed(2) : '-'}`]);
+    if (e.batteryKwh) rows.push(['Battery storage', `${kwh(e.batteryKwh)} kWh`, 'Price Book selection']);
     if (e.structure) rows.push(['Mounting structure', e.structure, '']);
     if (e.acFeeder) rows.push(['AC feeder', `AC feeder: ${e.acFeeder}`, `${e.acFeederRuns > 1 ? `${e.acFeederRuns} parallel runs of ${e.acFeederCable} mm2` : `${e.acFeederCable} mm2`}, sized to the AC breaker after derating and grouping factor`]);
-    if (f) {
+    if (f && h) {
       rows.push(['Specific yield', `${kwh(f.assumptions.yieldKwhPerKwp)} kWh per kWp per year`, f.assumptions.yieldBasis || 'Reference value; site-specific simulation on request']);
       rows.push(['Year-1 generation', `${kwh(h.year1GenerationKwh)} kWh`, `${e.designKwp} kWp x ${kwh(f.assumptions.yieldKwhPerKwp)}`]);
       rows.push(['Degradation', `${pct(f.assumptions.degradationPct)} per year`, 'Industry reference (NREL ATB 2024)']);
@@ -464,7 +526,7 @@ function writeBody(w, d, internal) {
 
   // 4. Feasibility
   if (h) {
-    w.heading('4. Customer feasibility');
+    w.heading(`${num(4)} Customer feasibility`);
     w.para(
       `The feasibility compares what you pay for the system today (the total price incl. VAT) with the electricity bills it avoids over 25 years. ` +
         `${f.assumptions.omIncludedInEpc ? 'O&M is included in the Reservia offer, so nothing is deducted for it. ' : ''}` +
@@ -514,7 +576,7 @@ function writeBody(w, d, internal) {
   }
 
   // 5. Price and payment
-  w.heading(`${h ? 5 : 4}. Price and payment`);
+  w.heading(`${prefix ? num(h ? 5 : 4) : `${h ? 5 : 4}.`} Price and payment`);
   w.table(
     [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
     [
@@ -524,72 +586,75 @@ function writeBody(w, d, internal) {
     ],
     { boldRows: [2] }
   );
-  w.para(`Payment terms: ${d.smallDeal ? s.paymentTerms.small : s.paymentTerms.standard} Prices are in Egyptian pounds and valid until ${dateText(d.validUntil)}. ${s.priceNote}`);
-
-  // 6. Delivery and warranty
-  w.heading(`${h ? 6 : 5}. Delivery and warranty`);
-  w.bullets(s.deliveryWarranty);
-
-  // 7. Terms
-  w.heading(`${h ? 7 : 6}. Terms and conditions`);
-  w.bullets(s.terms, { numbered: true });
-  w.y += 6;
-  w.signatures(s.company);
-
-  if (internal) {
-    w.doc.addPage();
-    w.y = PAGE.top;
-    w.heading('Internal: BOQ with prices');
-    // Cost and FINAL selling figures per line (selling = after the line's category addition and
-    // discount - the same stored values the BOQ tab, the export and the price summary show), so the
-    // selling column adds up to the net price below.
-    const lineSelling = (d.boqLines || []).some(l => typeof l.lineSellingTotal === 'number');
+  const terms = od.paymentTerms || s.paymentTerms;
+  w.para(`Payment terms: ${od.smallDeal ? terms.small : terms.standard} Prices are in Egyptian pounds and valid until ${dateText(d.validUntil)}. ${s.priceNote}`);
+  // Developer Note Rev 01, M4: the O&M (annual service) section - a SEPARATE annual fee under the EPC
+  // price, never added into the EPC net above.
+  const om = od.omOffer;
+  if (om) {
+    w.subheading(`O&M (annual service) - ${om.tier.charAt(0).toUpperCase()}${om.tier.slice(1)}, ${om.termYears} year${om.termYears > 1 ? 's' : ''}, optional`);
     w.table(
-      lineSelling
-        ? [{ header: '#', width: 0.04 }, { header: 'Component', width: 0.15 }, { header: 'Description', width: 0.16 }, { header: 'Qty', width: 0.07, align: 'right' }, { header: 'Unit cost', width: 0.09, align: 'right' }, { header: 'Line cost', width: 0.11, align: 'right' }, { header: 'Final line total', width: 0.12, align: 'right' }, { header: 'After cat. addition', width: 0.12, align: 'right' }, { header: 'After discount', width: 0.14, align: 'right' }]
-        : [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit cost', width: 0.14, align: 'right' }, { header: 'Line cost', width: 0.16, align: 'right' }],
-      (d.boqLines || [])
-        .map(l => {
-          const row = [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
-          return lineSelling ? [...row, egp2(finalLineTotalOf(l)), egp2(lineAfterCategoryAddition(l)), egp2(l.lineSellingTotal)] : row;
-        })
-        .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), egp2((d.boqLines || []).reduce((t, l) => t + (finalLineTotalOf(l) || 0), 0)), egp2((d.boqLines || []).reduce((t, l) => t + (lineAfterCategoryAddition(l) || 0), 0)), egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
-      { boldRows: [(d.boqLines || []).length], size: lineSelling ? 7 : 8 }
+      [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
+      [
+        [`Yearly fee, excl. VAT (${om.kwp} kWp x EGP ${egp(om.ratePerKwpYear)} per kWp a year${om.minimumFeeApplied ? '; minimum annual fee applies' : ''})`, egp(om.yearlyFee)],
+        [`Contract value over ${om.termYears} year${om.termYears > 1 ? 's' : ''}`, egp(om.contractValue)],
+      ]
     );
-    w.heading('Internal: pricing stack');
-    w.table(
-      [{ header: 'Line', width: 0.55 }, { header: 'Rate', width: 0.15, align: 'right' }, { header: 'EGP', width: 0.3, align: 'right' }],
-      // Config v13 order (GP, Bonus and EBITDA Pricing): GP = net - COGS; the bonus and the incentive
-      // are a % of GP (v13) or of the markup pool (a revision priced with the v12 method); EBITDA =
-      // GP - overhead - contingency - bonus - incentive. INTERNAL copy only - the customer copy shows
-      // the net, VAT and final price and nothing of this.
-      (() => {
-        const basis = p.pricingMethod === 'gp' ? 'of GP' : 'of the markup pool';
-        return [
-          ['COGS (BOQ)', '', egp(p.cogs)],
-          ['Gross profit (net - COGS)', pct(p.grossProfitPct), egp(p.grossProfit)],
-          [`Sales bonus (${basis})`, pct(p.salesBonusPct), egp(p.salesBonusAmt)],
-          [`Engineering incentive (${basis})`, pct(p.engineeringIncentivePct), egp(p.engineeringIncentiveAmt)],
-          ['Overhead (of COGS)', pct(p.overheadPct), egp(p.overheadAmt)],
-          ['Contingency (of COGS)', pct(p.contingencyPct), egp(p.contingencyAmt)],
-          ['EBITDA (% of net)', pct(p.ebitdaPctOfNet), egp(p.ebitda)],
-          ['EBITDA (% of GP)', pct(p.ebitdaPctOfGp), ''],
-          ['Category addition (in the price)', pct(p.categoryAdditionPct), egp(p.categoryAdditionAmt)],
-          ['Discount (in the price)', pct(p.discountPct), egp(p.discountAmt ? -p.discountAmt : 0)],
-          ['Net price, excl. VAT', '', egp(p.netExclVat)],
-          ['VAT', pct(p.vatPct), egp(p.vatAmt)],
-          ['Final price, incl. VAT', '', egp(p.grossInclVat)],
-        ];
-      })(),
-      { boldRows: [1, 6, 10, 12] }
-    );
-    w.heading('Internal: approval log');
-    w.table(
-      [{ header: 'Stage', width: 0.3 }, { header: 'Status', width: 0.14 }, { header: 'By', width: 0.22 }, { header: 'Date', width: 0.16 }, { header: 'Note', width: 0.18 }],
-      (d.approvals || []).map(a => [a.stage, a.status, a.by || '-', a.at ? dateText(a.at) : '-', a.note || ''])
-    );
-    if (d.releaseOverride) w.para(`Release override: ${d.releaseOverride}`, { color: '#b42318' });
+    w.para('The O&M fee is separate from the system price above and is not included in it.', { size: 8.5, italic: true, color: '#555' });
   }
 }
 
-module.exports = { renderProposalPdf, scopeRows };
+/** Internal copy: the priced BOQ and the pricing stack of ONE option. */
+function writeInternalOption(w, od, label) {
+  const p = od.pricing;
+  w.doc.addPage();
+  w.y = PAGE.top;
+  w.heading(`Internal: ${label}BOQ with prices`);
+  // Cost and FINAL selling figures per line (selling = after the line's category addition and
+  // discount - the same stored values the BOQ tab, the export and the price summary show), so the
+  // selling column adds up to the net price below.
+  const lineSelling = (od.boqLines || []).some(l => typeof l.lineSellingTotal === 'number');
+  w.table(
+    lineSelling
+      ? [{ header: '#', width: 0.04 }, { header: 'Component', width: 0.15 }, { header: 'Description', width: 0.16 }, { header: 'Qty', width: 0.07, align: 'right' }, { header: 'Unit cost', width: 0.09, align: 'right' }, { header: 'Line cost', width: 0.11, align: 'right' }, { header: 'Final line total', width: 0.12, align: 'right' }, { header: 'After cat. addition', width: 0.12, align: 'right' }, { header: 'After discount', width: 0.14, align: 'right' }]
+      : [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit cost', width: 0.14, align: 'right' }, { header: 'Line cost', width: 0.16, align: 'right' }],
+    (od.boqLines || [])
+      .map(l => {
+        const row = [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
+        return lineSelling ? [...row, egp2(finalLineTotalOf(l)), egp2(lineAfterCategoryAddition(l)), egp2(l.lineSellingTotal)] : row;
+      })
+      .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), egp2((od.boqLines || []).reduce((t, l) => t + (finalLineTotalOf(l) || 0), 0)), egp2((od.boqLines || []).reduce((t, l) => t + (lineAfterCategoryAddition(l) || 0), 0)), egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
+    { boldRows: [(od.boqLines || []).length], size: lineSelling ? 7 : 8 }
+  );
+  w.heading(`Internal: ${label}pricing stack`);
+  w.table(
+    [{ header: 'Line', width: 0.55 }, { header: 'Rate', width: 0.15, align: 'right' }, { header: 'EGP', width: 0.3, align: 'right' }],
+    // Config v13 order (GP, Bonus and EBITDA Pricing): GP = net - COGS; the bonus and the incentive
+    // are a % of GP (v13) or of the markup pool (a revision priced with the v12 method); EBITDA =
+    // GP - overhead - contingency - bonus - incentive. INTERNAL copy only - the customer copy shows
+    // the net, VAT and final price and nothing of this.
+    (() => {
+      const basis = p.pricingMethod === 'gp' ? 'of GP' : 'of the markup pool';
+      return [
+        ['COGS (BOQ)', '', egp(p.cogs)],
+        ['Gross profit (net - COGS)', pct(p.grossProfitPct), egp(p.grossProfit)],
+        [`Sales bonus (${basis})`, pct(p.salesBonusPct), egp(p.salesBonusAmt)],
+        [`Engineering incentive (${basis})`, pct(p.engineeringIncentivePct), egp(p.engineeringIncentiveAmt)],
+        ['Overhead (of COGS)', pct(p.overheadPct), egp(p.overheadAmt)],
+        ['Contingency (of COGS)', pct(p.contingencyPct), egp(p.contingencyAmt)],
+        ['EBITDA (% of net)', pct(p.ebitdaPctOfNet), egp(p.ebitda)],
+        ['EBITDA (% of GP)', pct(p.ebitdaPctOfGp), ''],
+        ['Category addition (in the price)', pct(p.categoryAdditionPct), egp(p.categoryAdditionAmt)],
+        ['Discount (in the price)', pct(p.discountPct), egp(p.discountAmt ? -p.discountAmt : 0)],
+        ['Net price, excl. VAT', '', egp(p.netExclVat)],
+        ['VAT', pct(p.vatPct), egp(p.vatAmt)],
+        ['Final price, incl. VAT', '', egp(p.grossInclVat)],
+      ];
+    })(),
+    { boldRows: [1, 6, 10, 12] }
+  );
+  if (od.approvalTier) w.para(`Approval tier for this option alone: ${od.approvalTier.tier}${od.approvalTier.reasons?.length ? ` (${od.approvalTier.reasons.join('; ')})` : ''}.`, { size: 8.5 });
+}
+
+// Developer Note Rev 01, M10: the O&M proposal (omProposalPdf.js) prints on the same letterhead.
+module.exports = { renderProposalPdf, scopeRows, Writer, frame, egpText, dateText, PAGE };

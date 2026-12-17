@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import { Alert, Button, Tabs } from "@mantine/core";
+import { Alert, Badge, Button, Group, SegmentedControl, Tabs, Text } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
+import { notifyError } from "@/utils/helpers/notifiers";
+import errorMessage from "@/utils/helpers/error-message";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
@@ -24,6 +26,12 @@ import ProjectLifecycleActions, { ArchivedBanner } from "./_components/project-l
 import PricingTab from "./_components/pricing-tab";
 import { PricingConfigView } from "../../pricing-config";
 import OptionSwitcher from "./_components/option-switcher";
+import { OmContractsPanel } from "./_components/om-project-panels";
+import { OptionViewContext } from "../../_shared/optionView";
+
+// Developer Note Rev 01, P2: the tabs that read/write ONE option (the rest - Overview, Approvals,
+// Proposal - work on the whole option set).
+const OPTION_SCOPED_TABS = ["engineering", "boq", "pricing", "pricing-config", "feasibility"];
 
 export type RevisionLoaded = CommercialRevision | null;
 
@@ -34,7 +42,7 @@ export default function CommercialProjectDetail() {
   const roles = systems?.COMMERCIAL?.role ? [systems.COMMERCIAL.role as CommercialRole] : [];
   const catLabel = categoryLabel(translate);
   // ?tab=approvals (the Approval Tasks page opens a deal straight on its Approvals tab).
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<string | null>(searchParams.get("tab") || "overview");
   const [editOpen, setEditOpen] = useState(false);
 
@@ -60,13 +68,26 @@ export default function CommercialProjectDetail() {
     initialLoading: true,
   });
   const [revision, setRevision] = useState<RevisionLoaded>(null);
+  // Developer Note Rev 01, P2: the option being edited (?option=B keeps it across reloads / links).
+  // null = the option the server shows by default (the accepted option, else A).
+  const [optionKey, setOptionKey] = useState<string | null>(searchParams.get("option"));
 
-  function reload() {
+  /** An option set's revision is re-read through the revisions API, which shows the chosen option and adds per-option capacity / tier. */
+  async function loadOptionView(current: CommercialRevision | null, key: string | null) {
+    if (!current || !current.options || current.options.length <= 1) return current;
+    const res = await privateRequest({ url: `commercial/revisions/${current._id}`, params: key ? { option: key } : {}, language });
+    return res.data as CommercialRevision;
+  }
+
+  function reload(key: string | null = optionKey) {
     handleRequest(language, setLoading, setError, async () => {
       const res = await privateRequest({ url: `commercial/projects/${id}`, language });
       const p = res.data as CommercialProject;
+      const viewed = await loadOptionView((p.currentRevision as CommercialRevision) || null, key);
       setProject(p);
-      setRevision((p.currentRevision as CommercialRevision) || null);
+      setRevision(viewed);
+      // The option asked for may no longer exist (removed) - follow what the server actually shows.
+      if (key && viewed?.viewOptionKey && viewed.viewOptionKey !== key) setOptionKey(viewed.viewOptionKey);
     });
   }
 
@@ -75,14 +96,35 @@ export default function CommercialProjectDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  const [switching, setSwitching] = useState(false);
+  /** Switch the option being edited - only the revision is re-read (no full-page reload). */
+  async function selectOption(key: string) {
+    if (!revision || key === (optionKey || revision.viewOptionKey)) return;
+    setOptionKey(key);
+    const next = new URLSearchParams(searchParams);
+    next.set("option", key);
+    setSearchParams(next, { replace: true });
+    setSwitching(true);
+    try {
+      setRevision(await loadOptionView(revision, key));
+    } catch (e) {
+      notifyError({ language, message: errorMessage(e) });
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   useDocumentTitle(`${project?.projectCode || translate("Project", "مشروع")} | Reservia Deal Engine`);
 
   if (error) {
-    return <ErrorSection errorTitle={translate("Error loading the project", "خطأ في تحميل المشروع")} errorMessage={error} button={{ text: translate("Try again", "حاول مرة أخرى"), onClick: reload }} />;
+    return <ErrorSection errorTitle={translate("Error loading the project", "خطأ في تحميل المشروع")} errorMessage={error} button={{ text: translate("Try again", "حاول مرة أخرى"), onClick: () => reload() }} />;
   }
   if (loading || !project) return <LoadingSection className="h-screen" />;
 
   const isDraft = revision?.status === "Draft";
+  const hasOptions = !!revision?.options && revision.options.length > 1;
+  const viewKey = hasOptions ? optionKey || revision?.viewOptionKey || revision?.options?.[0]?.key || "A" : null;
+  const viewed = hasOptions ? revision?.options?.find((o) => o.key === viewKey) : null;
 
   return (
     <AdminLayoutBox
@@ -96,7 +138,7 @@ export default function CommercialProjectDetail() {
               {translate("Edit Project", "تعديل المشروع")}
             </Button>
             {/* 2 Dec 2026: archive / restore / delete - the MD only (the API enforces it too). */}
-            {roles.includes("md") && <ProjectLifecycleActions project={project} onChanged={reload} />}
+            {roles.includes("md") && <ProjectLifecycleActions project={project} onChanged={() => reload()} />}
           </div>
         ),
       }}
@@ -134,8 +176,24 @@ export default function CommercialProjectDetail() {
           </div>
         </Alert>
       )}
+      <OptionViewContext.Provider value={viewKey}>
       {revision && !project.archived && (
-        <OptionSwitcher project={project} revision={revision} canManage={canEditFully(widestLevel(PROJECT_TAB_MATRIX.proposal, roles))} onChanged={reload} />
+        <OptionSwitcher project={project} revision={revision} canManage={canEditFully(widestLevel(PROJECT_TAB_MATRIX.proposal, roles))} onChanged={() => reload()} viewKey={viewKey} onSelect={selectOption} />
+      )}
+      {/* Developer Note Rev 01, M5: "Add O&M contract" on a Won project; the project's O&M contracts. */}
+      <OmContractsPanel project={project} canAdd={roles.some((r) => r === "md" || r === "commercial_director" || r === "bdm")} />
+      {hasOptions && (
+        // P2: A | B | C above the Engineering Input, BOQ, Pricing and Feasibility tabs.
+        <Group gap="sm" mb="xs" data-testid="option-pills">
+          <Text size="sm" fw={500}>{translate("Option", "الخيار")}</Text>
+          <SegmentedControl
+            size="xs"
+            disabled={switching}
+            value={viewKey || undefined}
+            onChange={selectOption}
+            data={(revision?.options || []).map((o) => ({ value: o.key, label: `${o.key}${o.isRecommended ? " ★" : ""}` }))}
+          />
+        </Group>
       )}
       <Tabs value={tab} onChange={setTab} keepMounted={false}>
         <Tabs.List>
@@ -148,20 +206,34 @@ export default function CommercialProjectDetail() {
           {showApprovals && <Tabs.Tab value="approvals" disabled={!revision}>{translate("Approvals", "الموافقات")}</Tabs.Tab>}
           {showProposal && <Tabs.Tab value="proposal" disabled={!revision}>{translate("Proposal", "العرض")}</Tabs.Tab>}
         </Tabs.List>
+        {hasOptions && viewed && tab && OPTION_SCOPED_TABS.includes(tab) && (
+          // P2: on every option tab - saves, recalculations and overrides apply to this option only.
+          <Alert color="blue" variant="light" mt="sm" py={6} data-testid="editing-option-label">
+            <Group gap={6}>
+              <Badge variant="filled">{translate(`Editing option ${viewed.key}`, `تعديل الخيار ${viewed.key}`)}</Badge>
+              <Text size="sm">
+                {viewed.name}
+                {viewed.isRecommended ? ` (${translate("Recommended", "موصى به")})` : ""} -{" "}
+                {translate("saves, recalculations and overrides apply to this option only.", "الحفظ وإعادة الحساب والتعديلات تنطبق على هذا الخيار فقط.")}
+              </Text>
+            </Group>
+          </Alert>
+        )}
 
-        <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} onChanged={reload} onEdit={() => setEditOpen(true)} /></Tabs.Panel>
-        {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} onSaved={reload} /></Tabs.Panel>}
-        {showBoq && <Tabs.Panel value="boq" pt="md">{revision && <BoqTab project={project} revision={revision} onChanged={reload} />}</Tabs.Panel>}
+        <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} onChanged={() => reload()} onEdit={() => setEditOpen(true)} /></Tabs.Panel>
+        {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} onSaved={() => reload()} /></Tabs.Panel>}
+        {showBoq && <Tabs.Panel value="boq" pt="md">{revision && <BoqTab project={project} revision={revision} onChanged={() => reload()} />}</Tabs.Panel>}
         {showPricing && <Tabs.Panel value="pricing" pt="md">{revision && <PricingTab project={project} revision={revision} />}</Tabs.Panel>}
         {showPricingConfig && (
           <Tabs.Panel value="pricing-config" pt="md">
-            <PricingConfigView project={{ id: project._id, revision: revision ? { _id: revision._id, engineeringInput: revision.engineeringInput as Record<string, unknown> | null } : null, onRepriced: reload }} />
+            <PricingConfigView project={{ id: project._id, revision: revision ? { _id: revision._id, engineeringInput: revision.engineeringInput as Record<string, unknown> | null } : null, onRepriced: () => reload() }} />
           </Tabs.Panel>
         )}
         {showFeasibility && <Tabs.Panel value="feasibility" pt="md">{revision && <FeasibilityTab project={project} revision={revision} />}</Tabs.Panel>}
-        {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision && <ApprovalsTab revision={revision} onChanged={reload} />}</Tabs.Panel>}
+        {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision && <ApprovalsTab revision={revision} onChanged={() => reload()} />}</Tabs.Panel>}
         {showProposal && <Tabs.Panel value="proposal" pt="md">{revision && <ProposalTab project={project} revision={revision} />}</Tabs.Panel>}
       </Tabs>
+      </OptionViewContext.Provider>
 
       <CreateProjectModal opened={editOpen} project={project} onClose={() => setEditOpen(false)} onSaved={() => reload()} />
     </AdminLayoutBox>

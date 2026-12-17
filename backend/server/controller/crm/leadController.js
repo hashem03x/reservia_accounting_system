@@ -9,6 +9,7 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const { STAGES } = require('../../utils/crm/stageRules');
 const { SYSTEM_TYPES } = require('../../utils/crm/constants');
+const { suggestSize } = require('../../utils/crm/leadSize');
 
 // 30 Nov 2026 developer requirements, Part B2 - "assigned" is matched by login: a Sales Engineer edits
 // only the leads they handle (`owner`, "Handled by") but views every lead; a Technical Engineer sees
@@ -181,6 +182,32 @@ exports.archiveLead = asyncHandler(async (req, res) => {
 exports.restoreLead = asyncHandler(async (req, res) => {
   const lead = await leadService.setLeadArchived(req.params.id, false, { userId: req.user._id });
   res.status(200).json(apiResponse('Lead restored successfully', true, lead));
+});
+
+// POST /leads/:id/comments - Developer Note Rev 01, L1.
+exports.addComment = asyncHandler(async (req, res) => {
+  const comment = await leadService.addComment(req.params.id, req.body.body, { userId: req.user._id });
+  res.status(201).json(apiResponse('Comment added', true, comment));
+});
+
+// GET /leads/customer-search?keyword= - Developer Note Rev 01, M3: existing customers and their
+// Deal Engine projects (code, name, deal number, kWp estimate, outcome) - no prices.
+exports.searchCustomersWithProjects = asyncHandler(async (req, res) => {
+  // eslint-disable-next-line global-require
+  const sharedCustomers = require('../../services/customer/sharedCustomerService');
+  // eslint-disable-next-line global-require
+  const CommercialProject = require('../../models/commercial/commercialProjectModel');
+  const customers = await sharedCustomers.searchCustomers(req.query.keyword, 10);
+  const projects = customers.length
+    ? await CommercialProject.find({ customer: { $in: customers.map(c => c._id) }, archived: { $ne: true } }).select('customer projectCode name dealNumber category outcome estimatedKwp').sort({ createdAt: -1 }).lean()
+    : [];
+  res.status(200).json(apiResponse('Customers', true, customers.map(c => ({ ...c, projects: projects.filter(p => String(p.customer) === String(c._id)) }))));
+});
+
+// POST /leads/size-suggestion - Developer Note Rev 01, L3: the configurator rules (utils/crm/leadSize.js).
+exports.suggestLeadSize = asyncHandler(async (req, res) => {
+  const { segment, monthlyBillEgp, monthlyKwh, pumpHp } = req.body || {};
+  res.status(200).json(apiResponse('Size suggestion', true, suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp })));
 });
 
 exports.recordActivity = asyncHandler(async (req, res) => {

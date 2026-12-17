@@ -63,15 +63,20 @@ function fingerprintsOf(r) {
  */
 function fingerprints(revision) {
   const r = typeof revision.toObject === 'function' ? revision.toObject() : revision;
-  if (r.options && r.options.length > 1) {
-    const perOption = r.options.map(fingerprintsOf);
+  // Developer Note Rev 01, P2: a loaded revision's options as they are NOW (the option the top level
+  // holds is read from the top level - revisionOptions.js#getOptions), so an edit to any option,
+  // made through any write path, changes the fingerprint before it is saved.
+  // eslint-disable-next-line global-require
+  const options = r.options && r.options.length ? require('../../services/commercial/revisionOptions').getOptions(revision) : null;
+  if (options && options.length > 1) {
+    const perOption = options.map(fingerprintsOf);
     return {
       technical: hash(perOption.map(f => f.technical)),
       customer: hash(perOption.map(f => f.customer)),
       commercial: hash(perOption.map(f => f.commercial)),
     };
   }
-  return fingerprintsOf(r.options && r.options.length === 1 ? r.options[0] : r);
+  return fingerprintsOf(options && options.length === 1 ? options[0] : r);
 }
 
 /** Which fingerprint changed between two calculations ({technical, customer, commercial} booleans). */

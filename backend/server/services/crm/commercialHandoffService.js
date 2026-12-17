@@ -3,6 +3,7 @@
 const ApiError = require('../../utils/apiError');
 const Lead = require('../../models/crm/leadModel');
 const Activity = require('../../models/crm/activityModel');
+const { OM_DEAL_TYPES } = require('../../utils/crm/leadSize');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const CommercialProposal = require('../../models/commercial/commercialProposalModel');
@@ -168,6 +169,15 @@ async function wonReadiness(project) {
 
 /** Lead-side entry point for leadService.js#changeStage - null (and a no-op) when the lead has no linked deal at all, since W1-W3 only apply once a deal exists. */
 async function wonGateBlockerFor(lead) {
+  // Developer Note Rev 01, M1/M11: an O&M contract / service call lead is Won through its O&M record.
+  if (OM_DEAL_TYPES.includes(lead.dealType)) {
+    // eslint-disable-next-line global-require
+    const OmContract = require('../../models/commercial/commercialOmContractModel');
+    const contract = await OmContract.findOne({ crmLead: lead._id }).select('status dealNumber').lean();
+    if (!contract) return 'the O&M record for this lead does not exist yet - move the lead to Request Proposal first.';
+    if (!['Issued', 'Won'].includes(contract.status)) return `the O&M contract ${contract.dealNumber} is ${contract.status} - approve and issue it on the Deal Engine, then mark the lead Won.`;
+    return null;
+  }
   const project = await findLinkedProject(lead);
   if (!project) return null;
   // 2 Dec 2026: an archived deal is frozen (services/commercial/projectLifecycleService.js).
@@ -365,6 +375,9 @@ async function applyOutcome(project, event, lead) {
 async function syncLeadEvent(leadId, event, { userId = null, trigger = 'stage_change' } = {}) {
   const lead = await Lead.findById(leadId);
   if (!lead) throw new ApiError('Lead not found.', 404);
+  // Developer Note Rev 01, M1: "O&M contract" and "Service call" leads never open a solar project -
+  // they open (and then win / lose) an O&M record.
+  if (OM_DEAL_TYPES.includes(lead.dealType)) return syncOmLeadEvent(lead, event, { userId });
 
   let project = null;
   // 2 Dec 2026: an archived deal is frozen - no CRM event changes it (nor creates a second deal for the
@@ -421,6 +434,38 @@ async function syncLeadEvent(leadId, event, { userId = null, trigger = 'stage_ch
     console.error(`[CRM->Deal Engine] ${event} sync failed for lead ${lead.refCode}: ${err.message}`);
     await markLead(lead, project, { event, ok: false, error: message, userId, note: `Deal Engine sync (${event}) failed: ${message} Retry from this lead once fixed.` }).catch(() => {});
     await recordEvent({ lead, project, event, status: 'failed', error: message, trigger, userId });
+    return { ok: false, error: message };
+  }
+}
+
+/** M1 / M11: the O&M side of a CRM stage change. Never throws (same convention as the solar handoff). */
+async function syncOmLeadEvent(lead, event, { userId = null } = {}) {
+  // eslint-disable-next-line global-require
+  const omContractService = require('../commercial/omContractService');
+  // eslint-disable-next-line global-require
+  const OmContract = require('../../models/commercial/commercialOmContractModel');
+  const note = body => Activity.create({ lead: lead._id, type: 'system', body, author: userId || null });
+  try {
+    if (event === 'proposal') {
+      const { contract, created } = await omContractService.createFromLead(lead, { userId });
+      if (created) await note(`O&M record opened in the Deal Engine: ${contract.dealNumber} (${contract.code}, category O&M Services) - no solar project.${contract.conditionSurvey.required ? ' The system was not built by Reservia: a condition survey is required before pricing.' : ''}`);
+      return { ok: true, created, omContract: contract };
+    }
+    const contract = await OmContract.findOne({ crmLead: lead._id });
+    if (!contract) return { ok: true, skipped: true };
+    const actor = { user: { _id: userId }, roles: ['md'] }; // the CRM move itself was already authorized by the stage rules
+    if (event === 'won' && contract.status === 'Issued') {
+      await omContractService.markWon(contract._id, {}, actor);
+      await note(`O&M contract ${contract.dealNumber} marked Won - service contract created.`);
+    } else if (event === 'lost' && !['Won', 'Lost'].includes(contract.status)) {
+      await omContractService.markLost(contract._id, { reason: lead.lostReason || 'Lost in the CRM' }, actor);
+      await note(`O&M contract ${contract.dealNumber} marked Lost.`);
+    }
+    return { ok: true, omContract: contract };
+  } catch (err) {
+    const message = safeError(err);
+    console.error(`[CRM->O&M] ${event} failed for lead ${lead.refCode}: ${err.message}`);
+    await note(`O&M record (${event}) not updated: ${message}`).catch(() => {});
     return { ok: false, error: message };
   }
 }

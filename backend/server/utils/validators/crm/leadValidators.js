@@ -5,6 +5,29 @@ const { FORM_SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, SOURCES, GOVERNORAT
 const { STAGES } = require('../../crm/stageRules');
 const { toDateOnly } = require('../../crm/businessDate');
 const { EGYPT_REGIONS } = require('../../commercial/regions');
+const { DEAL_TYPES, sizeError } = require('../../crm/leadSize');
+const { COMMENT_MAX_LENGTH } = require('../../crm/constants');
+
+// Developer Note Rev 01, Part C. L2/L6: the size is required on New Lead and the message names the
+// field ("Approx. system size (kWp)", or "Installed system size (kWp)" for an O&M contract lead).
+// On an edit it may be left out, but never cleared. L1: Comments - internal, up to 1,000 characters.
+const sizeCheck = ({ required }) =>
+  check('systemSizeKwp').custom((value, { req }) => {
+    const message = sizeError(value, { dealType: req.body.dealType || req.leadDealType || 'new_system', required });
+    if (message) throw new Error(message);
+    return true;
+  });
+const dealTypeCheck = () => check('dealType').optional({ nullable: true }).isIn(DEAL_TYPES).withMessage('Deal type must be New system, O&M contract, Expansion or Service call.');
+// M2 / M3: the O&M lead's installed system and the existing customer / project it links to.
+const omChecks = () => [
+  check('omInverterBrand').optional({ nullable: true }).isString().trim().isLength({ max: 100 }),
+  check('omCommissioningYear').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1990, max: 2100 }).withMessage('Commissioning year must be a year.'),
+  check('omBuiltByReservia').optional({ nullable: true }).isBoolean().withMessage('"Built by Reservia" must be yes or no.'),
+  check('customer').optional({ nullable: true, checkFalsy: true }).isMongoId().withMessage('Invalid customer id'),
+  check('omProject').optional({ nullable: true, checkFalsy: true }).isMongoId().withMessage('Invalid project id'),
+];
+const commentsCheck = (field = 'comments') =>
+  check(field).optional({ nullable: true }).isString().withMessage('Comments must be text.').trim().isLength({ max: COMMENT_MAX_LENGTH }).withMessage(`Comments can be at most ${COMMENT_MAX_LENGTH} characters.`);
 
 exports.createLeadValidator = [
   check('phone')
@@ -38,7 +61,10 @@ exports.createLeadValidator = [
   check('source').if((value, { req }) => req.body.channel === 'whatsapp').optional({ nullable: true }).isIn(SOURCES).withMessage('Invalid source'),
   check('partnerName').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),
   check('monthlyBillEgp').optional({ nullable: true }).isFloat({ min: 0 }),
-  check('systemSizeKwp').optional({ nullable: true }).isFloat({ min: 0 }),
+  dealTypeCheck(),
+  sizeCheck({ required: true }),
+  commentsCheck(),
+  ...omChecks(),
   check('valueEgp').optional({ nullable: true }).isFloat({ min: 0 }),
   check('owner').optional({ nullable: true }).isMongoId().withMessage('Invalid owner id'),
   check('email').optional({ nullable: true, checkFalsy: true }).isEmail().withMessage('Enter a valid email address.').isLength({ max: 200 }),
@@ -103,8 +129,27 @@ exports.updateLeadDetailsValidator = [
   check('segment').optional({ nullable: true }).isIn(FORM_SEGMENTS).withMessage('Invalid segment'),
   check('systemType').optional({ nullable: true }).isIn(SYSTEM_TYPES).withMessage('System type must be On-Grid, Off-Grid or Hybrid.'),
   check('monthlyBillEgp').optional({ nullable: true }).isFloat({ min: 0 }),
-  check('systemSizeKwp').optional({ nullable: true }).isFloat({ min: 0 }),
+  dealTypeCheck(),
+  sizeCheck({ required: false }),
+  commentsCheck(),
+  ...omChecks(),
   check('partnerName').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),
+  validatorMiddleware,
+];
+
+// POST /leads/:id/comments - Developer Note Rev 01, L1.
+exports.addCommentValidator = [
+  check('id').isMongoId().withMessage('Invalid lead id'),
+  check('body').isString().withMessage('Write the comment.').trim().notEmpty().withMessage('Write the comment.').isLength({ max: COMMENT_MAX_LENGTH }).withMessage(`A comment can be at most ${COMMENT_MAX_LENGTH} characters.`),
+  validatorMiddleware,
+];
+
+// POST /leads/size-suggestion - Developer Note Rev 01, L3 (a suggestion only; nothing is saved).
+exports.sizeSuggestionValidator = [
+  check('segment').optional({ nullable: true }).isString().isLength({ max: 40 }),
+  check('monthlyBillEgp').optional({ nullable: true, checkFalsy: true }).isFloat({ min: 0, max: 1_000_000_000 }).withMessage('Monthly bill must be a number.'),
+  check('monthlyKwh').optional({ nullable: true, checkFalsy: true }).isFloat({ min: 0, max: 1_000_000_000 }).withMessage('Monthly kWh must be a number.'),
+  check('pumpHp').optional({ nullable: true, checkFalsy: true }).isFloat({ min: 0, max: 100_000 }).withMessage('Pump horsepower must be a number.'),
   validatorMiddleware,
 ];
 

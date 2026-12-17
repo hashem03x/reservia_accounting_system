@@ -111,6 +111,18 @@ export default function CommercialDashboardPage() {
         )}
       </div>
 
+      {/* Developer Note Rev 01, M12: recurring O&M revenue - separate from the EPC figures above (never counted in them). */}
+      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="om-revenue">
+        <KpiCard label={translate("O&M contracts (active / won)", "عقود التشغيل (سارية / فائزة)")} value={`${data?.omRevenue?.activeContracts ?? 0} / ${data?.omRevenue?.wonContracts ?? 0}`} loading={loading} />
+        <KpiCard label={translate("O&M pipeline (open)", "عقود تشغيل قيد التفاوض")} value={data?.omRevenue?.openPipeline ?? 0} loading={loading} />
+        {showMoney && (
+          <>
+            <KpiCard label={translate("Recurring O&M revenue a year", "إيراد التشغيل المتكرر سنوياً")} value={formatAmount(data?.omRevenue?.annualRecurringRevenueEgp, "EGP")} loading={loading} />
+            <KpiCard label={translate("O&M contract value (won)", "قيمة عقود التشغيل (الفائزة)")} value={formatAmount(data?.omRevenue?.totalContractValueEgp, "EGP")} loading={loading} />
+          </>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard title={translate("Projects by Category", "المشاريع حسب الفئة")}>
           {loading ? (

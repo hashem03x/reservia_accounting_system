@@ -3,11 +3,14 @@ const authController = require('../../controller/user/authController');
 const { requireCommercialAccess, requireCommercialRole } = require('../../middleware/commercialAccess');
 const revisionController = require('../../controller/commercial/revisionController');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
+const commercialOptionScope = require('../../middleware/commercialOptionScope');
 
 // Mounted at /api/v1/commercial/revisions.
 const router = express.Router();
 
 router.use(authController.protect, requireCommercialAccess);
+// Developer Note Rev 01, P2: ?option=B scopes every revision read/write below to that option.
+router.use(commercialOptionScope);
 
 router.get('/:id', revisionController.getRevision);
 router.get('/:id/boq-export', revisionController.exportBoq);
@@ -38,5 +41,10 @@ router.patch('/:id/options/:key', requireActiveProject('revision'), revisionCont
 router.patch('/:id/options/:key/recommend', requireActiveProject('revision'), revisionController.setRecommendedOption);
 router.patch('/:id/options/:key/recompute', requireActiveProject('revision'), revisionController.recomputeOption);
 router.delete('/:id/options/:key', requireActiveProject('revision'), revisionController.removeOption);
+// Developer Note Rev 01, P1: "Include in proposal" per option.
+router.patch('/:id/options/:key/include', requireActiveProject('revision'), revisionController.setOptionIncludeInProposal);
+// Developer Note Rev 01, M4: the BOQ's "O&M (annual service)" section of the edited option.
+router.get('/:id/om-section', revisionController.getOmSection);
+router.patch('/:id/om-section', requireActiveProject('revision'), revisionController.setOmSection);
 
 module.exports = router;

@@ -10,6 +10,8 @@ const {
   reassignLeadValidator,
   updateLeadDetailsValidator,
   recordActivityValidator,
+  addCommentValidator,
+  sizeSuggestionValidator,
 } = require('../../utils/validators/crm/leadValidators');
 const leadAttachmentRoute = require('./leadAttachmentRoute');
 
@@ -39,6 +41,11 @@ router.get('/export', requireCrmRole('md', 'admin', 'bdm', 'marketing'), leadCon
 // technical can view but never create or import a lead.
 const CRM_LEAD_WRITE_ROLES = ['md', 'admin', 'sales', 'bdm', 'commercial_director', 'marketing'];
 
+// Developer Note Rev 01, L3: the New Lead form's size helper - a suggestion only, nothing is saved.
+router.post('/size-suggestion', sizeSuggestionValidator, leadController.suggestLeadSize);
+// Developer Note Rev 01, M3: an O&M lead links to an EXISTING customer (name, phone or customer number) and its projects.
+router.get('/customer-search', leadController.searchCustomersWithProjects);
+
 router.route('/').get(leadController.getLeads).post(requireCrmRole(...CRM_LEAD_WRITE_ROLES), createLeadValidator, leadController.createLead);
 
 router.get('/:id', leadIdValidator, leadController.getLeadById);
@@ -51,6 +58,8 @@ router.patch('/:id/stage', changeStageValidator, leadController.changeStage);
 router.patch('/:id/owner', requireCrmRole('admin', 'md', 'bdm', 'commercial_director', 'marketing'), reassignLeadValidator, leadController.reassignLead);
 router.patch('/:id/technical-assignee', requireCrmRole('admin', 'md', 'bdm', 'commercial_director', 'marketing'), leadIdValidator, leadController.assignTechnical);
 router.post('/:id/activities', recordActivityValidator, leadController.leadAccess('edit'), leadController.recordActivity);
+// Developer Note Rev 01, L1: a comment (internal, up to 1,000 characters) on the lead's timeline.
+router.post('/:id/comments', addCommentValidator, leadController.leadAccess('edit'), leadController.addComment);
 // QA finding B5 - CRM -> Commercial handoff: retry a failed sync (or re-send the identifiers), and
 // the per-lead sync history. Any CRM role that can move the lead's stage may retry its sync.
 router.post('/:id/commercial-sync', leadIdValidator, leadController.leadAccess('edit'), leadController.retryCommercialSync);

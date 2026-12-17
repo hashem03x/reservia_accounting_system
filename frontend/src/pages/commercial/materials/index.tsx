@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useDebounce } from "use-debounce";
+import { useSearchParams } from "react-router-dom";
 import { useDisclosure } from "@mantine/hooks";
 import { Badge, Button, Select, Table, TextInput, Checkbox } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
@@ -38,7 +39,9 @@ export default function CommercialMaterials() {
 
   const [activePage, setActivePage] = useState(1);
   const [category, setCategory] = useState("");
-  const [q, setQ] = useState("");
+  // P9 (Rev 01): an error's item link opens Materials already searched for that item (?q=).
+  const [searchParams] = useSearchParams();
+  const [q, setQ] = useState(() => searchParams.get("q") || "");
   const [debouncedQ] = useDebounce(q, 350);
   const [editing, setEditing] = useState<MaterialItem | null>(null);
   const [modalOpened, { open: openModal, close: closeModal }] = useDisclosure(false);

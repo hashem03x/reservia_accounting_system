@@ -84,6 +84,33 @@ test('customer proposal: the comparison table shows capacity/price/payback and h
 
   const internal = await renderAndCapture(data, 'internal');
   assert.ok(internal.includes('Option comparison - internal'), 'internal copy gets the GP/EBITDA breakdown section');
-  assert.ok(internal.includes('Gross profit %'), 'internal copy: GP% column header present');
+  // Developer Note Rev 01: the column reads "GP %" (the note's wording); the per-option pricing stack still says "Gross profit".
+  assert.ok(internal.includes('GP %'), 'internal copy: GP% column header present');
   assert.ok(internal.includes('EBITDA %'), 'internal copy: EBITDA% column header present');
+});
+
+// ------------------------------------------------------------------ Developer Note Rev 01, P1 (17 Dec 2026)
+
+test('P1: every option ticked "Include in proposal" gets its own section with scope and price; an unticked one is left out; the comparison has price per kWp and warranty', async () => {
+  const a = priceSimpleOption('A', 'Essential', false, 100000, 50);
+  const b = priceSimpleOption('B', 'Recommended', true, 150000, 70);
+  const c = { ...priceSimpleOption('C', 'Plus', false, 210000, 95), includeInProposal: false };
+  const revision = { revisionNumber: 1, options: [a, b, c], boqLines: a.boqLines, pricing: a.pricing, feasibility: null, engineeringResult: {}, engineeringInput: a.engineeringInput, stage1: {}, stage2: {}, md: {} };
+  const data = buildProposalData({ project: { category: 'On-Grid C&I', region: 'Cairo', country: 'Egypt', dealNumber: 'DEAL-4' }, revision, proposalNumber: 'P-4', issueDate: new Date(), settings: proposalSettings({}) });
+  assert.deepEqual(data.comparisonTable.map(r => r.key), ['A', 'B'], 'C is not ticked for the proposal');
+  assert.equal(data.comparisonTable[1].pricePerKwpExclVat, b.pricing.perKwpExclVat);
+  assert.ok(data.comparisonTable.every(r => r.warrantyHeadline), 'the warranty column comes from the proposal settings');
+  assert.ok(data.options.every(o => o.approvalTier && o.approvalTier.tier), 'each option carries its approval tier (internal copy)');
+
+  const customer = await renderAndCapture(data, 'customer');
+  assert.ok(customer.includes('Option A: Essential'), 'a section for option A');
+  assert.ok(customer.includes('Option B: Recommended (Recommended)'), 'a section for option B, marked Recommended');
+  assert.ok(!customer.includes('Option C'), 'the unticked option is not printed');
+  assert.ok(customer.includes('A.2 Scope of supply and installation') && customer.includes('B.2 Scope of supply and installation'), 'scope per option');
+  assert.ok(customer.includes('Price per kWp excl. VAT') && customer.includes('Warranty'), 'comparison columns');
+  for (const t of ['Gross profit', 'EBITDA', 'COGS', 'Approval tier', 'GP %']) assert.ok(!customer.includes(t), `customer copy: no "${t}"`);
+
+  const internal = await renderAndCapture(data, 'internal');
+  assert.ok(internal.includes('Approval tier'), 'internal comparison has the approval tier per option');
+  assert.ok(internal.includes('Internal: Option A (Essential) - BOQ with prices') && internal.includes('Internal: Option B (Recommended) - pricing stack'), 'internal BOQ and pricing stack per option');
 });

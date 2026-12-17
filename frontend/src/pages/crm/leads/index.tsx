@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isSizeMissing } from "../_shared/lead-size";
 import { useDebounce } from "use-debounce";
 import { useDisclosure } from "@mantine/hooks";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -204,7 +205,17 @@ export default function CrmLeads() {
                       </Table.Td>
                       <Table.Td className="whitespace-nowrap">{lead.phoneE164}</Table.Td>
                       <Table.Td className="whitespace-nowrap">{lead.segment}</Table.Td>
-                      <Table.Td className="whitespace-nowrap">{lead.systemType ? systemTypeLabel(translate)(lead.systemType) : "-"}</Table.Td>
+                      <Table.Td className="whitespace-nowrap">
+                        {lead.systemType ? systemTypeLabel(translate)(lead.systemType) : "-"}
+                        {/* Developer Note Rev 01, L4: arrived without a size - can not move past Contacted until one is entered. */}
+                        {isSizeMissing(lead) ? (
+                          <Badge color="red" variant="light" size="xs" className="ms-2" data-testid={`lead-size-missing-${lead._id}`}>
+                            {translate("Size missing", "الحجم غير محدد")}
+                          </Badge>
+                        ) : (
+                          <span className="ms-2 text-xs text-gray-500">{lead.systemSizeKwp} kWp</span>
+                        )}
+                      </Table.Td>
                       <Table.Td className="whitespace-nowrap">
                         <Badge color={stageBadgeColor(lead.stage)} variant="light">
                           {stageLabel(lead.stage)}

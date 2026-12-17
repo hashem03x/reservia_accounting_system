@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Button, Group, Menu, Modal, Table, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Menu, Modal, Select, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import { formatAmount } from "@/utils/helpers/format-amount";
@@ -13,24 +13,37 @@ import { CommercialProject, CommercialRevision, CommercialRevisionOption } from 
 // mark Recommended, remove, and - once a proposal is approved for issue - record which option the
 // customer accepted, which commercialHandoffService.js#wonReadiness then requires before Won).
 //
-// Scope note (see the implementation report): editing an individual option's own engineering
-// input/BOQ/pricing in place, inside the existing Engineering/BOQ/Pricing/Feasibility tabs, is a
-// fast-follow - those tabs still read the revision's legacy top-level fields today, which this
-// feature keeps mirrored to Option A. This panel is the full option-SET management surface
-// (creation, naming, Recommended, Won selection); per-option in-tab editing is not yet wired here.
+// Developer Note Rev 01 (17 Dec 2026): click a row (or the A | B | C pills above the tabs) to edit
+// that option in the Engineering Input / BOQ / Pricing / Feasibility tabs (P2); remove asks for
+// confirmation and is not offered for the Recommended, the accepted or the last option (P3 - the API
+// refuses them too); Capacity = design kWp (+ battery kWh for hybrid) (P4); "Set as Recommended" (P5);
+// "Include in proposal" per option - at least one, the Recommended one always (P1).
 
 const pct = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? `${Math.round(v * 1000) / 10}%` : "-");
+const num = (v: number) => (Math.round(v * 100) / 100).toLocaleString("en-US");
 
-function OptionRow({ option, currency, canManage, onRename, onRecommend, onRemove, removable }: {
+/** P4: "120 kWp" or "120 kWp + 200 kWh" (hybrid) - from the option's own stored result, "-" when absent (never estimated). */
+export function capacityLabel(option: CommercialRevisionOption) {
+  const kwp = option.capacity?.designKwp ?? option.pricing?.designKwp ?? null;
+  const kwh = option.capacity?.batteryKwh ?? null;
+  if (!(typeof kwp === "number" && kwp > 0) && !(typeof kwh === "number" && kwh > 0)) return "-";
+  const parts = [];
+  if (typeof kwp === "number" && kwp > 0) parts.push(`${num(kwp)} kWp`);
+  if (typeof kwh === "number" && kwh > 0) parts.push(`${num(kwh)} kWh`);
+  return parts.join(" + ");
+}
+
+function OptionRow({ option, currency, canManage, onRename, onRecommend, onRemove, removable, viewing, onSelect, onInclude, includeLocked }: {
   option: CommercialRevisionOption; currency: string; canManage: boolean;
   onRename: (key: string, name: string) => void; onRecommend: (key: string) => void; onRemove: (key: string) => void; removable: boolean;
+  viewing: boolean; onSelect?: (key: string) => void; onInclude: (key: string, include: boolean) => void; includeLocked: string | null;
 }) {
   const { translate } = useLanguage();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(option.name);
   const money = (v: number | null | undefined) => formatAmount(typeof v === "number" ? v : null, currency);
   return (
-    <Table.Tr data-testid={`option-row-${option.key}`}>
+    <Table.Tr data-testid={`option-row-${option.key}`} bg={viewing ? "var(--mantine-color-blue-light)" : undefined} onClick={() => onSelect?.(option.key)} className={onSelect ? "cursor-pointer" : ""}>
       <Table.Td>
         <Group gap={6} wrap="nowrap">
           <Badge variant="light" color="gray">{option.key}</Badge>
@@ -41,20 +54,36 @@ function OptionRow({ option, currency, canManage, onRename, onRecommend, onRemov
               onChange={(e) => setName(e.currentTarget.value)}
               onBlur={() => { setRenaming(false); if (name.trim() && name !== option.name) onRename(option.key, name.trim()); }}
               onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+              onClick={(e) => e.stopPropagation()}
               autoFocus
             />
           ) : (
-            <Text fw={500} size="sm" onClick={() => canManage && setRenaming(true)} className={canManage ? "cursor-pointer" : ""}>
+            <Text fw={500} size="sm">
               {option.name}
             </Text>
           )}
           {option.isRecommended && <Badge color="teal" variant="light">{translate("Recommended", "موصى به")}</Badge>}
+          {viewing && <Badge variant="outline" size="xs">{translate("Editing", "قيد التعديل")}</Badge>}
         </Group>
       </Table.Td>
-      <Table.Td className="text-right">{option.pricing?.designKwp ? `${option.pricing.designKwp} kWp` : "-"}</Table.Td>
+      <Table.Td className="text-right" data-testid={`option-capacity-${option.key}`}>{capacityLabel(option)}</Table.Td>
       <Table.Td className="text-right">{money(option.pricing?.netExclVat)}</Table.Td>
       <Table.Td className="text-right">{money(option.pricing?.grossInclVat)}</Table.Td>
       <Table.Td className="text-right">{pct(option.pricing?.grossProfitPct)}</Table.Td>
+      <Table.Td onClick={(e) => e.stopPropagation()}>
+        <Tooltip label={includeLocked || ""} disabled={!includeLocked} withinPortal>
+          <span>
+            <Checkbox
+              size="xs"
+              aria-label={translate(`Include option ${option.key} in proposal`, `تضمين الخيار ${option.key} في العرض`)}
+              data-testid={`option-include-${option.key}`}
+              checked={option.includeInProposal !== false}
+              disabled={!canManage || !!includeLocked}
+              onChange={(e) => onInclude(option.key, e.currentTarget.checked)}
+            />
+          </span>
+        </Tooltip>
+      </Table.Td>
       {canManage && (
         <Table.Td onClick={(e) => e.stopPropagation()}>
           <Menu position="bottom-end" withinPortal>
@@ -64,7 +93,7 @@ function OptionRow({ option, currency, canManage, onRename, onRecommend, onRemov
               </Button>
             </Menu.Target>
             <Menu.Dropdown>
-              {!option.isRecommended && <Menu.Item onClick={() => onRecommend(option.key)}>{translate("Mark Recommended", "تعيين كموصى به")}</Menu.Item>}
+              {!option.isRecommended && <Menu.Item onClick={() => onRecommend(option.key)}>{translate("Set as Recommended", "تعيين كموصى به")}</Menu.Item>}
               <Menu.Item onClick={() => setRenaming(true)}>{translate("Rename", "إعادة التسمية")}</Menu.Item>
               {removable && (
                 <Menu.Item color="red" onClick={() => onRemove(option.key)}>
@@ -79,7 +108,10 @@ function OptionRow({ option, currency, canManage, onRename, onRecommend, onRemov
   );
 }
 
-export default function OptionSwitcher({ project, revision, canManage, onChanged }: { project: CommercialProject; revision: CommercialRevision; canManage: boolean; onChanged: () => void }) {
+export default function OptionSwitcher({ project, revision, canManage, onChanged, viewKey = null, onSelect }: {
+  project: CommercialProject; revision: CommercialRevision; canManage: boolean; onChanged: () => void;
+  viewKey?: string | null; onSelect?: (key: string) => void;
+}) {
   const { translate, language } = useLanguage();
   const { privateRequest } = useDataHandler({ initialData: null });
   const [addOpen, setAddOpen] = useState(false);
@@ -88,6 +120,11 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
   const [acceptOpen, setAcceptOpen] = useState(false);
   const [acceptKey, setAcceptKey] = useState<string>("");
   const [busy, setBusy] = useState(false);
+  const [removeKey, setRemoveKey] = useState<string | null>(null);
+  // P7 Scope template C = "with O&M" (Part A M4): the new option starts with the O&M section on.
+  const [withOm, setWithOm] = useState(false);
+  const [omTier, setOmTier] = useState("standard");
+  const [omTerm, setOmTerm] = useState("3");
 
   const options = revision.options && revision.options.length > 1 ? revision.options : null;
   if (!options && !canManage) return null; // single-option deal, nothing to manage, nothing to show
@@ -105,14 +142,39 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
   }
 
   const addOption = async () => {
-    await call(`commercial/revisions/${revision._id}/options`, "POST", { fromKey, name: newName || undefined });
+    await call(`commercial/revisions/${revision._id}/options`, "POST", { fromKey, name: newName || undefined, ...(withOm ? { omSection: { enabled: true, tier: omTier, termYears: Number(omTerm) } } : {}) });
+    setWithOm(false);
     notifySuccess({ language, message: translate("Option added", "تمت إضافة الخيار") });
     setAddOpen(false);
     setNewName("");
   };
   const renameOption = (key: string, name: string) => call(`commercial/revisions/${revision._id}/options/${key}`, "PATCH", { name });
   const recommendOption = (key: string) => call(`commercial/revisions/${revision._id}/options/${key}/recommend`, "PATCH");
-  const removeOption = (key: string) => call(`commercial/revisions/${revision._id}/options/${key}`, "DELETE");
+  const removeOption = async () => {
+    if (!removeKey) return;
+    await call(`commercial/revisions/${revision._id}/options/${removeKey}`, "DELETE");
+    setRemoveKey(null);
+  };
+  const includeOption = (key: string, include: boolean) => call(`commercial/revisions/${revision._id}/options/${key}/include`, "PATCH", { include });
+  const acceptedKey = project.selectedOptionKey || revision.selectedOptionKey || null;
+  const included = (options || []).filter((o) => o.includeInProposal !== false);
+  /** P3: why an option can not be removed (null = it can). Mirrors the API (revisionOptions.removeOption). */
+  const removeBlock = (o: CommercialRevisionOption) =>
+    !options || options.length <= 1
+      ? translate("The last option can not be removed.", "لا يمكن إزالة الخيار الأخير.")
+      : o.isRecommended
+        ? translate("The Recommended option can not be removed - set another option as Recommended first.", "لا يمكن إزالة الخيار الموصى به - عيّن خياراً آخر كموصى به أولاً.")
+        : acceptedKey === o.key
+          ? translate("The accepted option can not be removed.", "لا يمكن إزالة الخيار المقبول.")
+          : null;
+  /** P1: why the include box is locked (null = it can change). */
+  const includeLocked = (o: CommercialRevisionOption) =>
+    o.isRecommended
+      ? translate("The Recommended option is always in the proposal.", "الخيار الموصى به مضمّن دائماً في العرض.")
+      : o.includeInProposal !== false && included.length <= 1
+        ? translate("At least one option must be in the proposal.", "يجب تضمين خيار واحد على الأقل في العرض.")
+        : null;
+  const toRemove = (options || []).find((o) => o.key === removeKey) || null;
   const acceptOption = async () => {
     await call(`commercial/projects/${project._id}/select-option`, "PATCH", { optionKey: acceptKey });
     notifySuccess({ language, message: translate(`Option ${acceptKey} recorded as accepted`, `تم تسجيل الخيار ${acceptKey} كمقبول`) });
@@ -157,12 +219,26 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
                 <Table.Th className="text-right">{translate("Net Price", "السعر الصافي")}</Table.Th>
                 <Table.Th className="text-right">{translate("Final Price", "السعر النهائي")}</Table.Th>
                 <Table.Th className="text-right">{translate("GP %", "نسبة الربح")}</Table.Th>
+                <Table.Th>{translate("Include in proposal", "ضمن العرض")}</Table.Th>
                 {canManage && <Table.Th />}
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
               {options.map((o) => (
-                <OptionRow key={o.key} option={o} currency={currency} canManage={canManage} onRename={renameOption} onRecommend={recommendOption} onRemove={removeOption} removable={options.length > 1} />
+                <OptionRow
+                  key={o.key}
+                  option={o}
+                  currency={currency}
+                  canManage={canManage}
+                  onRename={renameOption}
+                  onRecommend={recommendOption}
+                  onRemove={setRemoveKey}
+                  removable={!removeBlock(o)}
+                  viewing={viewKey === o.key}
+                  onSelect={onSelect}
+                  onInclude={includeOption}
+                  includeLocked={includeLocked(o)}
+                />
               ))}
             </Table.Tbody>
           </Table>
@@ -174,9 +250,37 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
           {translate("A new option starts as an exact copy of the one you duplicate from - edit it independently afterwards.", "يبدأ الخيار الجديد كنسخة طبق الأصل من الخيار الذي تنسخ منه - يمكنك تعديله بشكل مستقل لاحقاً.")}
         </Text>
         <TextInput label={translate("Name", "الاسم")} placeholder={translate("e.g. Recommended, Plus", "مثال: موصى به، بلس")} value={newName} onChange={(e) => setNewName(e.currentTarget.value)} mb="sm" />
+        <Switch
+          label={translate('Scope template: "with O&M" (adds the O&M annual service section to this option)', 'قالب النطاق: "مع التشغيل والصيانة" (يضيف قسم الخدمة السنوية لهذا الخيار)')}
+          checked={withOm}
+          onChange={(e) => setWithOm(e.currentTarget.checked)}
+          mb="xs"
+          data-testid="add-option-with-om"
+        />
+        {withOm && (
+          <Group grow mb="sm">
+            <Select label={translate("O&M tier", "مستوى الخدمة")} value={omTier} onChange={(v) => setOmTier(v || "standard")} data={[{ value: "essential", label: "Essential" }, { value: "standard", label: "Standard" }, { value: "premium", label: "Premium" }]} allowDeselect={false} />
+            <Select label={translate("Term", "المدة")} value={omTerm} onChange={(v) => setOmTerm(v || "3")} data={["1", "3", "5"].map((t) => ({ value: t, label: `${t} ${translate("years", "سنوات")}` }))} allowDeselect={false} />
+          </Group>
+        )}
         <Group justify="flex-end">
           <Button variant="default" onClick={() => setAddOpen(false)}>{translate("Cancel", "إلغاء")}</Button>
           <Button onClick={addOption} loading={busy}>{translate("Add", "إضافة")}</Button>
+        </Group>
+      </Modal>
+
+      <Modal opened={!!toRemove} onClose={() => setRemoveKey(null)} title={translate("Remove option", "إزالة الخيار")} centered>
+        {toRemove && (
+          <Text size="sm" mb="sm" data-testid="remove-option-confirm">
+            {translate(
+              `Remove Option ${toRemove.key} (${toRemove.name})? Its engineering input, BOQ, pricing and feasibility are deleted. This cannot be undone, and the option set must be approved again.`,
+              `إزالة الخيار ${toRemove.key} (${toRemove.name})؟ سيتم حذف مدخلاته الفنية وجدول الكميات والتسعير والجدوى. لا يمكن التراجع عن ذلك، ويجب اعتماد مجموعة الخيارات من جديد.`
+            )}
+          </Text>
+        )}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={() => setRemoveKey(null)}>{translate("Cancel", "إلغاء")}</Button>
+          <Button color="red" onClick={removeOption} loading={busy}>{translate("Remove", "إزالة")}</Button>
         </Group>
       </Modal>
 

@@ -137,7 +137,7 @@ async function team() {
 }
 
 async function createReferenceProject(user, customer, extra = {}) {
-  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { crmLead: { channel: 'phone', source: 'Referral' }, name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
+  const res = await api('POST', '/api/v1/commercial/projects', { user, body: { crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' }, name: 'Reference 80 kWp', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', ...extra } });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return res.body.data.project;
 }
@@ -178,11 +178,11 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
   const base = { name: 'P', customer: customer._id, country: 'Egypt', category: 'On-Grid C&I' };
 
   for (const region of [undefined, '', 'Cairo', 'Damanhour - Kafr El Sheikh - Mansoura - Wadi El Natrun - Alexandria']) {
-    const res = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, region } });
+    const res = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' }, ...base, region } });
     assert.equal(res.status, 400, `region ${JSON.stringify(region)} must be refused`);
     assert.match(res.body.message, /Region/);
   }
-  const notCustomer = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, region: REGION, customer: t.director._id } });
+  const notCustomer = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' }, ...base, region: REGION, customer: t.director._id } });
   assert.equal(notCustomer.status, 400);
   assert.match(notCustomer.body.message, /customer/i);
 
@@ -192,7 +192,7 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
     'Fayoum - Beni Suef', 'Minya - Sohag - Assiut', 'Qena - Luxor - Aswan', 'Kharga - Dakhla - Farafra Oases',
   ]);
   // Other countries keep free-text location behaviour.
-  const ksa = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { channel: 'phone', source: 'Referral' }, ...base, country: 'Saudi Arabia', region: 'Riyadh' } });
+  const ksa = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' }, ...base, country: 'Saudi Arabia', region: 'Riyadh' } });
   assert.equal(ksa.status, 201);
 
   const search = await api('GET', '/api/v1/commercial/projects/customers?keyword=acme', { user: t.sales });
@@ -458,7 +458,7 @@ maybeTest('CRM CR 12 Nov item 1: no governorate -> refused at Qualified; a legac
 maybeTest('CRM CR 12 Nov item 2: a repeat enquiry on a Lost lead reopens it to New, notifies the owner (or the MD when unassigned), and the deal goes back to Open', async () => {
   const t = await team();
   // Owned lead with a deal, lost.
-  const { lead } = await leadService.intakeLead({ name: 'Back Again', phone: '01055556666', segment: 'factory', governorate: 'Giza', channel: 'phone', source: 'Referral', owner: t.sales._id }, { userId: t.md._id });
+  const { lead } = await leadService.intakeLead({ name: 'Back Again', phone: '01055556666', systemSizeKwp: 10, segment: 'factory', governorate: 'Giza', channel: 'phone', source: 'Referral', owner: t.sales._id }, { userId: t.md._id });
   await Lead.updateOne({ _id: lead._id }, { $set: { owner: t.sales._id } });
   await walkToProposal(lead, t.md);
   await leadService.changeStage(lead._id, { to: 'lost', lostReason: 'Price' }, { userId: t.md._id, role: 'md' });

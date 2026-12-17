@@ -14,6 +14,8 @@ const CATEGORY_PREFIXES = {
   'Utility Scale': 'UTL',
   'Street Lighting': 'STL',
   'Solar Water Heating': 'SWH',
+  // Developer Note Rev 01, M6: O&M contracts (standalone and added to a Won project) - OMS-000001.
+  'O&M Services': 'OMS',
 };
 
 const RANGE_MIN = 1;

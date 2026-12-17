@@ -1,6 +1,7 @@
 const { Schema, model } = require('mongoose');
 const { STAGES, SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, FIRST_REPLY_VIA } = require('../../utils/crm/constants');
 const { toDateOnly } = require('../../utils/crm/businessDate');
+const { DEAL_TYPES } = require('../../utils/crm/leadSize');
 
 // Change Request 2, item 2: a follow-up is a CALENDAR DATE, stored as 'YYYY-MM-DD'. Legacy
 // documents still hold a BSON Date (written as `new Date('2026-11-12')`, i.e. UTC midnight); this
@@ -102,7 +103,24 @@ const leadSchema = new Schema(
     // "Partner or dealer".
     partnerName: { type: String, trim: true, maxlength: 150, default: null },
     monthlyBillEgp: { type: Number, min: 0, default: null },
+    // Developer Note Rev 01, L2/L6: "Approx. system size (kWp)" ("Installed system size" on an O&M
+    // lead) - required on New Lead and the Deal Engine form (validators); a lead that arrived by itself
+    // without one (CSV / website / ad form) shows "Size missing" and stays at or before Contacted until
+    // it is entered (utils/crm/stageRules.js, SIZE_REQUIRED). Never filled in by the system.
     systemSizeKwp: { type: Number, min: 0, default: null },
+    // Developer Note Rev 01, Part A M1 / L6: what the enquiry is for - New system (every lead before
+    // this change), O&M contract, Expansion or Service call. Additive: a stored lead without it reads 'new_system'.
+    dealType: { type: String, enum: DEAL_TYPES, default: 'new_system' },
+    // M2: an O&M contract / service call lead's installed system - possibly built by another company
+    // (then a condition survey is needed before pricing). M3: the EXISTING customer (and project) it is
+    // linked to - searched, never duplicated.
+    om: {
+      inverterBrand: { type: String, trim: true, maxlength: 100, default: null },
+      commissioningYear: { type: Number, min: 1990, max: 2100, default: null },
+      builtByReservia: { type: Boolean, default: null },
+      project: { type: Schema.Types.ObjectId, ref: 'CommercialProject', default: null },
+    },
+    customer: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     // Expected/contract deal value - mandatory once a lead reaches Won (utils/crm/stageRules.js),
     // optional before that (an early-stage lead may have no value estimate yet).
     valueEgp: { type: Number, min: 0, default: null },

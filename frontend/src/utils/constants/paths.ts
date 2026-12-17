@@ -97,6 +97,8 @@ const paths = {
   commercialPricingConfig: "pricing-config",
   commercialApprovalTasks: "approval-tasks",
   commercialSandbox: "sandbox",
+  // Developer Note Rev 01, Part A: O&M contracts.
+  commercialOmContracts: "om-contracts",
 };
 
 export default paths;

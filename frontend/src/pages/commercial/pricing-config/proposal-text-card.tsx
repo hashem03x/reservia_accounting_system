@@ -14,6 +14,8 @@ export type ProposalSettings = {
   paymentTerms: { standard: string; small: string; smallDealMaxNetEgp: number | null };
   deliveryWarranty: string[];
   terms: string[];
+  // Developer Note Rev 01, P1: the short warranty text in the proposal's option comparison table.
+  warrantySummary?: string;
 };
 
 const lines = (v: string) => v.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -37,6 +39,7 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
   const [small, setSmall] = useState(proposal.paymentTerms.small);
   const [smallMax, setSmallMax] = useState<number | "">(proposal.paymentTerms.smallDealMaxNetEgp ?? "");
   const [delivery, setDelivery] = useState(proposal.deliveryWarranty.join("\n"));
+  const [warrantySummary, setWarrantySummary] = useState(proposal.warrantySummary || "");
   const [terms, setTerms] = useState(proposal.terms.join("\n"));
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
@@ -58,6 +61,7 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
             senderMailbox: mailbox,
             inclusions,
             exclusions,
+            warrantySummary,
             priceNote,
             paymentTerms: { standard, small, smallDealMaxNetEgp: smallMax === "" ? null : smallMax },
             deliveryWarranty: lines(delivery),
@@ -99,6 +103,14 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
         />
         <Textarea label={translate("Price note", "ملاحظة السعر")} value={priceNote} onChange={(e) => setPriceNote(e.target.value)} autosize minRows={1} disabled={dis} />
         <Textarea label={translate("Delivery and warranty (one point per line)", "التسليم والضمان (نقطة في كل سطر)")} value={delivery} onChange={(e) => setDelivery(e.target.value)} autosize minRows={3} disabled={dis} />
+        <TextInput
+          label={translate("Warranty - short form (options comparison table)", "الضمان - مختصر (جدول مقارنة الخيارات)")}
+          description={translate("Shown in the Warranty column when a proposal has more than one option. Keep it in line with the delivery and warranty text above.", "يظهر في عمود الضمان عندما يحتوي العرض على أكثر من خيار. اجعله متوافقاً مع نص التسليم والضمان أعلاه.")}
+          value={warrantySummary}
+          onChange={(e) => setWarrantySummary(e.target.value)}
+          maxLength={200}
+          disabled={dis}
+        />
         <Textarea
           label={translate("Terms and conditions (one clause per line)", "الشروط والأحكام (بند في كل سطر)")}
           description={translate("Legal review before first external use.", "مراجعة قانونية قبل أول استخدام خارجي.")}

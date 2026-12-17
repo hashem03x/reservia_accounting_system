@@ -8,6 +8,9 @@ import { Button, NumberInput, Select, TextInput } from "@mantine/core";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
 import { segmentLabel, systemTypeLabel } from "@/pages/crm/_shared/lead-display";
+import { CRM_DEAL_TYPES, CrmDealType, dealTypeLabel, isOmDealType, sizeError } from "@/pages/crm/_shared/lead-size";
+import LeadOmFields, { EMPTY_LEAD_OM, LeadOmValue, leadOmPayload } from "@/pages/crm/_shared/lead-om-fields";
+import { LeadCommentsField, LeadSizeField } from "@/pages/crm/_shared/lead-size-field";
 
 const CHANNEL_LABELS: Record<CrmChannel, { en: string; ar: string }> = {
   phone: { en: "Phone", ar: "هاتف" },
@@ -47,6 +50,12 @@ export default function LeadModal({
   const [source, setSource] = useState<CrmSource | "">("");
   const [governorate, setGovernorate] = useState("");
   const [valueEgp, setValueEgp] = useState<string | number>("");
+  // Developer Note Rev 01, Part C: deal type (A - O&M contract), the mandatory size (L2/L6) and Comments (L1).
+  const [dealType, setDealType] = useState<CrmDealType>("new_system");
+  const [systemSizeKwp, setSystemSizeKwp] = useState<number | "">("");
+  const [comments, setComments] = useState("");
+  const [submitted, setSubmitted] = useState(false);
+  const [om, setOm] = useState<LeadOmValue>(EMPTY_LEAD_OM);
   const [owner, setOwner] = useState("");
   const [team, setTeam] = useState<{ value: string; label: string }[]>([]);
 
@@ -72,6 +81,11 @@ export default function LeadModal({
     setSource("");
     setGovernorate("");
     setValueEgp("");
+    setDealType("new_system");
+    setSystemSizeKwp("");
+    setComments("");
+    setSubmitted(false);
+    setOm(EMPTY_LEAD_OM);
     setOwner("");
     setError("");
   }
@@ -81,8 +95,16 @@ export default function LeadModal({
     setTimeout(reset, 250);
   }
 
+  const sizeProblem = sizeError(translate, systemSizeKwp, dealType);
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    setSubmitted(true);
+    // L-T1: never saved without a size - the message names the field (the server checks it again).
+    if (sizeProblem) {
+      setError(sizeProblem);
+      return;
+    }
     handleRequest(language, setLoading, setError, async () => {
       const res = await privateRequest({
         language,
@@ -99,6 +121,10 @@ export default function LeadModal({
           source: source || undefined,
           governorate: governorate || undefined,
           valueEgp: valueEgp === "" ? undefined : Number(valueEgp),
+          dealType,
+          systemSizeKwp: Number(systemSizeKwp),
+          comments: comments.trim() || undefined,
+          ...(isOmDealType(dealType) ? leadOmPayload(om) : {}),
           owner: canSetOwner && owner ? owner : undefined,
         },
       });
@@ -148,6 +174,16 @@ export default function LeadModal({
           clearable
         />
         <Select
+          value={dealType}
+          onChange={(v) => setDealType((v as CrmDealType) || "new_system")}
+          data={CRM_DEAL_TYPES.map((t) => ({ value: t, label: dealTypeLabel(translate)(t) }))}
+          label={translate("Deal type", "نوع الصفقة")}
+          allowDeselect={false}
+          data-testid="lead-deal-type"
+        />
+        <LeadSizeField value={systemSizeKwp} onChange={setSystemSizeKwp} dealType={dealType} segment={segment} error={submitted ? sizeProblem : null} />
+        {isOmDealType(dealType) && <LeadOmFields value={om} onChange={setOm} />}
+        <Select
           value={systemType || null}
           onChange={(v) => setSystemType((v as CrmSystemType) || "")}
           data={CRM_SYSTEM_TYPES.map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
@@ -189,6 +225,7 @@ export default function LeadModal({
           label={translate("Estimated value - EGP (optional)", "القيمة التقديرية - جنيه (اختياري)")}
           min={0}
         />
+        <LeadCommentsField value={comments} onChange={setComments} />
         {canSetOwner && (
           <Select
             value={owner || null}

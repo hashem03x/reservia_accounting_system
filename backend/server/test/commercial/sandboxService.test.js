@@ -107,7 +107,7 @@ maybeTest('isolation: creating, calculating, duplicating, adding a scenario and 
   const customer = await User.create({ name: 'Real Customer', email: `real.${Date.now()}@reservia.test`, password: 'x', role: 'user', type: 'online', phone: '01012345678' });
 
   // A REAL project exists in parallel, so "nothing changed" is a meaningful before/after, not just zero.
-  const realProjectRes = await api('POST', '/api/v1/commercial/projects', { user: md, body: { name: 'Real Project', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', crmLead: { channel: 'phone', source: 'Direct' } } });
+  const realProjectRes = await api('POST', '/api/v1/commercial/projects', { user: md, body: { name: 'Real Project', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Direct' } } });
   assert.equal(realProjectRes.status, 201, realProjectRes.text);
   const before = {
     projects: await CommercialProject.countDocuments(),
@@ -176,7 +176,7 @@ maybeTest('consistency: a sandbox simulation calculated through the real HTTP ro
   const md = await makeUser('Consistency MD', [{ system: 'COMMERCIAL', role: 'md', isActive: true }]);
   const customer = await User.create({ name: 'Consistency Customer', email: `cons.${Date.now()}@reservia.test`, password: 'x', role: 'user', type: 'online', phone: '01098765432' });
 
-  const projectRes = await api('POST', '/api/v1/commercial/projects', { user: md, body: { name: 'Consistency Project', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', crmLead: { channel: 'phone', source: 'Direct' }, engineeringInput: ON_GRID_INPUT } });
+  const projectRes = await api('POST', '/api/v1/commercial/projects', { user: md, body: { name: 'Consistency Project', customer: customer._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Direct' }, engineeringInput: ON_GRID_INPUT } });
   assert.equal(projectRes.status, 201, projectRes.text);
   const realPricing = projectRes.body.data.revision.pricing;
   const realBoqTotal = projectRes.body.data.revision.boqTotal;

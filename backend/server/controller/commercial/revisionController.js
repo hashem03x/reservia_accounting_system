@@ -6,7 +6,9 @@ const apiResponse = require('../../utils/apiResponse');
 const revisionService = require('../../services/commercial/revisionService');
 const createPrService = require('../../services/commercial/createPrService');
 const pricingConfigService = require('../../services/commercial/pricingConfigService');
-const { waitingOn } = require('../../services/commercial/approvalService');
+const { waitingOn, optionTierSummaryForRole } = require('../../services/commercial/approvalService');
+const { optionCapacity, liveKey } = require('../../services/commercial/revisionOptions');
+const revisionOptions = require('../../services/commercial/revisionOptions');
 const boqExport = require('../../services/commercial/boqExportService');
 const { setFileHeaders } = require('../../utils/contentDisposition');
 const {
@@ -58,7 +60,24 @@ const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map
 function withWaitingOn(revision) {
   const data = revision.toObject();
   data.waitingOn = waitingOn(revision);
+  // Developer Note Rev 01: the option the response's top-level fields hold (P2 - the edited
+  // option), each option's capacity (P4 - design kWp / battery kWh, not money) and the option-set
+  // tier (P6 - added per role in shapeForRole below).
+  data.viewOptionKey = revision.optionSetActive && revision.options?.length ? liveKey(revision) : null;
+  if (Array.isArray(data.options)) data.options = data.options.map(o => ({ ...o, capacity: optionCapacity(o) }));
+  // L5: the design capacity of what this response shows (the edited option), next to the project's estimate.
+  data.capacity = optionCapacity(data);
+  data.$tierSource = revision;
   return data;
+}
+
+/** shapeRevisionForRole + the role-aware option tier summary (GP for selling roles only). */
+function shapeForRole(data, roles) {
+  const source = data.$tierSource;
+  delete data.$tierSource;
+  const out = shapeRevisionForRole(data, roles);
+  if (source) out.optionTier = optionTierSummaryForRole(source, roles);
+  return out;
 }
 
 // R12: pricing/feasibility/BOQ-cost fields are stripped from the response for roles the tab
@@ -74,13 +93,13 @@ exports.getPricingBreakdown = asyncHandler(async (req, res) => {
 exports.getRevision = asyncHandler(async (req, res, next) => {
   const revision = await CommercialRevision.findById(req.params.id).populate(STAGE_POPULATE).populate({ path: 'boqLines.vendor', select: 'code legalName status' });
   if (!revision) return next(new ApiError('Revision not found.', 404));
-  res.status(200).json(apiResponse('Revision retrieved successfully', true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(200).json(apiResponse('Revision retrieved successfully', true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 // Feature 2 - BOQ line vendor selection.
 exports.setBoqLineVendor = asyncHandler(async (req, res) => {
   const revision = await revisionService.setBoqLineVendor(req.params.id, decodeURIComponent(req.params.component), req.body?.supplierId, { role: req.commercialRole });
-  res.status(200).json(apiResponse('BOQ line vendor updated', true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(200).json(apiResponse('BOQ line vendor updated', true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 // Supplier price comparison - choose the supplier whose offer prices a BOQ line (or reset to Best Price).
@@ -92,7 +111,7 @@ exports.selectBoqLineSupplier = asyncHandler(async (req, res, next) => {
   const revision = await revisionService.selectBoqLineSupplier(req.params.id, decodeURIComponent(req.params.component), supplierId, {
     roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null, expectedUnitPrice: req.body && req.body.expectedUnitPrice != null ? req.body.expectedUnitPrice : null, salesLimits,
   });
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   res.status(200).json(apiResponse(supplierId ? 'BOQ line supplier selected - the revision was recalculated' : 'BOQ line reset to Best Price - the revision was recalculated', true, { ...data, recalcSummary: summaryForRole(revision.$locals.recalcSummary, req.commercialRoles) }));
 });
 
@@ -149,7 +168,7 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
   });
   const summary = revision.$locals.recalcSummary;
   if (isOverride) revision = await recordPolicyOverride(revision, { userId: req.user._id, userName: req.user.name, reason: overrideReason, policyVersion });
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   data.recalcSummary = summaryForRole(summary, req.commercialRoles);
   const n = data.recalcSummary ? data.recalcSummary.changedLines.length : 0;
   const what = n ? `${n} BOQ line(s) changed` : 'no BOQ line changed (same inputs and prices)';
@@ -163,7 +182,7 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
 exports.refreshPrices = asyncHandler(async (req, res) => {
   const revision = await revisionService.refreshPrices(req.params.id, { roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null });
   const summary = revision.$locals.recalcSummary || {};
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   data.recalcSummary = summaryForRole(summary, req.commercialRoles);
   data.refresh = { missingItems: summary.missingItems || [], cheaperQuotes: summary.cheaperQuotes || [], approvalsReset: summary.approvalsReset || [] };
   // Cheaper quotes are prices: named for the cost roles only (summaryForRole strips them otherwise).
@@ -191,7 +210,7 @@ exports.refreshPrices = asyncHandler(async (req, res) => {
 exports.applyPricingConfig = asyncHandler(async (req, res) => {
   const revision = await revisionService.applyPricingConfig(req.params.id, { roles: req.commercialRoles, userId: req.user._id, userName: req.user.name || null });
   const summary = revision.$locals.recalcSummary || {};
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   data.recalcSummary = summary;
   res.status(200).json(apiResponse('Revision re-priced with the project Pricing Config', true, data));
 });
@@ -207,7 +226,7 @@ exports.setLinePricing = asyncHandler(async (req, res) => {
     personalLimits: pricingConfigService.personalLimitsFor(config, req.user._id),
   });
   const summary = revision.$locals.recalcSummary || {};
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   data.linePricing = {
     changed: summary.linePricingChanged || [],
     approvalsReset: summary.approvalsReset || [],
@@ -251,7 +270,7 @@ exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
   const message = duplicate
     ? `Revision ${revision.revisionNumber} was already created from these inputs a moment ago - no duplicate revision was added.`
     : `Revision ${revision.revisionNumber} calculated and created.`;
-  res.status(duplicate ? 200 : 201).json(apiResponse(message, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(duplicate ? 200 : 201).json(apiResponse(message, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 // ------------------------------------------------------------------ BOQ-tab lines (1 Dec 2026)
@@ -259,7 +278,7 @@ exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
 // (no cost or selling figure to a role that may not see it) with the recalculation summary.
 async function respondRecalculated(res, revision, roles, message) {
   const summary = revision.$locals.recalcSummary;
-  const data = shapeRevisionForRole(withWaitingOn(revision), roles);
+  const data = shapeForRole(withWaitingOn(revision), roles);
   data.recalcSummary = summaryForRole(summary, roles);
   res.status(200).json(apiResponse(message, true, data));
 }
@@ -288,24 +307,68 @@ exports.setItemPick = asyncHandler(async (req, res) => {
 // rules on each entry of `options[]`) - every response below goes through it, never a raw revision.
 
 exports.addOption = asyncHandler(async (req, res) => {
-  const { fromKey, name } = req.body || {};
-  const { revision } = await revisionService.addOption(req.params.id, { fromKey: fromKey || 'A', name, userId: req.user._id });
-  res.status(201).json(apiResponse(`Option added.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  const { fromKey, name, omSection } = req.body || {};
+  // P7 Scope template "with O&M" - the O&M fee is a selling figure: only a role that may set it.
+  if (omSection && !canSeePricing(req.commercialRoles)) throw new ApiError('The O&M section is set by the selling roles.', 403);
+  const { revision } = await revisionService.addOption(req.params.id, { fromKey: fromKey || 'A', name, userId: req.user._id, omSection });
+  res.status(201).json(apiResponse(`Option added.`, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 exports.renameOption = asyncHandler(async (req, res) => {
   const revision = await revisionService.renameRevisionOption(req.params.id, req.params.key, req.body?.name);
-  res.status(200).json(apiResponse('Option renamed.', true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(200).json(apiResponse('Option renamed.', true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 exports.setRecommendedOption = asyncHandler(async (req, res) => {
   const revision = await revisionService.setOptionRecommended(req.params.id, req.params.key);
-  res.status(200).json(apiResponse(`Option ${req.params.key} marked Recommended.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(200).json(apiResponse(`Option ${req.params.key} set as Recommended.`, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 exports.removeOption = asyncHandler(async (req, res) => {
   const revision = await revisionService.removeRevisionOption(req.params.id, req.params.key, { userId: req.user._id });
-  res.status(200).json(apiResponse(`Option ${req.params.key} removed.`, true, shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles)));
+  res.status(200).json(apiResponse(`Option ${req.params.key} removed. The option set must be approved again.`, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
+});
+
+/** P1: PATCH /:id/options/:key/include { include: boolean } - the "Include in proposal" tick (at least one stays ticked). */
+/**
+ * Developer Note Rev 01, M4: the O&M section of the edited option (GET) / set it (PATCH). The fee is a
+ * selling figure - selling roles only; it is computed from the option's current design kWp and the
+ * MD's O&M policy, per option, and never added to the EPC price.
+ */
+async function omSectionView(revision, roles) {
+  if (!canSeePricing(roles)) throw new ApiError('The O&M fee is selling information.', 403);
+  // eslint-disable-next-line global-require
+  const { omOfferFor } = require('../../services/commercial/omSection');
+  // eslint-disable-next-line global-require
+  const { engineSettings } = require('../../services/commercial/dealEngineSettings');
+  const project = await CommercialProject.findById(revision.project?._id || revision.project).select('category subCategory').lean();
+  const config = await require('../../services/commercial/pricingConfigService').getActiveConfig(); // eslint-disable-line global-require
+  const policy = engineSettings(config).om;
+  const options = revisionOptions.getOptions(revision);
+  return {
+    viewOptionKey: revision.optionSetActive && revision.options?.length ? revisionOptions.liveKey(revision) : null,
+    section: revision.omSection || { enabled: false },
+    offer: omOfferFor(revision, project, policy),
+    options: options.length > 1 ? options.map(o => ({ key: o.key, name: o.name, section: o.omSection || { enabled: false }, offer: omOfferFor(o, project, policy) })) : [],
+    note: 'A separate annual fee under the EPC price - never added to the EPC net, GP or approval.',
+  };
+}
+
+exports.getOmSection = asyncHandler(async (req, res, next) => {
+  const revision = await CommercialRevision.findById(req.params.id);
+  if (!revision) return next(new ApiError('Revision not found.', 404));
+  res.status(200).json(apiResponse('O&M section', true, await omSectionView(revision, req.commercialRoles)));
+});
+
+exports.setOmSection = asyncHandler(async (req, res) => {
+  const revision = await revisionService.setOmSection(req.params.id, req.body, { roles: req.commercialRoles });
+  res.status(200).json(apiResponse(req.body?.enabled ? 'O&M section added to the offer' : 'O&M section removed from the offer', true, await omSectionView(revision, req.commercialRoles)));
+});
+
+exports.setOptionIncludeInProposal = asyncHandler(async (req, res) => {
+  if (typeof req.body?.include !== 'boolean') throw new ApiError('Send { include: true | false }.', 400);
+  const revision = await revisionService.setOptionIncludeInProposal(req.params.id, req.params.key, req.body.include);
+  res.status(200).json(apiResponse(`Option ${req.params.key} ${req.body.include ? 'included in' : 'left out of'} the proposal.`, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
 /**
@@ -330,7 +393,7 @@ exports.recomputeOption = asyncHandler(async (req, res, next) => {
   if (!existing) throw new ApiError(`Option ${req.params.key} does not exist on this revision.`, 404);
   const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: existing.engineeringInput, manualOverrides: {}, storedLines: existing.boqLines, applyCurrentConfig: applyCurrentConfig === true });
   const revision = await revisionService.recomputeOption(req.params.id, req.params.key, safeInput, { userId: req.user._id, roles: req.commercialRoles });
-  const data = shapeRevisionForRole(withWaitingOn(revision), req.commercialRoles);
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
   const summary = revision.$locals.recalcSummary || {};
   data.recalcSummary = summaryForRole(summary, req.commercialRoles);
   res.status(200).json(apiResponse(`Option ${req.params.key} recalculated and saved.`, true, data));

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import ErrorWithItemLinks from "@/pages/commercial/_shared/ErrorWithItemLinks";
 import dayjs from "dayjs";
 import { Alert, Badge, Button, Menu, NumberInput, Select, Table, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
@@ -13,6 +14,7 @@ import errorMessage from "@/utils/helpers/error-message";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { canEdit, canView, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import BoqPriceSummary from "./boq-price-summary";
+import { OmSectionCard } from "./om-project-panels";
 import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import BoqSupplierSummary from "./boq-supplier-summary";
@@ -733,7 +735,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </DataTable>
       </DataTableContainer>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      <ErrorWithItemLinks error={error} />
       {canSetMarkup && !isLocked && (
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={saveLinePricing} loading={busy === "line-pricing"} color="teal" variant="light" disabled={!Object.keys(linePct).length || !!busy} data-testid="boq-save-line-pricing">
@@ -745,6 +747,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </div>
       )}
       {selling && costs && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} />}
+      {/* Developer Note Rev 01, M4: the optional O&M (annual service) section - a separate fee under the EPC price. */}
+      {selling && <OmSectionCard revision={revision} canEdit={projectTabAccess(roles, "proposal") === "edit" && project.outcome !== "Won"} />}
       {canEditBoq && (
         <Button onClick={handleSave} loading={loading && busy === "save"} color="teal" disabled={!Object.keys(overrides).length || !!busy || isLocked || pricingDirty} title={pricingDirty ? holdReason : undefined} className="self-start">
           {translate("Save Overrides", "حفظ التعديلات")}

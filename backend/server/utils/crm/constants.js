@@ -161,7 +161,10 @@ const STAGE_WEIGHTS = {
 };
 
 // Activity timeline entry types (brief section 4D + the sample's own set).
-const ACTIVITY_TYPES = ['note', 'call', 'email', 'survey', 'proposal', 'whatsapp_in', 'whatsapp_out', 'system'];
+// Developer Note Rev 01, L1 (17 Dec 2026): 'comment' - the lead form's Comments box (internal, up to
+// 1,000 characters, author and date kept; never printed on a proposal).
+const ACTIVITY_TYPES = ['note', 'call', 'email', 'survey', 'proposal', 'whatsapp_in', 'whatsapp_out', 'system', 'comment'];
+const COMMENT_MAX_LENGTH = 1000;
 
 // Payment purpose/provider vocabulary (brief section F / the sample) - Phase 2 scaffolding.
 const PAYMENT_PURPOSES = ['down_payment', 'milestone', 'final'];
@@ -184,6 +187,7 @@ const FORM_SEGMENTS = SEGMENTS.filter(s => s !== 'unknown');
 const TARGET_SEGMENTS = ['all', ...FORM_SEGMENTS];
 
 module.exports = {
+  COMMENT_MAX_LENGTH,
   STAGES,
   SEGMENTS,
   FORM_SEGMENTS,

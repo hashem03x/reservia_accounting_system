@@ -6,6 +6,7 @@ import usePrivateRequest from "@/hooks/usePrivateRequest";
 import errorMessage from "@/utils/helpers/error-message";
 import { notifySuccess } from "@/utils/helpers/notifiers";
 import SectionCard from "@/components/ui/section-card";
+import { ExecutiveReviewPanel, OptionTierPanel } from "./option-set-approval";
 import { ApprovalWorkflowStage, ApprovalWorkflowView, CommercialRevision } from "@/types/commercial";
 
 const STATUS_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red", Pending: "gray", "Requires Reapproval": "orange" };
@@ -16,7 +17,9 @@ const ACTION_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red"
  * Final Commercial (S&C Director or MD) -> Fully Approved. Everything shown here comes from the server
  * (GET commercial/approvals/:revisionId/workflow), including whether THIS user may act on a stage -
  * the same rules the server applies to the decision itself (services/commercial/approvalService.js),
- * so a button is only offered when the request would be accepted. No price is shown on this tab.
+ * so a button is only offered when the request would be accepted. No price is shown on this tab -
+ * except the Opportunity Executive Review (Developer Note Rev 01, P1), which the server returns to
+ * the selling roles only.
  */
 export default function ApprovalsTab({ revision, onChanged }: { revision: CommercialRevision; onChanged: () => void }) {
   const { translate, language } = useLanguage();
@@ -109,6 +112,8 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
         </Alert>
       )}
 
+      <OptionTierPanel tier={view.optionTier} />
+
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         {view.stages.map((s) => (
           <SectionCard key={s.key} title={s.label}>
@@ -178,6 +183,8 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
         ))}
       </div>
       {error && <Alert color="red" variant="light" data-testid="approval-error">{error}</Alert>}
+
+      <ExecutiveReviewPanel review={view.executiveReview} />
 
       <SectionCard title={translate("Approval history", "سجل الموافقات")}>
         {!view.timeline.length ? (

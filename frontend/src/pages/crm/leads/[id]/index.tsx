@@ -28,12 +28,15 @@ import { crmStageLabel, stageBadgeColor } from "../../_shared/stage";
 import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements, systemTypeLabel } from "../../_shared/lead-display";
 import { formatCairoDateTime, formatFollowUpDate, isFollowUpOverdue } from "../../_shared/business-date";
 import LeadAttachments from "./_components/lead-attachments";
+import { COMMENT_MAX_LENGTH, dealTypeLabel, isSizeMissing, sizeLabel } from "../../_shared/lead-size";
 
 type LeadDetail = { lead: CrmLead; activities: CrmActivity[]; stageHistory: CrmStageHistory[]; firstReply?: CrmLeadFirstReply };
 
 // What a rep can log by hand. "WhatsApp message (sent)" (Change Request 2, item 3) is a reply sent
 // from the sales phone - it counts as a first reply exactly like a call or an email.
 const ACTIVITY_TYPES: { value: CrmActivityType; label: { en: string; ar: string } }[] = [
+  // Developer Note Rev 01, L1: an internal comment (up to 1,000 characters; never on a proposal).
+  { value: "comment", label: { en: "Comment (internal)", ar: "ملاحظة داخلية" } },
   { value: "note", label: { en: "Note", ar: "ملاحظة" } },
   { value: "call", label: { en: "Call", ar: "مكالمة" } },
   { value: "whatsapp_out", label: { en: "WhatsApp message (sent)", ar: "رسالة واتساب (مرسلة)" } },
@@ -51,6 +54,7 @@ const ACTIVITY_LABELS: Record<CrmActivityType, { en: string; ar: string }> = {
   whatsapp_in: { en: "WhatsApp in", ar: "واتساب وارد" },
   whatsapp_out: { en: "WhatsApp sent", ar: "واتساب مرسل" },
   system: { en: "System", ar: "النظام" },
+  comment: { en: "Comment", ar: "ملاحظة داخلية" },
 };
 
 const FIRST_REPLY_VIA_LABELS: Record<string, { en: string; ar: string }> = {
@@ -276,6 +280,17 @@ function InfoCard({
       {row(translate("Channel", "القناة"), channelLabel(translate)(lead.channel))}
       {row(translate("Segment", "القطاع"), segmentLabel(translate)(lead.segment))}
       {row(translate("System type", "نوع النظام"), systemTypeLabel(translate)(lead.systemType))}
+      {row(translate("Deal type", "نوع الصفقة"), dealTypeLabel(translate)(lead.dealType))}
+      {row(
+        sizeLabel(translate, lead.dealType),
+        isSizeMissing(lead) ? (
+          <Tooltip label={translate("Enter the size (Edit) before moving this lead past Contacted.", "أدخل الحجم (تعديل) قبل نقل العميل بعد مرحلة تم التواصل.")} withinPortal>
+            <Badge color="red" variant="light" data-testid="lead-size-missing">{translate("Size missing", "الحجم غير محدد")}</Badge>
+          </Tooltip>
+        ) : (
+          `${lead.systemSizeKwp} kWp`
+        ),
+      )}
       {row(translate("Source", "المصدر"), lead.source)}
       {campaign && row(translate("Campaign", "الحملة"), <TruncatedText text={campaign} maxWidthClassName="max-w-[180px]" />)}
       {row(translate("Governorate", "المحافظة"), lead.governorate || "-")}
@@ -651,14 +666,15 @@ function StageHistoryCard({ rows }: { rows: CrmStageHistory[] }) {
 
 function ActivityTimeline({ leadId, activities, onAdded }: { leadId: string; activities: CrmActivity[]; onAdded: () => void }) {
   const { language, translate } = useLanguage();
-  const [type, setType] = useState<CrmActivityType>("note");
+  const [type, setType] = useState<CrmActivityType>("comment");
   const [body, setBody] = useState("");
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
     handleRequest(language, setLoading, setError, async () => {
-      await privateRequest({ language, method: "POST", url: `crm/leads/${leadId}/activities`, data: { type, body } });
+      if (type === "comment") await privateRequest({ language, method: "POST", url: `crm/leads/${leadId}/comments`, data: { body } });
+      else await privateRequest({ language, method: "POST", url: `crm/leads/${leadId}/activities`, data: { type, body } });
       setBody("");
       onAdded();
     });
@@ -669,9 +685,14 @@ function ActivityTimeline({ leadId, activities, onAdded }: { leadId: string; act
       <h4>{translate("Activity Timeline", "سجل النشاط")}</h4>
       <form onSubmit={submit} className="flex flex-col gap-2 border-b border-gray-100 pb-4">
         <div className="flex flex-col gap-2 sm:flex-row">
-          <Select value={type} onChange={(v) => setType((v as CrmActivityType) || "note")} data={ACTIVITY_TYPES.map((a) => ({ value: a.value, label: translate(a.label.en, a.label.ar) }))} w={200} />
-          <Textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder={translate("Log a note, call, WhatsApp, email...", "سجل ملاحظة، مكالمة، واتساب، بريد...")} flex={1} minRows={1} />
+          <Select value={type} onChange={(v) => setType((v as CrmActivityType) || "comment")} data={ACTIVITY_TYPES.map((a) => ({ value: a.value, label: translate(a.label.en, a.label.ar) }))} w={200} />
+          <Textarea value={body} onChange={(e) => setBody(type === "comment" ? e.target.value.slice(0, COMMENT_MAX_LENGTH) : e.target.value)} maxLength={type === "comment" ? COMMENT_MAX_LENGTH : 5000} placeholder={translate("Log a note, call, WhatsApp, email...", "سجل ملاحظة، مكالمة، واتساب، بريد...")} flex={1} minRows={1} />
         </div>
+        {type === "comment" && (
+          <p className="text-xs text-gray-400">
+            {translate(`Internal - saved with your name and the date; never printed on a proposal. ${body.length}/${COMMENT_MAX_LENGTH}`, `داخلية - تُحفظ باسمك والتاريخ ولا تُطبع في العرض. ${body.length}/${COMMENT_MAX_LENGTH}`)}
+          </p>
+        )}
         {["call", "whatsapp_out", "email"].includes(type) && (
           <p className="text-xs text-gray-400">
             {translate("A call, WhatsApp message or email counts as the lead's first reply if it is the first one.", "المكالمة أو رسالة واتساب أو البريد تُحتسب كأول رد إذا كانت الأولى.")}
@@ -691,7 +712,7 @@ function ActivityTimeline({ leadId, activities, onAdded }: { leadId: string; act
           .map((a) => (
             <div key={a._id} className={`rounded-md p-3 text-sm ${/MD OVERRIDE/.test(a.body) ? "bg-orange-50" : "bg-gray-50"}`}>
               <div className="mb-1 flex items-center justify-between gap-2">
-                <Badge variant="light" size="sm" color={a.type === "system" ? "gray" : "teal"}>
+                <Badge variant="light" size="sm" color={a.type === "system" ? "gray" : a.type === "comment" ? "blue" : "teal"}>
                   {ACTIVITY_LABELS[a.type] ? translate(ACTIVITY_LABELS[a.type].en, ACTIVITY_LABELS[a.type].ar) : a.type}
                 </Badge>
                 <span className="text-xs text-gray-500">

@@ -56,7 +56,7 @@ function crmUser(name, role = 'sales', overrides = {}) {
 const maybeTest = RUN ? test : test.skip;
 
 maybeTest('intakeLead: a brand-new phone number creates exactly one lead, "new" stage, a system activity and a stage-history row', async () => {
-  const { lead, created } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01012345678', channel: 'phone', name: 'Ahmed Samir' });
+  const { lead, created } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01012345678', channel: 'phone', name: 'Ahmed Samir' });
   assert.equal(created, true);
   assert.equal(lead.phoneE164, '+201012345678');
   assert.equal(lead.stage, 'new');
@@ -73,8 +73,8 @@ maybeTest('intakeLead: a brand-new phone number creates exactly one lead, "new" 
 });
 
 maybeTest('intakeLead: a repeat enquiry on the SAME phone number (different formatting) merges into the existing lead, never creates a second one', async () => {
-  const first = await leadService.intakeLead({ governorate: 'Cairo', phone: '01012345678', channel: 'phone' });
-  const second = await leadService.intakeLead({ governorate: 'Cairo', phone: '00201012345678', channel: 'whatsapp' });
+  const first = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01012345678', channel: 'phone' });
+  const second = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '00201012345678', channel: 'whatsapp' });
 
   assert.equal(second.created, false);
   assert.equal(String(second.lead._id), String(first.lead._id));
@@ -88,8 +88,8 @@ maybeTest('intakeLead: a repeat enquiry on the SAME phone number (different form
 maybeTest('intakeLead: two concurrent requests for the same brand-new number never create two leads (the unique-index race is handled, not just the pre-check)', async () => {
   const phone = '01098765432';
   const [a, b] = await Promise.all([
-    leadService.intakeLead({ governorate: 'Cairo', phone, channel: 'phone' }),
-    leadService.intakeLead({ governorate: 'Cairo', phone, channel: 'whatsapp' }),
+    leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone, channel: 'phone' }),
+    leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone, channel: 'whatsapp' }),
   ]);
   assert.equal(await Lead.countDocuments({ phoneE164: '+201098765432' }), 1);
   assert.equal(String(a.lead._id), String(b.lead._id));
@@ -98,7 +98,7 @@ maybeTest('intakeLead: two concurrent requests for the same brand-new number nev
 });
 
 maybeTest('recordActivity: an inbound WhatsApp message never counts as the first human reply; an outbound one does', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01111111111', channel: 'whatsapp' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01111111111', channel: 'whatsapp' });
   await leadService.recordActivity(lead._id, { type: 'whatsapp_in', body: 'Hi, how much for a 5kWp system?' });
   let fresh = await Lead.findById(lead._id).lean();
   assert.equal(fresh.firstReplyAt, null);
@@ -109,7 +109,7 @@ maybeTest('recordActivity: an inbound WhatsApp message never counts as the first
 });
 
 maybeTest('recordActivity: the same WhatsApp message id delivered twice (Meta retry) is only ever recorded once', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01122233344', channel: 'whatsapp' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01122233344', channel: 'whatsapp' });
   await leadService.recordActivity(lead._id, { type: 'whatsapp_in', body: 'Hello', whatsappMessageId: 'wamid.ABC123' });
   await leadService.recordActivity(lead._id, { type: 'whatsapp_in', body: 'Hello', whatsappMessageId: 'wamid.ABC123' });
   const count = await Activity.countDocuments({ whatsappMessageId: 'wamid.ABC123' });
@@ -121,7 +121,7 @@ maybeTest('changeStage: a lead can only move back one stage at a time', async ()
   // Technical Engineer's move, so the BDM walks it there.
   const sales = await crmUser('Back Sales');
   const bdm = await crmUser('Back BDM', 'bdm');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01233445566', channel: 'phone' }, { userId: sales._id });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01233445566', channel: 'phone' }, { userId: sales._id });
   await Lead.updateOne({ _id: lead._id }, { $set: { owner: sales._id } });
   await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { role: 'sales', userId: sales._id });
   await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales', userId: sales._id });
@@ -134,7 +134,7 @@ maybeTest('changeStage: a lead can only move back one stage at a time', async ()
 });
 
 maybeTest('changeStage: Won above EGP 1M requires MD approval - rejected for a sales rep, accepted for the MD role', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', name: 'Big Deal Co', phone: '01244455566', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, name: 'Big Deal Co', phone: '01244455566', channel: 'phone' });
   await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { role: 'sales' });
   await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales' });
   await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: new Date() }, { role: 'sales' });
@@ -160,7 +160,7 @@ maybeTest('SECURITY: a sales rep cannot self-approve a >EGP 1M deal by sending m
   // could self-approve a >1M deal just by including `mdApproved: true` in their own PATCH, with
   // no actual MD ever involved. A request body is never proof of approval - only the ACTING
   // ROLE (loaded server-side from the database, never the client) can satisfy this rule.
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01244455567', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01244455567', channel: 'phone' });
   await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { role: 'sales' });
   await leadService.changeStage(lead._id, { to: 'qualified', followUpAt: new Date() }, { role: 'sales' });
   await leadService.changeStage(lead._id, { to: 'site_survey', followUpAt: new Date() }, { role: 'sales' });
@@ -179,7 +179,7 @@ maybeTest('SECURITY: a sales rep cannot self-approve a >EGP 1M deal by sending m
 
 maybeTest('changeStage: a lost lead can only be reopened by Admin or the MD', async () => {
   const sales = await crmUser('Lost Sales');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01255566677', channel: 'phone' }, { userId: sales._id });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01255566677', channel: 'phone' }, { userId: sales._id });
   await Lead.updateOne({ _id: lead._id }, { $set: { owner: sales._id } });
   await leadService.changeStage(lead._id, { to: 'lost', lostReason: 'Price' }, { role: 'sales', userId: sales._id });
 
@@ -197,7 +197,7 @@ maybeTest('changeStage: a lost lead can only be reopened by Admin or the MD', as
 maybeTest('changeStage: "Handled by" attributes the stage change to the named team member, not the logged-in actor', async () => {
   const actor = await crmUser('Logged In Admin', 'admin');
   const handler = await crmUser('Mona Khaled', 'sales');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011112222', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01011112222', channel: 'phone' });
 
   await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null, handledBy: handler._id }, { userId: actor._id, role: 'admin' });
 
@@ -208,7 +208,7 @@ maybeTest('changeStage: "Handled by" attributes the stage change to the named te
 
 maybeTest('changeStage: omitting "Handled by" still attributes the change to whoever is logged in (unchanged default)', async () => {
   const actor = await crmUser('Logged In Sales', 'sales');
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011113333', channel: 'phone' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01011113333', channel: 'phone' });
 
   await leadService.changeStage(lead._id, { to: 'contacted', followUpAt: null }, { userId: actor._id, role: 'sales' });
 
@@ -217,7 +217,7 @@ maybeTest('changeStage: omitting "Handled by" still attributes the change to who
 });
 
 maybeTest('updateLeadDetails: renaming a lead with a linked Deal Engine project renames the project to match', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011114444', channel: 'phone', name: 'Old Name' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01011114444', channel: 'phone', name: 'Old Name' });
   const project = await CommercialProject.create({
     projectCode: 'ONG-TEST001',
     name: `Old Name - ${lead.refCode}`,
@@ -235,13 +235,13 @@ maybeTest('updateLeadDetails: renaming a lead with a linked Deal Engine project 
 });
 
 maybeTest('updateLeadDetails: a lead with NO linked Deal Engine project is renamed without error (nothing to sync)', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011115555', channel: 'phone', name: 'Solo Name' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01011115555', channel: 'phone', name: 'Solo Name' });
   const updated = await leadService.updateLeadDetails(lead._id, { name: 'Solo Renamed' });
   assert.equal(updated.name, 'Solo Renamed');
 });
 
 maybeTest('updateLeadDetails: renaming a field OTHER than name never touches the linked project (no spurious writes)', async () => {
-  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', phone: '01011116666', channel: 'phone', name: 'Steady Name' });
+  const { lead } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: '01011116666', channel: 'phone', name: 'Steady Name' });
   const project = await CommercialProject.create({
     projectCode: 'ONG-TEST002',
     name: `Steady Name - ${lead.refCode}`,

@@ -135,6 +135,9 @@ const COM_Dashboard = lazy(() => import("@/pages/commercial/dashboard"));
 const COM_Projects = lazy(() => import("@/pages/commercial/projects"));
 const COM_Project = lazy(() => import("@/pages/commercial/projects/[id]"));
 const COM_Materials = lazy(() => import("@/pages/commercial/materials"));
+// Developer Note Rev 01, Part A: O&M contracts.
+const COM_OmContracts = lazy(() => import("@/pages/commercial/om-contracts"));
+const COM_OmContract = lazy(() => import("@/pages/commercial/om-contracts/[id]"));
 const COM_PricingConfig = lazy(() => import("@/pages/commercial/pricing-config"));
 const COM_Suppliers = lazy(() => import("@/pages/commercial/suppliers"));
 const COM_Supplier = lazy(() => import("@/pages/commercial/suppliers/[id]"));
@@ -426,6 +429,8 @@ export default function App() {
                   <Route path={paths.commercialProjects} element={<COM_Projects />} />
                   <Route path={paths.commercialProjects + "/:id"} element={<COM_Project />} />
                   <Route path={paths.commercialMaterials} element={<COM_Materials />} />
+                  <Route path={paths.commercialOmContracts} element={<COM_OmContracts />} />
+                  <Route path={paths.commercialOmContracts + "/:id"} element={<COM_OmContract />} />
                   <Route path={paths.commercialPricingConfig} element={<COM_PricingConfig />} />
                   <Route path={paths.commercialSuppliers} element={<COM_Suppliers />} />
                   <Route path={`${paths.commercialSuppliers}/:id`} element={<COM_Supplier />} />

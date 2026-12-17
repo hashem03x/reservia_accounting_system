@@ -15,7 +15,8 @@ const { logOverride } = require('../system/superAdminAuditService');
 const auditService = require('../system/auditService');
 const { trackEvent } = require('./amplitudeService');
 const { pickAutoAssignee, notifyAssignment, notifyReassignment, notifyUnassigned, notifyReopened, assignmentStrategy, AUTO_ASSIGN_CHANNELS } = require('./leadAssignmentService');
-const { GOVERNORATE_NAMES_EN } = require('../../utils/crm/constants');
+const { GOVERNORATE_NAMES_EN, COMMENT_MAX_LENGTH } = require('../../utils/crm/constants');
+const { sizeError, OM_DEAL_TYPES } = require('../../utils/crm/leadSize');
 const { offerFirstReply, replyViaForActivityType, SLA_WORKING_HOURS, leadOriginAt, hoursToFirstReply } = require('./firstReplyService');
 const { touchFromIntakeInput, isAttributable, sameTouch, HISTORY_LIMIT } = require('../../utils/crm/attribution');
 
@@ -97,6 +98,36 @@ function describeOrigin(input) {
  * The fields of a brand-new lead (one place for every creation path: intakeLead below and a lead
  * created together with a Deal Engine project - services/commercial/dealEngineLeadService.js).
  */
+/** M2 / M3: the O&M lead's installed system and its links (only the keys present in the input). */
+function omFieldsOf(input) {
+  const out = {};
+  const om = {};
+  if (input.omInverterBrand !== undefined) om.inverterBrand = input.omInverterBrand ? String(input.omInverterBrand).trim().slice(0, 100) : null;
+  if (input.omCommissioningYear !== undefined) om.commissioningYear = input.omCommissioningYear === null || input.omCommissioningYear === '' ? null : Number(input.omCommissioningYear);
+  if (input.omBuiltByReservia !== undefined) om.builtByReservia = input.omBuiltByReservia === null ? null : input.omBuiltByReservia === true || input.omBuiltByReservia === 'true';
+  if (input.omProject !== undefined) om.project = input.omProject || null;
+  if (Object.keys(om).length) out.om = om;
+  if (input.customer !== undefined) out.customer = input.customer || null;
+  return out;
+}
+
+/** M3: a linked customer must be an existing customer (and a linked project theirs) - nothing is created here. */
+async function assertOmLinks(input) {
+  // eslint-disable-next-line global-require
+  const User = require('../../models/userModel');
+  if (input.customer) {
+    const exists = await User.exists({ _id: input.customer, role: 'user', isDeleted: { $ne: true } });
+    if (!exists) throw new ApiError('The linked customer was not found - search the customer list again.', 400);
+  }
+  if (input.omProject) {
+    // eslint-disable-next-line global-require
+    const CommercialProject = require('../../models/commercial/commercialProjectModel');
+    const project = await CommercialProject.findById(input.omProject).select('customer').lean();
+    if (!project) throw new ApiError('The linked project was not found.', 400);
+    if (input.customer && String(project.customer) !== String(input.customer)) throw new ApiError('The linked project belongs to another customer.', 400);
+  }
+}
+
 function newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTouch, lastTouch, userId }) {
   return {
     refCode,
@@ -114,7 +145,9 @@ function newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTou
     channel: input.channel,
     partnerName: input.partnerName || null,
     monthlyBillEgp: input.monthlyBillEgp ?? null,
-    systemSizeKwp: input.systemSizeKwp ?? null,
+    systemSizeKwp: Number(input.systemSizeKwp) > 0 ? Number(input.systemSizeKwp) : null,
+    dealType: input.dealType || 'new_system',
+    ...omFieldsOf(input),
     valueEgp: input.valueEgp ?? null,
     owner,
     utmSource: input.utmSource || null,
@@ -177,9 +210,11 @@ async function intakeLead(input, { userId = null, autoAssign = false, skipRepeat
   if (!phoneE164) throw new ApiError('Enter a valid Egyptian phone number.', 400);
   if (!input.channel) throw new ApiError('Choose how this lead reached us (the channel).', 400);
 
+  await assertOmLinks(input);
   const existing = await Lead.findOne({ phoneE164 });
   if (existing) {
     await mergeRepeatEnquiry(existing, input, { userId, skipRepeatNote });
+    await addComment(existing._id, input.comments, { userId, optional: true });
     return { lead: shapeLead(existing), created: false };
   }
 
@@ -227,6 +262,8 @@ async function intakeLead(input, { userId = null, autoAssign = false, skipRepeat
     trackEvent('crm_lead_created', { ampDeviceId: created.ampDeviceId, channel: created.channel, segment: created.segment });
     if (autoAssignee) notifyAssignment(autoAssignee, created); // fire-and-forget, after the commit
     if (unassignedAutomated) notifyUnassigned(created).catch(() => {}); // fire-and-forget
+    // L1: the New Lead form's Comments box - its own timeline entry, with author and date.
+    await addComment(created._id, input.comments, { userId, optional: true });
     return { lead: shapeLead(created), created: true };
   } catch (err) {
     if (err?.code === 11000 && (!err.keyPattern || err.keyPattern.phoneE164)) {
@@ -256,6 +293,8 @@ async function mergeRepeatEnquiry(lead, input, { userId, skipRepeatNote }) {
   const fill = {};
   if (!lead.name && input.name) fill.name = input.name;
   if (!lead.email && input.email) fill.email = String(input.email).toLowerCase();
+  // L4: a repeat enquiry that brings a size fills a lead still flagged "Size missing" (never overwrites one).
+  if (!(lead.systemSizeKwp > 0) && Number(input.systemSizeKwp) > 0) fill.systemSizeKwp = Number(input.systemSizeKwp);
 
   const now = new Date();
   const { first, last } = intakeTouches(input, now);
@@ -344,16 +383,54 @@ async function reopenLostOnRepeat(lead, input, { userId = null } = {}) {
 
 // Fields a CRM user may correct on an existing lead (CRM Changes Required, item 1: the governorate
 // must be settable after intake so a failed Deal Engine sync can be fixed and retried).
-const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'systemType', 'monthlyBillEgp', 'systemSizeKwp', 'partnerName'];
-const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', systemType: 'System type', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', partnerName: 'Partner' };
+const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'systemType', 'dealType', 'monthlyBillEgp', 'systemSizeKwp', 'partnerName'];
+const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', systemType: 'System type', dealType: 'Deal type', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', partnerName: 'Partner' };
+
+/**
+ * Developer Note Rev 01, L1: one comment on the lead's timeline (type 'comment'), with its author and
+ * date. Internal - nothing reads comments into a Deal Engine project or a proposal. `optional`: an
+ * empty value is simply skipped (the New Lead / Edit Lead forms send the box even when it is empty).
+ */
+async function addComment(leadId, body, { userId = null, optional = false } = {}) {
+  const text = typeof body === 'string' ? body.trim() : '';
+  if (!text) {
+    if (optional) return null;
+    throw new ApiError('Write the comment.', 400);
+  }
+  if (text.length > COMMENT_MAX_LENGTH) throw new ApiError(`A comment can be at most ${COMMENT_MAX_LENGTH} characters.`, 400);
+  const exists = await Lead.exists({ _id: leadId });
+  if (!exists) throw new ApiError('Lead not found.', 404);
+  const activity = await Activity.create({ lead: leadId, type: 'comment', body: text, author: userId });
+  return Activity.findById(activity._id).populate({ path: 'author', select: 'name' });
+}
 
 /** Updates a lead's contact / qualification details and records every change on the timeline. */
 async function updateLeadDetails(leadId, input, { userId = null } = {}) {
   const lead = await Lead.findById(leadId);
   if (!lead) throw new ApiError('Lead not found.', 404);
   if (input.governorate && !GOVERNORATE_NAMES_EN.includes(input.governorate)) throw new ApiError('Choose a governorate from the list.', 400);
+  // L2/L6: a size, when sent, is valid (> 0, two decimals) and never cleared - named for the deal type.
+  if (input.systemSizeKwp !== undefined) {
+    const message = sizeError(input.systemSizeKwp, { dealType: input.dealType || lead.dealType || 'new_system', required: false });
+    if (message) throw new ApiError(message, 400);
+    input = { ...input, systemSizeKwp: Number(input.systemSizeKwp) };
+  }
+  await assertOmLinks(input);
   const changes = [];
   let nameChanged = false;
+  // M2 / M3: the O&M fields and the customer link.
+  const om = omFieldsOf(input);
+  if (om.customer !== undefined && String(lead.customer ?? '') !== String(om.customer ?? '')) {
+    lead.customer = om.customer;
+    changes.push(`Linked customer: ${om.customer ? 'set' : 'removed'}`);
+  }
+  for (const [key, label] of [['inverterBrand', 'Inverter brand'], ['commissioningYear', 'Commissioning year'], ['builtByReservia', 'Built by Reservia'], ['project', 'Linked project']]) {
+    if (!om.om || om.om[key] === undefined) continue;
+    const prev = lead.om?.[key] ?? null;
+    if (String(prev ?? '') === String(om.om[key] ?? '')) continue;
+    lead.set(`om.${key}`, om.om[key]);
+    changes.push(`${label}: ${prev ?? '(empty)'} -> ${om.om[key] ?? '(empty)'}`);
+  }
   for (const key of EDITABLE_FIELDS) {
     if (input[key] === undefined) continue;
     let next = input[key];
@@ -365,6 +442,8 @@ async function updateLeadDetails(leadId, input, { userId = null } = {}) {
     if (key === 'name') nameChanged = true;
     changes.push(`${FIELD_LABELS[key]}: ${prev ?? '(empty)'} -> ${next ?? '(empty)'}`);
   }
+  // L1: the Edit Lead form's Comments box adds a NEW comment (earlier ones are kept as written).
+  await addComment(lead._id, input.comments, { userId, optional: true });
   if (!changes.length) return shapeLead(lead);
   await lead.save();
   await Activity.create({ lead: lead._id, type: 'system', body: `Lead details updated. ${changes.join('; ')}.`, author: userId });
@@ -499,7 +578,11 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
     followUpAt: input.followUpAt ?? lead.followUpAt,
     // CRM Changes Required, item 1: governorate from Qualified on, and no Won without its deal.
     governorate: input.governorate ?? lead.governorate ?? null,
-    dealBlocker: input.to === 'won' ? dealBlockerFor(lead, input.governorate ?? lead.governorate ?? null) : null,
+    // Developer Note Rev 01, L4: no move past Contacted while the size is missing.
+    systemSizeKwp: lead.systemSizeKwp ?? null,
+    dealType: lead.dealType || 'new_system',
+    // M1: an O&M contract / service call lead has no solar deal - its Won gate is the O&M record (wonGateBlocker).
+    dealBlocker: input.to === 'won' && !OM_DEAL_TYPES.includes(lead.dealType) ? dealBlockerFor(lead, input.governorate ?? lead.governorate ?? null) : null,
     wonGateBlocker,
     // 30 Nov 2026 (Part A1 / B2): "Handled by" (the owner) is required, Sales moves only leads they
     // handle, Technical only on its assigned technical task.
@@ -732,4 +815,4 @@ async function createLeadInSession(input, { session, userId = null, note = null 
   return lead;
 }
 
-module.exports = { createLeadInSession, describeOrigin, intakeLead, recordActivity, changeStage, reassignLead, assignTechnical, setLeadArchived, updateLeadDetails, STAGES, reopenSla };
+module.exports = { addComment, createLeadInSession, describeOrigin, intakeLead, recordActivity, changeStage, reassignLead, assignTechnical, setLeadArchived, updateLeadDetails, STAGES, reopenSla };

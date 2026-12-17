@@ -2,6 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const { EGYPT_REGIONS } = require('../../utils/commercial/regions');
+const { OM_DEFAULTS, validateOm } = require('../../utils/commercial/omPolicy');
 
 // Deal Engine settings that are DATA, not code (Deal Engine Changes Required, 12 Nov 2026, and Spec
 // Part 2). Stored on the versioned, audited pricing configuration (pricingConfigService) in two
@@ -82,6 +83,10 @@ const ENGINE_DEFAULTS = Object.freeze({
     "Tanta": "Banha - Tanta - Menoufia",
     "Zagazig": "Sharqia - Ismailia"
   },
+  // Developer Note Rev 01, Part A (DE-CR-OM-01): the O&M price policy - tier rates, minimum fees,
+  // scope by tier, O&M markup levers (null = the EPC levers until the MD sets them), escalation (null
+  // = MD decision pending). See utils/commercial/omPolicy.js.
+  om: OM_DEFAULTS,
 });
 
 const PROPOSAL_DEFAULTS = Object.freeze({
@@ -107,6 +112,9 @@ const PROPOSAL_DEFAULTS = Object.freeze({
     smallDealMaxNetEgp: null,
   },
   priceNote: 'Equipment prices are based on supplier quotations current at the date of this proposal.',
+  // Developer Note Rev 01, P1: the "Warranty" column of the proposal's option comparison - a short
+  // form of the delivery and warranty text below (edit both together on Pricing Config > Proposal).
+  warrantySummary: 'Modules 12-yr product / 25-yr performance; inverter 5 yr; workmanship 2 yr',
   deliveryWarranty: [
     'Delivery and installation: 6 to 8 weeks from order confirmation and advance payment, subject to equipment availability.',
     'Modules: 12-year product and 25-year linear performance warranty (manufacturer). Inverter: 5-year manufacturer warranty, extendable. Installation workmanship: 2 years by Reservia.',
@@ -212,6 +220,7 @@ function validateEngine(patch, current) {
     }
     next.cityRegions = table;
   }
+  if (patch.om !== undefined) next.om = validateOm(patch.om, current.om);
   if (patch.twoPhaseEscalation) {
     const t = patch.twoPhaseEscalation;
     if (t.first !== undefined) next.twoPhaseEscalation.first = num('Two-phase escalation, first rate', t.first, 0, 1);
@@ -229,6 +238,7 @@ function validateProposal(patch, current) {
   if (patch.senderMailbox !== undefined) next.senderMailbox = text(patch.senderMailbox, 120);
   if (isObj(patch.company)) for (const k of Object.keys(next.company)) if (patch.company[k] !== undefined) next.company[k] = text(patch.company[k], 200);
   for (const k of ['inclusions', 'exclusions', 'priceNote']) if (patch[k] !== undefined) next[k] = text(patch[k], 1500);
+  if (patch.warrantySummary !== undefined) next.warrantySummary = text(patch.warrantySummary, 200);
   if (isObj(patch.paymentTerms)) {
     for (const k of ['standard', 'small']) if (patch.paymentTerms[k] !== undefined) next.paymentTerms[k] = text(patch.paymentTerms[k], 500);
     if (patch.paymentTerms.smallDealMaxNetEgp !== undefined) {

@@ -106,6 +106,8 @@ export default function OverviewTab({
             value={[project.estimatedKwp != null ? `${project.estimatedKwp} kWp` : null, project.estimatedValueEgp != null ? formatAmount(project.estimatedValueEgp, "EGP") : null].filter(Boolean).join(" - ")}
           />
         )}
+        {/* Developer Note Rev 01, L5: the lead's estimate next to the design kWp; flagged above a 30% gap. */}
+        <CapacityCheckRow estimatedKwp={project.estimatedKwp ?? null} designKwp={revision?.capacity?.designKwp ?? project.capacityCheck?.designKwp ?? null} />
         {project.leadSource && <Row label={translate("Lead source", "مصدر العميل")} value={[project.leadSource, project.leadCampaign].filter(Boolean).join(" - ")} />}
       </SectionCard>
 
@@ -185,4 +187,27 @@ export default function OverviewTab({
       </SectionCard>
     </div>
   );
+}
+
+/** Developer Note Rev 01, L5: "Estimate 50 kWp | Design 80 kWp | +60%" - red above a 30% gap either way. */
+export function CapacityCheckRow({ estimatedKwp, designKwp }: { estimatedKwp: number | null; designKwp: number | null }) {
+  const { translate } = useLanguage();
+  if (!(Number(estimatedKwp) > 0) || !(Number(designKwp) > 0)) return null;
+  const gap = capacityGap(Number(estimatedKwp), Number(designKwp));
+  return (
+    <div className="flex justify-between gap-3 border-b border-gray-50 py-1.5 text-sm">
+      <span className="text-gray-500">{translate("Estimate vs design", "التقدير مقابل التصميم")}</span>
+      <span data-testid="capacity-check" className={`text-end font-medium ${gap.flag ? "text-red-600" : "text-gray-800"}`}>
+        {translate("Estimate", "التقدير")} {estimatedKwp} kWp | {translate("Design", "التصميم")} {designKwp} kWp | {gap.gapPct >= 0 ? "+" : ""}
+        {Math.round(gap.gapPct * 1000) / 10}%
+        {gap.flag && <span className="ms-1">{translate("- gap above 30%, check the estimate or the design", "- فرق أكبر من 30%، راجع التقدير أو التصميم")}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** Same rule as backend utils/commercial/capacityGap.js: (design - estimate) / estimate, flagged above 30%. */
+export function capacityGap(estimatedKwp: number, designKwp: number) {
+  const gapPct = (designKwp - estimatedKwp) / estimatedKwp;
+  return { gapPct, flag: Math.abs(gapPct) > 0.3 + 1e-9 };
 }

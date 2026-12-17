@@ -96,11 +96,16 @@ exports.getDashboard = asyncHandler(async (req, res) => {
   // role (technical, procurement, member). Same gate as the Overview tab's price section.
   // Pricing confidentiality: every money KPI (incl. the material cost) for pricing roles only.
   // 30 Nov 2026 (B3): selling KPIs for selling roles; the material cost for cost roles (Technical too).
+  // Developer Note Rev 01, M12: recurring O&M revenue, reported SEPARATELY from the EPC figures above
+  // (O&M contracts are their own records - never counted in the EPC project value, GP or win share).
+  // eslint-disable-next-line global-require
+  data.omRevenue = await require('../../services/commercial/omContractService').omSummary();
   if (!canSeeCosts(req.commercialRoles)) delete data.totalEstimatedMaterialCost;
   if (!canSeePricing(req.commercialRoles)) {
     delete data.totalEstimatedProjectValue;
     delete data.expectedGrossProfit;
     delete data.averageMarginPct;
+    data.omRevenue = { wonContracts: data.omRevenue.wonContracts, activeContracts: data.omRevenue.activeContracts, openPipeline: data.omRevenue.openPipeline };
   }
 
   res.status(200).json(apiResponse('Dashboard retrieved successfully', true, data));

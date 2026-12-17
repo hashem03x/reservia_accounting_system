@@ -3,6 +3,8 @@ const mongoose = require('mongoose');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const User = require('../../models/userModel');
+const { capacityGap } = require('../../utils/commercial/capacityGap');
+const { optionCapacity } = require('../../services/commercial/revisionOptions');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const ApiFeatures = require('../../utils/apiFeatures');
@@ -143,6 +145,8 @@ exports.getProject = asyncHandler(async (req, res, next) => {
   if (!project) return next(new ApiError('Deal Engine project not found.', 404));
   const data = project.toObject();
   if (data.currentRevision) data.currentRevision.waitingOn = waitingOn(project.currentRevision);
+  // Developer Note Rev 01, L5: the lead's estimate next to the design kWp, flagged above a 30% gap.
+  data.capacityCheck = capacityGap(project.estimatedKwp, data.currentRevision ? optionCapacity(data.currentRevision).designKwp : null);
   res.status(200).json(apiResponse('Project retrieved successfully', true, shapeProjectForRole(data, req.commercialRoles)));
 });
 
@@ -277,13 +281,14 @@ exports.selectOption = asyncHandler(async (req, res, next) => {
   const revision = await CommercialRevision.findById(project.currentRevision);
   if (!revision) throw new ApiError('This deal has no revision yet.', 400);
   // eslint-disable-next-line global-require
-  const { getOption } = require('../../services/commercial/revisionOptions');
+  const { getOption, setAcceptedOption } = require('../../services/commercial/revisionOptions');
   const key = req.body?.optionKey;
   const option = getOption(revision, key);
   if (!option) throw new ApiError(`Option ${key} was not found on the current revision.`, 404);
   project.selectedOptionKey = key;
   await project.save();
-  revision.selectedOptionKey = key;
+  // P8: the accepted option also becomes the revision's stored top level (Create PR, exports).
+  setAcceptedOption(revision, key);
   await revision.save();
   res.status(200).json(apiResponse(`Option ${key} (${option.name || key}) recorded as the customer's accepted option.`, true, shapeProjectForRole(project.toObject(), req.commercialRoles)));
 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const mongoose = require('mongoose');
+const { sizeError } = require('../../utils/crm/leadSize');
 const ApiError = require('../../utils/apiError');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const Lead = require('../../models/crm/leadModel');
@@ -80,7 +81,11 @@ function validateCrmInput(raw) {
     else values.governorate = g;
   }
   values.partnerName = crm.partnerName ? String(crm.partnerName).trim().slice(0, 150) || null : null;
-  values.estimatedKwp = optionalAmount(crm.estimatedKwp, 'Estimated capacity (kWp)', errors);
+  // Developer Note Rev 01, L4: the same size rule as New Lead - "Estimated capacity, kWp" is mandatory
+  // (above 0, up to two decimals); it becomes the new lead's size and the project's estimated capacity.
+  const sizeMessage = sizeError(crm.estimatedKwp, { required: true, label: 'Estimated capacity, kWp' });
+  if (sizeMessage) errors.push(sizeMessage);
+  else values.estimatedKwp = Number(crm.estimatedKwp);
   values.estimatedValueEgp = optionalAmount(crm.estimatedValueEgp, 'Estimated project value (EGP)', errors);
   return { values, errors };
 }

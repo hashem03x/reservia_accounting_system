@@ -139,7 +139,7 @@ async function team() {
 }
 async function lead(owner, extra = {}) {
   seq += 1;
-  const { lead: l } = await leadService.intakeLead({ governorate: 'Cairo', phone: `0101111${String(seq).padStart(4, '0')}`, channel: 'phone', source: 'Referral', name: `Lead ${seq}` }, { userId: owner ? owner._id : null });
+  const { lead: l } = await leadService.intakeLead({ governorate: 'Cairo', systemSizeKwp: 10, phone: `0101111${String(seq).padStart(4, '0')}`, channel: 'phone', source: 'Referral', name: `Lead ${seq}` }, { userId: owner ? owner._id : null });
   await Lead.updateOne({ _id: l._id }, { $set: { owner: owner ? owner._id : null, ...extra } });
   return Lead.findById(l._id).lean();
 }

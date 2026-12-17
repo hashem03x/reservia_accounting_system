@@ -22,6 +22,7 @@ type NullablePct = number | "";
 const toPctOrUnset = (fraction: number | null | undefined): NullablePct => (fraction == null ? "" : toPct(fraction));
 const fromPctOrUnset = (pct: NullablePct): number | null => (pct === "" ? null : pct / 100);
 import EngineSettingsCard from "./engine-settings-card";
+import OmPolicyCard, { OmPolicySettings } from "./om-policy-card";
 import RatesMatrixCard from "./rates-matrix-card";
 import ProposalTextCard, { ProposalSettings } from "./proposal-text-card";
 
@@ -545,6 +546,12 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
         <div className="mt-4">
           <ScopeSection prefix="engine" />
           <EngineSettingsCard key={`${config.version}-${config.scope?.projectVersion ?? 0}`} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} />
+        </div>
+      )}
+      {/* Developer Note Rev 01, Part A: the O&M price policy - global only (O&M contracts price from the global configuration). */}
+      {!project && (config.engine as unknown as { om?: OmPolicySettings } | undefined)?.om && (
+        <div className="mt-4">
+          <OmPolicyCard key={`om-${config.version}`} om={(config.engine as unknown as { om: OmPolicySettings }).om} canManage={canManage} onSaved={load} endpoint={base} />
         </div>
       )}
       {config.proposal && (

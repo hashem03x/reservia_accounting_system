@@ -543,6 +543,19 @@ const batteryCandidate = item => {
   const capacityKwh = (item.attrs?.voltageV ?? item.n1) > 0 && (item.attrs?.capacityAh ?? item.n2) > 0 ? ((item.attrs?.voltageV ?? item.n1) * (item.attrs?.capacityAh ?? item.n2)) / 1000 : null;
   return { key: item.key, unitPrice: item.unitPrice, capacityKwh, ratedDischargeKw: item.attrs?.ratedDischargeKw ?? null };
 };
+/**
+ * Developer Note Rev 01, P9 (17 Dec 2026): exactly which technical-data fields a lithium battery
+ * item is missing - named per field (never "capacity or discharge"), so Procurement knows what to
+ * complete on Materials. Nothing is ever filled in or assumed here.
+ */
+function missingBatteryData(item) {
+  const missing = [];
+  if (!((item.attrs?.voltageV ?? item.n1) > 0)) missing.push({ field: 'voltageV', label: 'nominal voltage (V) - needed for the usable kWh' });
+  if (!((item.attrs?.capacityAh ?? item.n2) > 0)) missing.push({ field: 'capacityAh', label: 'capacity (Ah) - needed for the usable kWh' });
+  if (!(item.attrs?.ratedDischargeKw > 0)) missing.push({ field: 'ratedDischargeKw', label: 'rated discharge power (kW)' });
+  return missing;
+}
+const missingDetail = (item, missing) => ({ key: item.key, id: item._id ? String(item._id) : null, category: item.category, fields: missing.map(m => m.field) });
 const inverterCandidate = item => ({ key: item.key, unitPrice: item.unitPrice, ratedKw: item.attrs?.ratedKw ?? item.n1 ?? null });
 
 /**
@@ -565,7 +578,12 @@ async function resolveBatteryPick({ ei, usableKwh, rules }) {
     }
     const c = batteryCandidate(item);
     if (!(c.capacityKwh > 0) || !(c.ratedDischargeKw > 0)) {
-      throw new ApiError(`Price Book item "${item.key}" (lithium battery) is missing its capacity (voltage x Ah) or rated discharge power (kW) in its technical data - complete it before calculating. A missing value is never taken as 0 or ignored.`, 400);
+      const missing = missingBatteryData(item);
+      throw new ApiError(
+        `Price Book item "${item.key}" (lithium battery) is missing technical data: ${missing.map(m => m.label).join('; ')}. Complete it on Materials (technical data) before calculating. A missing value is never taken as 0 or ignored.`,
+        400,
+        { missingTechnicalData: [missingDetail(item, missing)] }
+      );
     }
     const dod = hybridSizing.resolveDodPct(item.attrs?.dodPct, rules);
     const nameplateKwh = hybridSizing.batteryNameplateCapacityKwh({ usableKwh, dodPct: dod.dodPct });
@@ -593,8 +611,18 @@ async function resolveBatteryPick({ ei, usableKwh, rules }) {
   }
   if (!best) {
     const reasons = hybridSizing.explainBatteryRejection({ candidates: allCandidates });
-    const detail = reasons.length ? reasons.map(r => `"${r.key}": ${r.reason}`).join('; ') : 'no "Lithium Batteries" items exist in the Price Book at all';
-    throw new ApiError(`No lithium battery in the Price Book can meet the required ${Math.round(usableKwh)} kWh usable capacity and ${criticalLoadKw} kW critical load discharge requirement. Checked: ${detail}.`, 400);
+    // P9: an item rejected for missing technical data names EVERY missing field (and is linked by key).
+    const incomplete = items.map(it => ({ it, missing: missingBatteryData(it) })).filter(x => x.missing.length);
+    const reasonFor = r => {
+      const inc = incomplete.find(x => x.it.key === r.key);
+      return inc && r.reason !== 'no valid supplier or reference price' ? `missing technical data: ${inc.missing.map(m => m.label).join('; ')}` : r.reason;
+    };
+    const detail = reasons.length ? reasons.map(r => `Price Book item "${r.key}": ${reasonFor(r)}`).join('; ') : 'no "Lithium Batteries" items exist in the Price Book at all';
+    throw new ApiError(
+      `No lithium battery in the Price Book can meet the required ${Math.round(usableKwh)} kWh usable capacity and ${criticalLoadKw} kW critical load discharge requirement. Checked: ${detail}.`,
+      400,
+      incomplete.length ? { missingTechnicalData: incomplete.map(x => missingDetail(x.it, x.missing)) } : null
+    );
   }
   const item = items.find(it => it.key === best.key);
   return { item, qty: best.qty, dod: bestDod, selectionMethod: 'auto', totalCost: best.totalCost, nameplateKwh: bestNameplateKwh };
@@ -1073,4 +1101,5 @@ function assertValidBoqLinePrices(lines) {
   );
 }
 
-module.exports = { HYBRID_BOQ_STRUCTURE, buildBoq, runHybrid, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog, assertValidBoqLinePrices };
+module.exports = {
+  missingBatteryData, HYBRID_BOQ_STRUCTURE, buildBoq, runHybrid, priceBoq, computeFeasibility, applyManualOverrides, buildPumpingBoqLines, normalizeEngineeringInput, verifyAcCableSizing, buildOnGridCatalog, assertValidBoqLinePrices };

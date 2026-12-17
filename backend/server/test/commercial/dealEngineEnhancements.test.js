@@ -108,7 +108,7 @@ async function customer() {
 }
 async function deal(t, { by = t.md } = {}) {
   const c = await customer();
-  const p = await api('POST', '/api/v1/commercial/projects', { user: by, body: { name: 'Enhancements deal', customer: c._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', crmLead: { channel: 'phone', source: 'Referral' } } });
+  const p = await api('POST', '/api/v1/commercial/projects', { user: by, body: { name: 'Enhancements deal', customer: c._id, country: 'Egypt', region: REGION, category: 'On-Grid C&I', scope: 'Supply & Installation', crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' } } });
   assert.equal(p.status, 201, p.text);
   await mongoose.model('CommercialProject').updateOne({ _id: p.body.data.project._id }, { $set: { owner: t.sales._id } });
   const r = await api('POST', `/api/v1/commercial/revisions/project/${p.body.data.project._id}`, { user: t.md, body: { engineeringInput: INPUT } });
@@ -406,7 +406,7 @@ maybeTest('2: MD and BDM create a project and its CRM lead (new lead, initial st
 
   // the BDM too
   const c2 = await customer();
-  const b = await createProject(t.bdm, { ...HEADER(c2), crmLead: { channel: 'phone', source: 'Google Ads' } });
+  const b = await createProject(t.bdm, { ...HEADER(c2), crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Google Ads' } });
   assert.equal(b.status, 201, b.text);
   assert.equal(b.body.data.crmLead.mode, 'created');
 
@@ -436,7 +436,7 @@ maybeTest('2: other roles cannot create a project (direct API refused, nothing w
   const noCrm = await createProject(t.md, HEADER(c));
   assert.equal(noCrm.status, 400);
   assert.match(noCrm.body.message, /CRM channel/);
-  assert.equal((await createProject(t.md, { ...HEADER(c), crmLead: { channel: 'web_form', source: 'Other' } })).status, 400, 'automated channels are not typed by a person');
+  assert.equal((await createProject(t.md, { ...HEADER(c), crmLead: { estimatedKwp: 80, channel: 'web_form', source: 'Other' } })).status, 400, 'automated channels are not typed by a person');
   assert.deepEqual(await counts(), before);
 });
 
