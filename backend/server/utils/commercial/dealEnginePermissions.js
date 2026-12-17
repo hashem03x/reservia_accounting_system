@@ -87,10 +87,11 @@ const PROJECT_TAB_MATRIX = {
   // B3 "BOQ: selling prices, margins, price summary": MD full, BDM/Marketing/Sales view, Technical hidden.
   boqSelling: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
   // 17 Dec 2026 (MD): the supplier discount % APPLIED to each BOQ line - visible to the Technical
-  // Engineer as well (next to the category addition % and discount % it already sees), still edited
-  // by the MD only (revisionService.js#setLinePricing keeps checking boqSelling's edit level for the
-  // write). Every other role keeps exactly the boqSelling visibility it had.
-  boqSupplierDiscount: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'view', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // Engineer as well (next to the category addition % and discount % it already sees). EDITED per
+  // line by the MD and the Technical Engineer (revisionService.js#setLinePricing checks this row's
+  // edit level for the write). Every other role keeps exactly the boqSelling visibility it had
+  // (view or hidden - never edit).
+  boqSupplierDiscount: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
   // The project-level pricing stack (to be replaced by per-line pricing, Part A3): selling information,
   // read-only for everyone but the MD (overhead/contingency/profit/bonus/incentive come only from
   // Pricing Configuration). 'limited' = may set the category addition % and discount %.
@@ -238,9 +239,10 @@ const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategory
 // with the % itself hidden.
 const BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS = ['supplierDiscountPct', 'supplierDiscountAmt', 'supplierDiscountSource', 'listUnitPrice', 'listTotal'];
 
-// The part of the supplier-discount fields a cost role with boqSupplierDiscount 'view' (the Technical
-// Engineer, 17 Dec 2026) is shown: the % actually applied to the line and where it came from
-// (override / inherited). The discount amount and the list figures stay hidden as before.
+// The part of the supplier-discount fields a cost role with boqSupplierDiscount access (the Technical
+// Engineer, 17 Dec 2026 - views and edits the % per line) is shown: the % actually applied to the
+// line and where it came from (override / inherited). The discount amount and the list figures stay
+// hidden as before.
 const BOQ_LINE_SUPPLIER_DISCOUNT_VIEW_FIELDS = ['supplierDiscountPct', 'supplierDiscountSource'];
 
 /** True for a role that may SEE the supplier discount % on BOQ lines (boqSupplierDiscount row). */

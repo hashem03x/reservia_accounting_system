@@ -775,12 +775,12 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
     throw new ApiError('Setting a BOQ line\'s category addition or discount is for the MD, BDM, Sales Engineer or Technical Engineer.', 403);
   }
   if (!Array.isArray(changes) || !changes.length) throw new ApiError('Send the lines to change: [{ component, categoryAdditionPct, discountPct }].', 400);
-  // 4 Dec 2026: a supplier discount is held to the SAME boundary as selling price/margin
-  // (boqSelling), not the wider boqMarkup one above - the Technical Engineer may set category
-  // addition/discount but never a negotiated supplier term, same as they never see one on read
-  // (BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS, costBoqLine).
-  if (changes.some(c => c && c.supplierDiscountPct !== undefined) && !canEdit(widestLevel(PROJECT_TAB_MATRIX.boqSelling, roles))) {
-    throw new ApiError('Setting a BOQ line\'s supplier discount is for the MD.', 403);
+  // A supplier discount has its own, narrower gate than the boqMarkup one above (17 Dec 2026, MD):
+  // only the MD and the Technical Engineer edit it (boqSupplierDiscount 'edit'); BDM, Sales, the
+  // S&C Director and Marketing may at most view it. The Technical Engineer still never sees the
+  // discount amount or the list figures (costBoqLine keeps only the % and its source).
+  if (changes.some(c => c && c.supplierDiscountPct !== undefined) && !canEdit(widestLevel(PROJECT_TAB_MATRIX.boqSupplierDiscount, roles))) {
+    throw new ApiError('Setting a BOQ line\'s supplier discount is for the MD or the Technical Engineer.', 403);
   }
   if (changes.length > 500) throw new ApiError('Too many lines in one request.', 400);
   const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });

@@ -69,24 +69,35 @@ describe("BOQ per-line pricing (Part A3)", () => {
     expect(call?.[0]).toMatchObject({ url: "commercial/revisions/r1/line-pricing", method: "PATCH", data: { lines: [{ component: "PV Modules", categoryAdditionPct: 0.1, discountPct: 0.05 }] } });
   });
 
-  it("17 Dec 2026: the Technical Engineer SEES the applied supplier discount % next to category addition and discount - read-only, never sent", async () => {
+  it("17 Dec 2026: the Technical Engineer SEES and EDITS the applied supplier discount % next to category addition and discount; saving sends it as a fraction", async () => {
     privateRequestMock.mockImplementation(async (req: { url: string }) => (req.url.endsWith("/line-pricing") ? { message: "1 BOQ line(s) re-priced.", data: {} } : { data: [] }));
+    // Technical's line as the API returns it: no listTotal / supplierDiscountAmt / selling figures (total = the list cost).
     const { onChanged } = renderTab(
-      revision([line({ unitSellingPrice: undefined, lineSellingTotal: undefined, belowCost: undefined, supplierDiscountPct: 0.08, supplierDiscountSource: "override", netTotal: 9200 })], { pricing: { categoryAdditionPct: 0.19, discountPct: 0, supplierDiscountPct: 0.05 } }),
+      revision([line({ unitSellingPrice: undefined, lineSellingTotal: undefined, belowCost: undefined, supplierDiscountPct: 0.08, supplierDiscountSource: "override", netTotal: 9200, finalLineTotal: 10948 })], { pricing: { categoryAdditionPct: 0.19, discountPct: 0, supplierDiscountPct: 0.05 } }),
       "technical"
     );
     const sd = screen.getByTestId("boq-line-supplier-discount") as HTMLInputElement;
     expect(sd.value).toBe("8%");
-    expect(sd.disabled).toBe(true);
+    expect(sd.disabled).toBe(false);
     expect((screen.getByTestId("boq-line-category-addition") as HTMLInputElement).value).toBe("19%");
     expect((screen.getByTestId("boq-line-discount") as HTMLInputElement).value).toBe("0%");
     expect(screen.queryByTestId("boq-price-summary")).toBeNull();
-    // Saving the percentages Technical may set never carries a supplier discount.
-    fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "5" } });
+    expect(screen.getByTestId("boq-line-net-total").textContent).toContain("9,200");
+    // Unsaved preview: net = 10,000 list x (1 - 10%) = 9,000; final = 9,000 x (1 + 19% - 0) = 10,710.
+    fireEvent.change(sd, { target: { value: "10" } });
+    expect(screen.getByTestId("boq-line-net-total").textContent).toContain("9,000");
+    expect(screen.getByTestId("boq-line-final-total").textContent).toContain("10,710");
     fireEvent.click(screen.getByTestId("boq-save-line-pricing"));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     const call = privateRequestMock.mock.calls.find((c) => String(c[0].url).endsWith("/line-pricing"));
-    expect(call?.[0].data.lines[0]).not.toHaveProperty("supplierDiscountPct");
+    expect(call?.[0]).toMatchObject({ url: "commercial/revisions/r1/line-pricing", method: "PATCH", data: { lines: [{ component: "PV Modules", supplierDiscountPct: 0.1 }] } });
+  });
+
+  it("17 Dec 2026: a view-only role (Sales) sees the supplier discount % but cannot edit it", () => {
+    renderTab(revision([line({ supplierDiscountPct: 0.08, supplierDiscountSource: "override", listTotal: 10000, netTotal: 9200 })]), "sales");
+    const sd = screen.getByTestId("boq-line-supplier-discount") as HTMLInputElement;
+    expect(sd.value).toBe("8%");
+    expect(sd.disabled).toBe(true);
   });
 
   it("procurement (no cost access) still sees no supplier discount column", () => {

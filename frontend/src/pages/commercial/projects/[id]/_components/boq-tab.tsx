@@ -60,11 +60,12 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const showMarkup = canView(markup);
   const canSetMarkup = canEdit(markup);
   const selling = canView(projectTabAccess(roles, "boqSelling"));
-  // 4 Dec 2026: supplier discount is editable by the MD only (boqSelling's own edit level), not the
-  // wider boqMarkup list category addition/discount use. 17 Dec 2026: the applied % is VISIBLE to the
-  // Technical Engineer too (boqSupplierDiscount row; the API now returns it for that role) - read-only.
+  // Supplier discount % (boqSupplierDiscount row, 17 Dec 2026): edited per line by the MD and the
+  // Technical Engineer; BDM, Sales, the S&C Director and Marketing see it read-only. Narrower than the
+  // boqMarkup list category addition/discount use. The Technical Engineer gets the % only (no amount,
+  // no list figures) - its Net cost preview below uses `line.total`, which is the list cost.
   const canViewSupplierDiscount = canView(projectTabAccess(roles, "boqSupplierDiscount"));
-  const canEditSupplierDiscount = canEdit(projectTabAccess(roles, "boqSelling"));
+  const canEditSupplierDiscount = canEdit(projectTabAccess(roles, "boqSupplierDiscount"));
   // Edited values in PERCENT (the API takes fractions).
   const [linePct, setLinePct] = useState<Record<string, { categoryAdditionPct?: number; discountPct?: number; supplierDiscountPct?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });

@@ -198,7 +198,7 @@ maybeTest('A3 (Part E): 10% category addition and 5% discount on ONE line - only
   assert.deepEqual(again.body.data.linePricing.changed, []);
 });
 
-maybeTest('A3 (Part E): Technical sets category/discount - saved, no selling price back; Sales/BDM editing a unit cost - refused; nobody sets a policy lever on a project', async () => {
+maybeTest('A3 (Part E): Technical sets category/discount and the line supplier discount - saved, no selling price back; Sales/BDM editing a unit cost - refused; nobody sets a policy lever on a project', async () => {
   const t = await team();
   const { revisionId } = await deal(t);
   const line = pricedLine(await stored(revisionId));
@@ -208,14 +208,38 @@ maybeTest('A3 (Part E): Technical sets category/discount - saved, no selling pri
   assert.equal(l.categoryAdditionPct, 0.12);
   for (const k of ['unitSellingPrice', 'lineSellingTotal', 'lineMargin', 'lineMarginPct', 'belowCost']) assert.equal(l[k], undefined, k);
   // 17 Dec 2026: Technical VIEWS the supplier discount % actually applied to the line (the stored
-  // value, as the MD sees it) - never its amount or the list figures - and still may not set it.
+  // value, as the MD sees it) - never its amount or the list figures - and EDITS it per line.
   const mdView = (await stored(revisionId)).boqLines.find(x => x.component === line.component);
   assert.equal(typeof l.supplierDiscountPct, 'number', 'Technical sees the applied supplier discount %');
   assert.equal(l.supplierDiscountPct, mdView.supplierDiscountPct);
   for (const k of ['supplierDiscountAmt', 'listUnitPrice', 'listTotal']) assert.equal(l[k], undefined, k);
-  const sdWrite = await setLines(t.tech, revisionId, [{ component: line.component, supplierDiscountPct: 0.1 }]);
-  assert.equal(sdWrite.status, 403, 'Technical may not set a supplier discount');
-  assert.equal((await stored(revisionId)).boqLines.find(x => x.component === line.component).supplierDiscountPct, mdView.supplierDiscountPct, 'unchanged');
+  const newSd = Math.abs(mdView.supplierDiscountPct - 0.07) > 1e-9 ? 0.07 : 0.09;
+  const sdWrite = await setLines(t.tech, revisionId, [{ component: line.component, supplierDiscountPct: newSd }]);
+  assert.equal(sdWrite.status, 200, `Technical sets a line's supplier discount: ${sdWrite.text}`);
+  assert.deepEqual(sdWrite.body.data.linePricing.changed, [line.component]);
+  const sdStored = (await stored(revisionId)).boqLines.find(x => x.component === line.component);
+  assert.equal(sdStored.supplierDiscountPct, newSd, 'stored on the line');
+  assert.equal(sdStored.supplierDiscountSource, 'override');
+  // The net cost follows the new % (list cost x (1 - supplier discount)), and moved from before.
+  assert.ok(Math.abs(sdStored.netTotal - sdStored.listTotal * (1 - newSd)) < 1e-6, `net ${sdStored.netTotal} vs list ${sdStored.listTotal}`);
+  assert.ok(Math.abs(sdStored.netTotal - mdView.netTotal) > 1e-6, 'net cost changed');
+  assert.equal(sdStored.listTotal, mdView.listTotal, 'list cost unchanged');
+  // Technical's response shows the new % and net cost - still no selling figures, amount or list figures.
+  const sdLine = sdWrite.body.data.boqLines.find(x => x.component === line.component);
+  assert.equal(sdLine.supplierDiscountPct, newSd);
+  assert.equal(sdLine.supplierDiscountSource, 'override');
+  assert.ok(Math.abs(sdLine.netTotal - sdStored.netTotal) < 1e-9, 'Technical sees the new net cost');
+  for (const k of ['unitSellingPrice', 'lineSellingTotal', 'lineMargin', 'lineMarginPct', 'belowCost', 'unitAfterCategoryAddition', 'lineAfterCategoryAddition', 'markupBuild', 'supplierDiscountAmt', 'listUnitPrice', 'listTotal']) {
+    assert.equal(sdLine[k], undefined, `after the supplier-discount write: ${k}`);
+  }
+  assert.equal(sdWrite.body.data.feasibility, undefined);
+  assert.equal(sdWrite.body.data.pricing.netExclVat, undefined);
+  assert.equal(sdWrite.body.data.linePricing.belowCostLines, undefined);
+  // Sales (boqMarkup edit, supplier discount view only) is still refused.
+  const salesSd = await setLines(t.sales, revisionId, [{ component: line.component, supplierDiscountPct: 0.2 }]);
+  assert.equal(salesSd.status, 403, salesSd.text);
+  assert.match(salesSd.body.message, /supplier discount is for the MD or the Technical Engineer/);
+  assert.equal((await stored(revisionId)).boqLines.find(x => x.component === line.component).supplierDiscountPct, newSd, 'unchanged by the refused write');
   assert.equal(res.body.data.feasibility, undefined);
   assert.equal(res.body.data.pricing.netExclVat, undefined, 'no price summary for Technical');
   assert.equal(res.body.data.linePricing.belowCostLines, undefined);

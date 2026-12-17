@@ -8,9 +8,11 @@ const { priceLines } = require('../../services/commercial/commercialPricingServi
 const revisionService = require('../../services/commercial/revisionService');
 
 // 17 Dec 2026 (MD): the Technical Engineer can SEE the supplier discount % applied to each BOQ line
-// (next to the category addition % and discount % it already sees) - view only, nothing else opens.
-// Pure tests (no DB): the redaction runs on a plain revision object, and the write guard refuses
-// before any database read.
+// (next to the category addition % and discount % it already sees) and - second 17 Dec change -
+// EDIT it per line (line pricing). Nothing else opens: no selling price, margin, GP, discount amount
+// or list figures. Pure tests (no DB): the redaction runs on a plain revision object, and the write
+// guards are probed before any database read (a 501-line request is refused for its size right
+// AFTER the permission checks, so "too many lines" proves the permission gate was passed).
 
 const LEVERS = { overheadPct: 0.34, contingencyPct: 0.02, profitPct: 0.1, salesBonusPct: 0.08, engineeringIncentivePct: 0.02, categoryAdditionPct: 0, discountPct: 0, supplierDiscountPct: 0.05, pricingMethod: 'gp' };
 
@@ -81,19 +83,57 @@ test('the Technical Engineer still gets NO selling price, margin, GP, EBITDA, fe
   assert.equal(out.pricingConfigApplied, undefined);
 });
 
-test('Technical may not WRITE a supplier discount - line pricing and pricing overrides both refuse', async () => {
-  assert.equal(projectTabAccess(['technical'], 'boqSupplierDiscount'), 'view');
-  assert.equal(projectTabAccess(['technical'], 'boqSelling'), 'hidden', 'the write gate (boqSelling edit) is unchanged');
+/** 501 supplier-discount changes: refused for their number ("Too many lines") only once every permission check has passed. */
+const tooManySupplierDiscountChanges = () => Array.from({ length: 501 }, (_, i) => ({ component: `Line ${i}`, supplierDiscountPct: 0.1 }));
+
+test('Technical may EDIT a BOQ line\'s supplier discount (line pricing) - the permission gate lets it through', async () => {
+  assert.equal(projectTabAccess(['technical'], 'boqSupplierDiscount'), 'edit');
+  assert.equal(projectTabAccess(['technical'], 'boqSelling'), 'hidden', 'still no selling access');
   await assert.rejects(
-    () => revisionService.setLinePricing('000000000000000000000000', [{ component: 'PV Modules', supplierDiscountPct: 0.1 }], { roles: ['technical'] }),
-    /supplier discount is for the MD/
+    () => revisionService.setLinePricing('000000000000000000000000', tooManySupplierDiscountChanges(), { roles: ['technical'] }),
+    err => {
+      assert.doesNotMatch(err.message, /supplier discount is for/);
+      assert.match(err.message, /Too many lines/);
+      return true;
+    }
   );
+  // The MD keeps the same right.
+  await assert.rejects(
+    () => revisionService.setLinePricing('000000000000000000000000', tooManySupplierDiscountChanges(), { roles: ['md'] }),
+    /Too many lines/
+  );
+  // The revision-level override (pricingOverrides.supplierDiscountPct) stays refused for Technical -
+  // the per-line edit is the supported path.
   assert.throws(() => assertPricingWriteAllowed(['technical'], { supplierDiscountPct: 0.1 }), /read-only for this role/);
 });
 
-test('every other role keeps exactly the supplier-discount visibility it had (boqSelling) - only Technical changes', () => {
+test('roles without supplier-discount edit are still refused the write (Sales, BDM, S&C Director, Marketing, Procurement, Member)', async () => {
+  // Sales, BDM and the S&C Director have boqMarkup edit, so they reach the supplier-discount check.
+  for (const role of ['sales', 'bdm', 'commercial_director']) {
+    await assert.rejects(
+      () => revisionService.setLinePricing('000000000000000000000000', [{ component: 'PV Modules', supplierDiscountPct: 0.1 }], { roles: [role] }),
+      /supplier discount is for the MD or the Technical Engineer/,
+      role
+    );
+  }
+  // Marketing / Procurement / Member fail the earlier boqMarkup check.
+  for (const role of ['marketing', 'procurement', 'member']) {
+    await assert.rejects(
+      () => revisionService.setLinePricing('000000000000000000000000', [{ component: 'PV Modules', supplierDiscountPct: 0.1 }], { roles: [role] }),
+      /category addition or discount is for/,
+      role
+    );
+  }
+});
+
+test('every other role keeps exactly the supplier-discount access it had (boqSelling visibility) - only Technical changes', () => {
+  assert.equal(PROJECT_TAB_MATRIX.boqSupplierDiscount.technical, 'edit');
+  assert.equal(PROJECT_TAB_MATRIX.boqSupplierDiscount.md, 'edit');
+  for (const [role, level] of Object.entries({ sales: 'view', bdm: 'view', commercial_director: 'view', marketing: 'view', procurement: 'hidden', member: 'hidden' })) {
+    assert.equal(PROJECT_TAB_MATRIX.boqSupplierDiscount[role], level, role);
+  }
   for (const role of Object.keys(PROJECT_TAB_MATRIX.boqSelling)) {
-    const expected = role === 'technical' ? 'view' : PROJECT_TAB_MATRIX.boqSelling[role];
+    const expected = role === 'technical' ? 'edit' : PROJECT_TAB_MATRIX.boqSelling[role];
     assert.equal(PROJECT_TAB_MATRIX.boqSupplierDiscount[role], expected, role);
   }
   // Selling roles keep everything (unchanged path).
