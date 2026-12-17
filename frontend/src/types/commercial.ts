@@ -437,6 +437,8 @@ export type ExecutiveReviewRow = {
   designKwp: number | null; batteryKwh: number | null; yearlyGenerationKwh: number | null;
   netExclVat: number | null; grossInclVat: number | null; perKwpExclVat: number | null; paybackLabel: string | null;
   cogs: number | null; grossProfitPct: number | null; ebitdaPctOfNet: number | null; tier: string | null; mdReasons?: string[];
+  // Client retest 18 Dec 2026: the option's O&M section (separate from the EPC price).
+  omIncluded?: boolean; omTier?: string | null; omTermYears?: number | null; omYearlyFee?: number | null; omContractValue?: number | null;
 };
 export type ExecutiveReview = { thresholdEgp: number; tierText: string | null; options: ExecutiveReviewRow[] } | null;
 
@@ -544,7 +546,11 @@ export type CommercialProject = {
   estimatedValueEgp?: number | null;
   estimatedKwp?: number | null;
   // Developer Note Rev 01, L5: the lead estimate next to the design kWp (flag above a 30% gap).
-  capacityCheck?: { estimatedKwp: number | null; designKwp: number | null; gapPct: number | null; flag: boolean; thresholdPct: number } | null;
+  capacityCheck?: {
+    estimatedKwp: number | null; designKwp: number | null; gapPct: number | null; flag: boolean; thresholdPct: number;
+    estimateSource?: "project" | "lead" | null; anyFlag?: boolean;
+    options?: { key: string; name: string; estimatedKwp: number | null; designKwp: number | null; gapPct: number | null; flag: boolean }[];
+  } | null;
   leadSource?: string | null;
   leadCampaign?: string | null;
   regionNote?: string | null;

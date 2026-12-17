@@ -3,7 +3,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { MantineProvider } from "@mantine/core";
 import LanguageProvider from "@/context/LanguageContext";
-import { OmContractsPanel, OmSectionCard } from "@/pages/commercial/projects/[id]/_components/om-project-panels";
+import { FeasibilityOmIndicator, OmContractsPanel, OmSectionCard } from "@/pages/commercial/projects/[id]/_components/om-project-panels";
 import LeadOmFields, { EMPTY_LEAD_OM, leadOmPayload } from "@/pages/crm/_shared/lead-om-fields";
 import { dealTypeLabel, isOmDealType, sizeLabel } from "@/pages/crm/_shared/lead-size";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
@@ -33,6 +33,30 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 
+describe("Client retest 18 Dec 2026: Feasibility O&M indicator", () => {
+  const rev = { _id: "r1", updatedAt: "x", viewOptionKey: "C" } as unknown as CommercialRevision;
+  it("shows included / tier / term / yearly fee of the option being viewed, and that O&M is not in the EPC cost", async () => {
+    privateRequestMock.mockResolvedValue({ data: { section: { enabled: true, tier: "standard", termYears: 3 }, offer: { enabled: true, kwp: 100, tier: "standard", segment: "commercial", termYears: 3, ratePerKwpYear: 400, rateFee: 40000, minimumFee: 60000, minimumFeeApplied: true, yearlyFee: 60000, pricePerKwpYear: 600, contractValue: 180000 }, note: "" } });
+    wrap(<FeasibilityOmIndicator revision={rev} />);
+    await waitFor(() => expect(screen.getByTestId("feasibility-om-included").textContent).toBe("Yes"));
+    expect(screen.getByTestId("feasibility-om-tier").textContent).toBe("Standard");
+    expect(screen.getByTestId("feasibility-om-term").textContent).toBe("3 years");
+    expect(screen.getByTestId("feasibility-om-fee").textContent).toMatch(/60,000/);
+    expect(screen.getByTestId("feasibility-om").textContent).toMatch(/not included in the project cost/);
+  });
+  it("an option without O&M says No; a role that cannot see the fee still sees included / tier / term", async () => {
+    privateRequestMock.mockResolvedValue({ data: { section: { enabled: false }, offer: null, note: "" } });
+    wrap(<FeasibilityOmIndicator revision={rev} />);
+    await waitFor(() => expect(screen.getByTestId("feasibility-om-included").textContent).toBe("No"));
+    expect(screen.queryByTestId("feasibility-om-tier")).toBeNull();
+    cleanup();
+    privateRequestMock.mockRejectedValue(new Error("403"));
+    wrap(<FeasibilityOmIndicator revision={{ ...rev, omSection: { enabled: true, tier: "premium", termYears: 5 } } as unknown as CommercialRevision} />);
+    await waitFor(() => expect(screen.getByTestId("feasibility-om-tier").textContent).toBe("Premium"));
+    expect(screen.queryByTestId("feasibility-om-fee")).toBeNull();
+  });
+});
+
 describe("M1 / L6 deal types", () => {
   it("has the four deal types; O&M contract and Service call are about an installed system", () => {
     expect(["new_system", "om_contract", "expansion", "service_call"].map((d) => dealTypeLabel(t)(d as never))).toEqual(["New system", "O&M contract", "Expansion", "Service call"]);
@@ -55,7 +79,7 @@ describe("M4 O&M section on the BOQ", () => {
     const toggle = (await screen.findByTestId("om-section-toggle")) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
-    await waitFor(() => expect(privateRequestMock).toHaveBeenCalledWith(expect.objectContaining({ url: "commercial/revisions/r1/om-section", method: "PATCH", data: { enabled: true, tier: "standard", termYears: 1 } })));
+    await waitFor(() => expect(privateRequestMock).toHaveBeenCalledWith(expect.objectContaining({ url: "commercial/revisions/r1/om-section", method: "PATCH", data: { enabled: true, tier: "standard", termYears: 1, segment: null } })));
     // M-T2 (MD decision 17 Dec 2026): 100 kWp factory Standard, 3 years - the EGP 60,000 minimum applies, 180,000 over the term, with a note on the BOQ line.
     await waitFor(() => expect(screen.getByTestId("om-section-offer").textContent).toMatch(/180,000/));
     expect(screen.getByTestId("om-section-minimum-fee").textContent).toMatch(/Minimum annual fee applied: 100 kWp x EGP 400 = EGP 40,000 is below the EGP 60,000 minimum/);

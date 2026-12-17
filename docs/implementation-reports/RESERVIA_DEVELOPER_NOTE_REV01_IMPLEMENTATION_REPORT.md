@@ -256,13 +256,12 @@ No assertion was weakened.
 ## F. Remaining Issues
 
 ### Development work still required
-1. **P7, Size and Equipment-tier templates: Blocked.**
-   - There is no roof-area limit on every category's input, and no rule for how "30/50/70% of consumption" resizes modules, inverters, cables and mounting.
-   - There is no equivalent-tier relationship in the Price Book.
-   - Building either would invent engineering rules. The DE-CR-OPT-01 §11 text was also not available in the repository; the earlier options report already deferred it for the same reasons.
+1. **P7, Size and Equipment-tier templates: Partially Completed (18 Dec 2026, see I6).** Built for On-Grid C&I and Utility Scale: Size = % of yearly consumption at the design yield, sized by the existing engine; Equipment tier = the module / inverter the MD sets in Pricing Config.
+   - Still open: there is no roof-area limit in the Deal Engine (the engineer checks the roof), and no rule for scaling Hybrid, Off-Grid or Pumping designs.
+   - The DE-CR-OPT-01 §3/§11 text is still not in the repository; the MD should confirm the behaviour.
 2. **P2, known limitation.** A few background writers update only the stored top level, which is the accepted option (or A): the Price Book admin's "price changed" flags, the price-list upload flags and Create PR's ordered quantities. So a "prices changed" flag can be missed on a non-viewed option until it is recalculated. User edits are fully option-scoped. There is also no optimistic locking, the same as before this work.
 3. **M7, automatic rate sources.** The rates are typed in; the region is recorded per line. Pulling them from HR salary data, the Rates matrix (transport, hotel) and an instrument register needs those sources to be agreed and an instrument register built.
-4. **M8, O&M lever UI.** The O&M markup levers are validated on the server but not editable on the card yet.
+4. ~~**M8, O&M lever UI.**~~ **Done 18 Dec 2026** (see I5): the five O&M levers are editable on the O&M policy card.
 5. **M11, ERP side.**
    - The service contract, quarterly invoice schedule and work orders are stored on the O&M record and shown on its page. No ERP sales invoices, journal entries or ERP work-order records are created; the ERP has no service-contract module, and automatic posting must not be guessed.
    - The renewal reminder is a CRM timeline entry plus the `/renewals` list. It is not an e-mail or task notification.
@@ -374,6 +373,227 @@ Committed and pushed (Portal `bb60ca8`, website `27ea090`); not deployed (see G)
 
 ---
 
+## I. Client Retest on ONG-000005 (18 Dec 2026): Fixes
+
+The client's retest on ONG-000005 passed P1 to P5, the O&M section under the EPC price, and the 10% escalation in the proposal. These are kept, and are re-checked by the tests in I12. ONG-000005 itself was not opened or changed: there is no production access from this environment, and none was used. Everything below was reproduced and tested on the local test database only.
+
+**Committed and pushed to `main`; not deployed.**
+
+### Status summary
+
+| # | Issue | Status |
+|---|---|---|
+| I1 | L-T1: Create Lead enabled without a system size | **Completed** |
+| I2 | M-T2: C&I project priced at the Home O&M rate | **Completed** (the ONG-000005 sub-type is not confirmed; see I2) |
+| I3 | Missing BOQ prices and "PRICE / SIZE NOT AVAILABLE" in the customer proposal | **Completed** (the three lines still need prices; see I3) |
+| I4 | C&I payment terms 90/10 instead of 70/20/10 | **Completed**; the milestone wording **Requires MD Approval** |
+| I5 | M8: O&M markup policy | **Completed** |
+| I6 | P7: Size, Scope and Equipment-tier templates | **Partially Completed** (On-Grid C&I and Utility Scale only; no roof-area check) |
+| I7 | Warranty text | **Completed** for the text the company has given; battery warranty **Requires MD / Procurement data** |
+| I8 | L5: estimated vs design capacity gap | **Completed** |
+| I9 | Feasibility: O&M-included line | **Completed** |
+| I10 | O&M rows in the option comparison | **Completed** |
+| I11 | Yield 1,951 vs 1,734 | **Investigated**: different by design. A hybrid sizing unit bug was found and fixed; the values **Require MD confirmation** |
+
+### I1. L-T1: mandatory system size: Completed
+- **Issue.** On New Lead, the Create Lead button stayed enabled with no system size.
+- **Root cause.** Frontend only. The button's `disabled` rule did not include the size check, and the error under the field showed only after a first submit. The backend already refused a lead without a size.
+- **Backend.** No change needed. Verified by a new API test: the real `createLeadValidator` and `createLead` behind a stubbed login.
+  - `POST /crm/leads` without a size, with 0, or with 3 decimals (7.125) returns **400** with a message naming the field. For an O&M lead the message names "Installed System Size (kWp)".
+  - Nothing is saved. 12.5 kWp returns 201.
+- **Other entry points (L4).** Deal Engine's own lead step requires `estimatedKwp`. CSV import, the website form, ad leads and WhatsApp still create the lead with the "Size missing" flag. As decided on 17 Dec (H3), the stage move past Contacted is blocked until the size is entered.
+- **Frontend.** `components/global/lead-modal/index.tsx`:
+  - Create Lead is disabled while the size is missing or invalid.
+  - The error shows beside the field as soon as it is touched.
+  - A line under the buttons says why Create Lead is disabled.
+  - The O&M label "Installed System Size (kWp)" is unchanged.
+- **Tests.** `leadSizeCommentsRev01.test.js` (new API test, 19/19 pass); `lead-size.test.tsx` (new test: button disabled, message, 0 refused, 12.5 accepted; 8/8 pass).
+
+### I2. M-T2: O&M rate and minimum fee by segment: Completed
+- **Issue.** A C&I project was priced at EGP 650/kWp (Home Standard) instead of EGP 400 (Factory/Commercial Standard), so the EGP 60,000 minimum never applied.
+- **Root cause.** `omSegmentFor` matched the words "villa", "home" or "residential" **anywhere in the project sub-type**, before looking at the category. A C&I project whose sub-type mentions a villa (for example the "Villa / Building" choice, or free text such as "factory near the villas") got the Home column, and with it the Home minimum.
+  - I could not read ONG-000005's actual sub-type: production is not accessible from here. **The client should confirm which sub-type ONG-000005 carries.**
+- **Fix.** `utils/commercial/omPolicy.js`, new `omSegmentBasis`, in this order:
+  1. Agriculture Pumping is Farm.
+  2. Then the CRM lead segment.
+  3. Then the exact Deal Engine sub-type: Villa / Building is Home; Factory, Compound / Commercial, Office / Mall / Retail and O&G Camp are Commercial; Farm is Farm.
+  4. Then free text: Home only when it has a dwelling word and no commercial word.
+  5. Otherwise Commercial.
+- **One segment everywhere.** The same segment chooses the rate **and** the minimum fee. `omOfferFor` (`services/commercial/omSection.js`) is the one function the BOQ card, the customer proposal, the internal copy, the Executive Review and the comparison all read.
+  - It returns the segment, its label and the reason ("sub-type Factory", "chosen on the offer").
+  - The BOQ card shows "Rate and minimum fee: Factory / commercial (sub-type Factory)".
+  - A **Rate segment** selector (Automatic / Factory-commercial / Home / Farm) lets the engineer override it per offer. The choice is saved on the option's O&M section as `segment`.
+  - The proposal's O&M line names the rate ("factory / commercial rate").
+- **Result for 100 kWp factory, Standard, 3 years.** 100 × EGP 400 = 40,000, below the 60,000 minimum, so EGP 60,000 a year and **EGP 180,000** over 3 years. The minimum-fee note is printed.
+  - Escalation is unchanged: fixed within the term, +10% a year from the first renewal (H4).
+- **Files.**
+  - `utils/commercial/omPolicy.js`, `services/commercial/omSection.js`, `services/commercial/revisionService.js` (`segment` saved);
+  - `om-project-panels.tsx`;
+  - tests: `clientRetest18Dec.test.js`, `omContractsRev01.test.js`, `om-rev01.test.tsx`.
+- **Database.** One optional field, `omSection.segment` (null = automatic). No migration.
+
+### I3. Missing BOQ prices and internal placeholders: Completed
+- **Issue.** The customer proposal printed "AC distribution board PRICE / SIZE NOT AVAILABLE"; three BOQ lines had no price.
+- **Root cause.**
+  - The on-grid engine wrote the internal note "PRICE / SIZE NOT AVAILABLE" **into the line description** when no AC distribution board in the Price Book covers the system size. The proposal printed descriptions as they are.
+  - Nothing stopped a customer proposal from being produced with unpriced lines.
+- **The three lines.** I rebuilt a design of the same kind locally (On-Grid C&I, about 293 kWp, Hangar Roof) on the bundled Price Book. It leaves exactly three lines without a price. This matches the client's count, but **ONG-000005's own BOQ was not read** (no production access).
+  1. **AC Distribution Board.** The largest board in the Price Book is for 100 kWp. This is a Price Book gap.
+  2. **AC Cable.** No cable in the Price Book is rated for the AC breaker (above 95 mm²). This is a Price Book gap; issuing was already refused for it.
+  3. **DC Circuit Breaker.** A deliberate manual-entry line: the engineer picks the item on the BOQ tab.
+  - On a smaller design, AC Cable Lugs can also be unpriced.
+  - **No price was invented for any of them.** Procurement must add the board and the cable to the Price Book, or the engineer prices the lines on the BOQ tab.
+- **Fix.**
+  - `onGridEngine.js`: an uncovered board is now a normal "AC distribution board" line with no price and an internal flag ("No AC distribution board in the Price Book covers 293 kWp (the largest is for 100 kWp) - enter the board and its price on the BOQ tab"). No placeholder text in the description.
+  - `proposalPdf.js`: the scope text never prints a board size that is unpriced, or any text matching an internal placeholder.
+  - `proposalService.js`: new `unpricedProposalLines`. The **customer** preview and **Issue** are refused (400, with the list of lines) while any line of any printed option has no price. A line with quantity 0 counts as "not needed". The internal copy still previews.
+  - Proposal tab: Customer preview and Issue are disabled and a red box lists "Option X (name): line". The `release-check` response carries `unpricedLines`.
+- **Tests.**
+  - `clientRetest18Dec.test.js`: board flag; unpriced lines per printed option.
+  - `boqSupplierComparison.test.js` test 17 was updated: its fixture has unpriced lines, so the customer copy is now refused, naming them, and the internal copy renders.
+  - A local PDF render of a three-option revision confirmed the customer copy is refused with the list.
+
+### I4. C&I payment terms 70/20/10: Completed (wording needs MD approval)
+- **Issue.** The C&I proposal printed 90/10.
+- **Root cause.** The code has no 90/10 text. The default is 40/30/30, so the 90/10 text comes from the **stored production Pricing Config**. There was only one payment-terms text for every category.
+- **Fix.** Payment terms by category:
+  - `proposal.paymentTerms.byCategory` in Pricing Config (`dealEngineSettings.js`), with the default `'On-Grid C&I': '70% with order, 20% on delivery of modules and inverter to site, 10% on commissioning.'`;
+  - `paymentTermsFor(settings, category)` picks the category's text, else the standard text;
+  - each option uses its own category, and an option-level override still wins;
+  - the small-deal rule is unchanged, and every other category keeps the standard terms;
+  - Pricing Config > Proposal has a new field "Payment terms - C&I projects".
+- **Requires MD Approval.** The milestone wording of 70/20/10 is mine: it follows the three milestones of the existing standard terms. The MD should confirm or edit it in Pricing Config.
+- **Tests.** C&I gets 70/20/10 when the stored standard text is 90/10; Off-Grid and Hybrid keep the standard text; an unknown category is refused. The local PDF render prints 70/20/10 in every option section.
+
+### I5. M8: O&M markup policy: Completed
+- **Before.** The O&M levers were validated on the server, but there was no way to set them in the UI.
+- **Fix.** The O&M policy card in Pricing Config has a switch "O&M has its own markup".
+  - It edits overhead, contingency, profit, sales bonus and engineering incentive (in %), independently of the EPC levers, which are shown alongside for reference.
+  - Save is refused if bonus + incentive is 100% or more.
+  - Off means the EPC levers apply, as before.
+- **Already in place (unchanged, re-tested by M-T6).**
+  - The O&M contract page shows the cost build, the markup price, the selected tier rate, the minimum annual fee, the price per kWp a year, the contract value and the GP.
+  - Below cost (`BELOW_COST`), cost above the tier price, or below the tier rate needs the **MD with a recorded reason** before the contract can be approved and issued.
+- **Files.** `om-policy-card.tsx`, `pricing-config/index.tsx`.
+- **Tests.** `omContractsRev01.test.js` 16/16; frontend type check.
+
+### I6. P7: option templates: Partially Completed
+- **Before.** Only Scope C ("with O&M") existed.
+- **Now.** Pricing Config > **Option templates** (`engine.optionTemplates`) holds two settings:
+  - **Size template percentages.** Default 30 / 50 / 70% of yearly consumption, the DE-CR-OPT-01 values quoted in the options report.
+  - **Equipment tiers.** Each tier is a name, a PV module and optionally an inverter, picked from the Price Book. The list is empty until the MD sets it, because the Price Book has no "equivalent tier" link and none is guessed.
+- **Add option.** The dialog has a **Template** choice: Plain copy / Size X% of consumption / Equipment tier. The Scope switch "with O&M" is still there.
+  - **Size template.** It copies the base option, sets kWp = X% × the yearly consumption on its Engineering Input ÷ the design yield (the same yield the feasibility uses, including a site override), then calculates it through the normal engine. Modules, inverter, cables and boards are sized by the existing rules.
+  - Without a yearly consumption it is refused; nothing is guessed. The new option's note says the roof must be checked.
+  - **Equipment-tier template.** It copies the base option with the tier's module (and inverter, if set), drops any BOQ-tab item pick for those lines, and calculates.
+  - A template that cannot be calculated, for example a module missing from the Price Book, adds nothing and resets nothing: it is dry-run first.
+- **Limits (why Partial).**
+  1. The Deal Engine holds **no roof area**, so the Size template cannot respect a roof limit. The engineer checks it.
+  2. Size and Equipment tier are offered for **On-Grid C&I and Utility Scale** only, whose design takes a typed kWp and module. Hybrid, Off-Grid and Pumping size from loads, pumps and batteries, and a rule for scaling them was not given.
+  3. The DE-CR-OPT-01 §3/§11 text is not in the workspace. The behaviour follows the description quoted in the earlier options report; **the MD should confirm it.**
+- **Files.**
+  - backend: `dealEngineSettings.js` (`optionTemplates`, validation), `revisionService.js` (`templateInput`, `addOptionFromTemplate`), `revisionController.js`, `revisionRoute.js` (`GET /revisions/:id/options/templates`, `POST /revisions/:id/options/template`);
+  - frontend: new `option-templates-card.tsx`, `pricing-config/index.tsx`, `option-switcher.tsx`.
+- **Tests.**
+  - Templates as validated Pricing Config data.
+  - Size kWp formula, with a site yield; refused without consumption, with an unknown %, or with no tier.
+  - Equipment tier input.
+  - **End to end on the local database:** an 80 kWp on-grid deal gets B "50% of consumption" = 44.69 kWp (0.5 × 155,000 ÷ 1,734), priced by the engine, with A unchanged, then C at 30%. A fourth option is refused. Hybrid is refused.
+
+### I7. Warranty text: Completed for the given text; battery Requires data
+- **Issue.** The comparison's warranty text was incomplete.
+- **Root cause.**
+  - The **Price Book holds no warranty data at all**; no item has a warranty field.
+  - The comparison printed one fixed short text (`warrantySummary`) for every option, whatever equipment it contained, without the brands. It also did not match the fuller delivery-and-warranty paragraph.
+- **Fix.** New `proposal.warrantyByEquipment` in Pricing Config: modules, inverter, battery, workmanship.
+  - The defaults are **taken word for word from the existing delivery-and-warranty paragraph**: modules "12-year product and 25-year linear performance warranty (manufacturer)", inverter "5-year manufacturer warranty, extendable", workmanship "2 years by Reservia".
+  - **Battery is empty**: no battery warranty has been given, so none is printed.
+  - `optionWarranty` builds each option's warranty from the equipment **it actually contains** (BOQ lines with a quantity), with the **selected brand** ("Modules (JinkoSolar): …; Inverter (Huawei): …; Workmanship: …").
+  - It is printed in the comparison's Warranty column and as a "Warranty:" line in each option's section. An option's own text still wins.
+  - Equipment present without a warranty text (for example a battery) is left off the PDF. The Proposal tab shows a yellow "No warranty text for some equipment" box (`release-check` `warrantyGaps`); this does not block.
+  - Pricing Config > Proposal has the four fields.
+- **Requires data.** The MD or Procurement must give the battery warranty. Per-product warranties would need a warranty field on Price Book items, which is a separate change.
+- **Tests.** Equipment-based items with brands; battery gap; per-option gaps. The local PDF render shows the per-option warranty lines.
+
+### I8. L5: estimated vs design capacity: Completed
+- **Before.** The check showed only when both figures existed, and read only the project's own estimate.
+- **Fix.**
+  - The estimate is the project's `estimatedKwp`, else the **CRM lead's system size**, and its source is returned.
+  - The design is the saved design kWp of the shown option, plus a check per option.
+  - The Overview row is always shown ("not entered on the CRM lead" / "not calculated yet").
+  - A red **capacity gap banner** shows on the project page when any option differs from the estimate by more than 30% (50 → 80 kWp = +60%).
+  - It is computed on every project read, so it follows a recalculation.
+- **Files.** `projectController.js` (`capacityCheckFor`), `types/commercial.ts`, `overview-tab.tsx` (`CapacityGapBanner`), `projects/[id]/index.tsx`.
+- **Tests.** 50/80 is +60% and flagged; per option; a redesign to 60 kWp is not flagged; lead fallback on the local database. Component test updated.
+
+### I9. Feasibility: O&M-included line: Completed
+- A new box at the top of the Feasibility tab, for the option being viewed: **O&M included** Yes/No, tier, contract duration, yearly fee and contract value, from the same server offer as the BOQ card.
+- It says O&M is a separate fee, not in the project cost, price or payback. O&M is not added to the EPC cost, CapEx or GP.
+- A role that may not see selling figures sees included / tier / term only.
+- **Files.** `om-project-panels.tsx` (`FeasibilityOmIndicator`), `feasibility-tab.tsx`. Component tests added.
+- **Note for the MD (existing text, not changed).** The feasibility paragraph prints "O&M is included in the Reservia offer, so nothing is deducted for it" (the `omIncludedInEpc` assumption). The default inclusions text also says O&M is included during the warranty period. With a paid O&M option this may read as a contradiction. **The MD should review that wording.**
+
+### I10. O&M rows in the option comparison: Completed
+- Each comparison row now carries `omIncluded`, `omTier`, `omTermYears`, `omYearlyFee` and `omContractValue` from the option's own saved O&M section. The EPC prices are untouched.
+- **Customer and internal PDF.** When any option has O&M, a table "O&M (annual service) per option - separate from the system price" follows the comparison (Option / O&M included / tier / duration / yearly fee / contract value), plus the escalation sentence.
+  - Local render: A "No - -", B "No - -", C "Yes, Standard, 3 years, EGP 60,000, EGP 180,000".
+- **Executive Review.** Five O&M rows per option, using the same `omOfferFor`.
+- **Files.** `proposalService.js` (`omComparisonFields`), `proposalPdf.js`, `approvalService.js` (`executiveReview`), `option-set-approval.tsx`, `types/commercial.ts`.
+- **Tests.** Comparison rows; Executive Review component test.
+
+### I11. Yield 1,951 vs 1,734: Investigated
+Three yields exist, and they are separate on purpose:
+
+| Yield | Where it is set | Value | Used for |
+|---|---|---|---|
+| Design / feasibility yield | Pricing Config `engine.yield.defaultKwhPerKwp` and `byRegion` (site override per revision) | 1,734 kWh/kWp/yr | Every proposal's yearly generation, payback, NPV and LCOE (on-grid and utility); the Size template; hybrid PV sizing (÷ 365) |
+| Quick-estimate yield | Pricing Config `engine.yield.quickEstimateKwhPerKwp` | 1,951 | The CRM lead size helper and the public website calculator only (MD decision 17 Dec, H2) |
+| Legacy fallback | `onGridFeasibility.js` `CUSTOMER_FEASIBILITY_DEFAULTS.yieldKwhPerKwp` | 1,800 | Only when no Pricing Config is supplied (old test paths). Not used by any live calculation |
+
+- **1,734 is intentional, not a stray hardcoded value.** It is the C4 Cairo reference. Its recorded basis is "NREL ATB 2024 Class 1; measured Helwan system 1,725 to 1,734 kWh/kWp". It is editable per region.
+- **1,951 is the Developer Note L3 value** for quick sizing.
+- **Effect.**
+  - The website and the CRM helper estimate about **12.5% more generation** per kWp than the proposal. So for the same consumption they suggest a smaller system (×1,734/1,951 ≈ 0.89).
+  - The website's savings and payback look better than the proposal's for the same kWp.
+  - Proposals, feasibility and payback are **not** affected by 1,951.
+- **Bug found and fixed: hybrid PV sizing.** The hybrid rule needs a **daily** yield (kWh/kWp/**day**; its default is 4.75). But whenever the full Pricing Config was supplied, which is every real calculation, the code passed the **annual** 1,734. That sizes hybrid PV about 365 times too small.
+  - It now divides by 365: 1,734 ÷ 365 = 4.75, the rule's own default, so the two documented values agree.
+  - File: `boqService.js` (`annualToDailyYield`).
+  - **Effect:** hybrid revisions calculated before this fix may have far too little PV, and should be recalculated after deployment. Hybrid tests pass (the existing tests used the 4.75 default), and a test was added.
+- **Labels.** The Pricing Config card now titles the design yield "Deal Engine design and feasibility yield" and says what it drives, and that the quick-estimate yield is separate.
+- **No value was changed.**
+- **Proposed correction (Requires MD Approval).** Keep them separate: design and feasibility stay at the conservative measured 1,734; quick estimates at 1,951. If the MD wants the website and the CRM helper to match proposals, set the quick-estimate yield to 1,734 in Pricing Config. That needs no code change and rebuilds the website.
+
+### I12. Tests executed (local MongoDB replica set only)
+
+| Area | Result | Compared with before |
+|---|---|---|
+| Backend, commercial | 531 pass, 37 fail | The same 37 pre-existing failures (by name); +16 new tests (`clientRetest18Dec.test.js`, all pass) |
+| Backend, CRM | 300 pass, 5 fail | The same 5; +1 new test (L-T1 API) |
+| Backend, import | 88 pass, 6 fail | The same 6 |
+| Backend, website | 146 pass, 1 fail | The same 1 (`blogPosts` cron) |
+| Portal frontend | tsc clean; unit 77 pass; component 67 pass; vite build OK | +4 component tests (L-T1 button, Executive Review O&M, Feasibility O&M ×2); 2 updated (`segment` in the PATCH; the L5 row is always shown) |
+| Local PDF render | Three-option on-grid revision: customer copy refused (6 unpriced lines listed); internal copy prints the O&M table, per-option warranty with brands, and 70/20/10 | n/a |
+
+- One commercial test briefly went to 38 failures: `boqSupplierComparison` test 17, because the new missing-price block refused its customer preview. The test was updated (I3) and passes.
+- **Regression coverage of what passed the retest.**
+  - P1–P6: `optionsDevNoteRev01`, `optionProposal`, `revisionOptions`, `optionWonWorkflow`, `optionDashboard`, `rev01-options.test.tsx` all pass.
+  - O&M escalation, M-T1 to M-T8: `omContractsRev01` 16/16.
+  - L-T1 to L-T6: `leadSizeCommentsRev01` 19/19 and `lead-size.test.tsx` 8/8.
+  - The Technical-role supplier discount: `technicalSupplierDiscountVisibility.test.js` 6/6 and `boq-line-pricing.test.tsx` pass.
+- **Not done here.** A manual retest on ONG-000005 or a production copy. That is the client's retest after deployment.
+
+### I13. For the MD / client before deployment
+1. Confirm or edit the C&I payment-terms wording (I4).
+2. Give the battery warranty text, or confirm none is printed (I7).
+3. Set the equipment tiers if the Equipment-tier template is wanted, and confirm the Size template rule (I6).
+4. Price the three unpriced lines on ONG-000005, or have Procurement add a board above 100 kWp and a cable above 95 mm² to the Price Book (I3).
+5. Confirm ONG-000005's sub-type; the Rate segment selector can also set it per offer (I2).
+6. Decide on the yields (I11) and review the feasibility "O&M is included" wording (I9).
+7. After deployment, recalculate open hybrid revisions (I11).
+
+---
+
 ## G. Final Git Status
 
 | Item | Value |
@@ -386,4 +606,5 @@ Committed and pushed (Portal `bb60ca8`, website `27ea090`); not deployed (see G)
 | Pushed | **Yes**, to `origin/main` |
 | Earlier commits made with approval | `0ae8e15` and `bd3591d` (supplier discount for Technical: view, then edit) |
 | Deployed | **No.** Deploying to production needs separate approval; see E for the steps. |
+| Client retest fixes (section I) | **Committed and pushed to `origin/main`, not deployed.** 33 files in the Portal repo (31 modified, 2 new), committed by explicit path; nothing in the website repo. |
 | MD decisions follow-up (section H) | **Committed and pushed** on the user's approval (17 Dec 2026): Portal `bb60ca8` and website `27ea090` (rebased onto `121b4b3`), both on `origin/main`. **Not deployed.** |

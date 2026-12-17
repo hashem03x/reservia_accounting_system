@@ -50,6 +50,10 @@ export default function ProposalTab({ project, revision }: { project: Commercial
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [blockers, setBlockers] = useState<string[]>([]);
+  // Client retest 18 Dec 2026: BOQ lines without a price - no customer proposal until they are priced.
+  const [unpriced, setUnpriced] = useState<{ optionKey: string; optionName: string | null; component: string }[]>([]);
+  // Client retest 18 Dec 2026: equipment in a printed option with no configured warranty text (warning only).
+  const [warrantyGaps, setWarrantyGaps] = useState<{ optionKey: string; optionName: string | null; equipment: string }[]>([]);
   const [overrideNote, setOverrideNote] = useState("");
   const canOverride = OVERRIDE_ROLES.includes(role);
 
@@ -63,9 +67,14 @@ export default function ProposalTab({ project, revision }: { project: Commercial
   async function loadReleaseCheck() {
     try {
       const res = await privateRequest({ url: `commercial/proposals/revision/${revision._id}/release-check`, language });
-      setBlockers((res.data as { blockers: string[] }).blockers || []);
+      const data = res.data as { blockers: string[]; unpricedLines?: { optionKey: string; optionName: string | null; component: string }[]; warrantyGaps?: { optionKey: string; optionName: string | null; equipment: string }[] };
+      setBlockers(data.blockers || []);
+      setUnpriced(data.unpricedLines || []);
+      setWarrantyGaps(data.warrantyGaps || []);
     } catch {
       setBlockers([]);
+      setUnpriced([]);
+      setWarrantyGaps([]);
     }
   }
 
@@ -130,7 +139,7 @@ export default function ProposalTab({ project, revision }: { project: Commercial
         title={translate("Proposal document", "مستند العرض")}
         action={
           <div className="flex flex-wrap gap-2">
-            <Button variant="light" loading={busy === "preview"} onClick={() => openPdf("preview", `commercial/proposals/revision/${revision._id}/preview`)} data-testid="proposal-preview">
+            <Button variant="light" loading={busy === "preview"} disabled={unpriced.length > 0} onClick={() => openPdf("preview", `commercial/proposals/revision/${revision._id}/preview`)} data-testid="proposal-preview">
               {translate("Preview (customer copy)", "معاينة (نسخة العميل)")}
             </Button>
             {canInternal && (
@@ -139,7 +148,7 @@ export default function ProposalTab({ project, revision }: { project: Commercial
               </Button>
             )}
             {canIssueRole && (
-              <Button onClick={issue} disabled={!canIssue || (blockers.length > 0 && (!canOverride || overrideNote.trim().length < 5))} loading={busy === "issue"} color={blockers.length ? "orange" : "teal"} data-testid="proposal-issue">
+              <Button onClick={issue} disabled={!canIssue || unpriced.length > 0 || (blockers.length > 0 && (!canOverride || overrideNote.trim().length < 5))} loading={busy === "issue"} color={blockers.length ? "orange" : "teal"} data-testid="proposal-issue">
                 {translate("Issue Proposal", "إصدار العرض")}
               </Button>
             )}
@@ -156,6 +165,42 @@ export default function ProposalTab({ project, revision }: { project: Commercial
           <p className="mt-2 text-xs text-amber-600">
             {translate("Every required approval stage must be Approved (and the revision calculated) before a proposal can be issued.", "يجب الموافقة على كل مرحلة مطلوبة (وحساب النسخة) قبل إصدار العرض.")}
           </p>
+        )}
+        {warrantyGaps.length > 0 && (
+          <Alert mt="sm" color="yellow" variant="light" title={translate("No warranty text for some equipment", "لا يوجد نص ضمان لبعض المعدات")} data-testid="proposal-warranty-gaps">
+            <ul className="list-disc ps-5 text-xs">
+              {warrantyGaps.map((g, i) => (
+                <li key={`${g.optionKey}-${g.equipment}-${i}`}>
+                  {translate("Option", "الخيار")} {g.optionKey}
+                  {g.optionName ? ` (${g.optionName})` : ""}: {g.equipment}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-xs">
+              {translate(
+                "The proposal prints no warranty for this equipment. Enter its warranty on Pricing Config > Proposal (Warranty per equipment) from the manufacturer's warranty terms.",
+                "لن يطبع العرض ضماناً لهذه المعدات. أدخل الضمان في إعدادات التسعير > العرض (الضمان لكل معدة) من شروط ضمان الشركة المصنعة."
+              )}
+            </p>
+          </Alert>
+        )}
+        {unpriced.length > 0 && (
+          <Alert mt="sm" color="red" variant="light" title={translate("BOQ lines without a price - no customer proposal yet", "بنود بدون سعر في جدول الكميات - لا يمكن إصدار عرض للعميل بعد")} data-testid="proposal-unpriced">
+            <ul className="list-disc ps-5 text-xs">
+              {unpriced.map((u, i) => (
+                <li key={`${u.optionKey}-${u.component}-${i}`}>
+                  {translate("Option", "الخيار")} {u.optionKey}
+                  {u.optionName ? ` (${u.optionName})` : ""}: {u.component}
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-xs">
+              {translate(
+                "Enter the price of each line on the BOQ tab (quantity 0 and price 0 if it is not needed) and recalculate. The internal copy can still be previewed.",
+                "أدخل سعر كل بند في تبويب جدول الكميات (الكمية 0 والسعر 0 إن لم يكن مطلوباً) ثم أعد الحساب. يمكن معاينة النسخة الداخلية."
+              )}
+            </p>
+          </Alert>
         )}
         {blockers.length > 0 && (
           <Alert mt="sm" color="orange" variant="light" title={translate("Release blocked by the supplier price rule", "الإصدار متوقف بسبب قاعدة أسعار الموردين")} data-testid="release-blockers">

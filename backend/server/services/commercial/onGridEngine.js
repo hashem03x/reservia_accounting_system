@@ -565,7 +565,18 @@ function dcAcCheck(value, ratio, forced = false, hasInBandCandidate = null) {
 function selectAcDistributionBoard({ selectedCapacityKwp, boards }) {
   const sorted = [...boards].sort((a, b) => a.maxPvKwp - b.maxPvKwp);
   const selected = sorted.find(b => b.maxPvKwp >= selectedCapacityKwp);
-  if (!selected) return { dimensionsCm: 'PRICE / SIZE NOT AVAILABLE', unitPrice: null, totalCost: null };
+  // Client retest 18 Dec 2026: no board covers the capacity (the largest is for 100 kWp; ONG-000005 is
+  // 293 kWp). Never a guessed board or price, and never an internal placeholder as the description (it
+  // was "PRICE / SIZE NOT AVAILABLE" and reached the customer proposal): a plain description, no
+  // price, and a flag telling the engineer to enter the board on the BOQ tab. The proposal is blocked
+  // until it is priced (proposalService.js#unpricedProposalLines).
+  if (!selected) {
+    const largest = sorted.length ? sorted[sorted.length - 1].maxPvKwp : null;
+    return {
+      dimensionsCm: null, unitPrice: null, totalCost: null, missing: true,
+      flag: `No AC distribution board in the Price Book covers ${round(selectedCapacityKwp, 2)} kWp${largest != null ? ` (the largest is for ${largest} kWp)` : ''} - enter the board and its price on the BOQ tab.`,
+    };
+  }
   return { dimensionsCm: selected.dimensionsCm, unitPrice: selected.price, totalCost: selected.price, quantity: 1 };
 }
 
@@ -770,7 +781,7 @@ function runOnGridDesign(input, catalog) {
     // 0 - a deal cannot be Won with an unpriced line); quantity 0 and price 0 = not needed.
     { no: '7.1', component: DC_BREAKER_COMPONENT, description: 'DC circuit breaker', matchText: 'DC circuit breaker', unit: 'pcs', qty: null, unitPrice: null, total: null, flag: DC_BREAKER_FLAG },
     { no: 8, component: 'MC4 Connectors', description: mc4.rule === 'modulePairs' ? 'MC4 PV Connector pairs - ceil(modules / 2)' : 'MC4 PV Connector', unit: mc4.unit, qty: mc4.quantity, unitPrice: mc4.unitPrice, total: mc4.totalCost },
-    { no: 9, component: 'AC Distribution Board', description: adb.dimensionsCm, unit: 'pcs', qty: adb.quantity ?? null, unitPrice: adb.unitPrice, total: adb.totalCost },
+    { no: 9, component: 'AC Distribution Board', description: adb.missing ? 'AC distribution board' : adb.dimensionsCm, unit: 'pcs', qty: adb.quantity ?? null, unitPrice: adb.unitPrice, total: adb.totalCost, ...(adb.flag ? { flag: adb.flag } : {}) },
     { no: 11, component: 'Earthing', description: `Earthing works - ${earthingRate} EGP per design kWp`, unit: 'kWp', qty: earthing.qty, unitPrice: earthing.rate, total: earthing.total },
     { no: 12, component: 'Accessories', description: `PV system accessories - ${accessoriesRate} EGP per design kWp`, unit: 'kWp', qty: accessories.qty, unitPrice: accessories.rate, total: accessories.total },
     { no: 13, component: 'Installation', description: 'Installation labor - automatic rate by location and capacity', unit: 'kWp', qty: installation.qty, unitPrice: installation.rate, total: installation.total },

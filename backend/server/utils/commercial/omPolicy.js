@@ -104,12 +104,44 @@ function validateOm(patch, current) {
   return next;
 }
 
-/** O&M segment of a Deal Engine category / CRM segment: farm (pumping), home (villa / compound / residential), else commercial. */
-function omSegmentFor({ category, subCategory, segment } = {}) {
-  const sub = String(subCategory || '').toLowerCase();
-  if (category === 'Agriculture Pumping' || segment === 'farm' || sub.includes('farm')) return 'farm';
-  if (['villa', 'compound'].includes(segment) || sub.includes('villa') || sub.includes('residential') || sub.includes('home')) return 'home';
-  return 'commercial';
+// The Deal Engine's own sub-types (the CRM handoff vocabulary, commercialHandoffService.js
+// SEGMENT_TO_SECTOR), matched EXACTLY - never by a substring of free text.
+const SUBCATEGORY_SEGMENT = {
+  'villa / building': 'home',
+  'compound / commercial': 'commercial',
+  farm: 'farm',
+  factory: 'commercial',
+  'office / mall / retail': 'commercial',
+  'o&g camp': 'commercial',
+};
+const NON_HOME_WORDS = /\b(factory|factories|industrial|industry|commercial|office|mall|retail|hotel|hospital|school|warehouse|plant|camp)\b/;
+const HOME_WORDS = /\b(villa|residential|home|house|apartment)\b/;
+
+/**
+ * The O&M segment (home / commercial / farm) and WHY - the A2 rate and the minimum fee are both taken
+ * from it. Client retest 18 Dec 2026 (M-T2): a C&I project was priced at the Home rate because the old
+ * rule matched any sub-type text CONTAINING "villa", "home" or "residential" before looking at the
+ * category. Now: Agriculture Pumping is farm; a CRM lead segment is used as such; the Deal Engine's own
+ * sub-types are matched exactly; free sub-type text is Home only when it names a dwelling and nothing
+ * commercial; everything else (every C&I project) is Factory / Commercial. The user can still choose the
+ * segment on the offer (omSection.segment), which always wins.
+ */
+function omSegmentBasis({ category, subCategory, segment } = {}) {
+  if (category === 'Agriculture Pumping') return { segment: 'farm', basis: 'category Agriculture Pumping' };
+  if (segment === 'farm') return { segment: 'farm', basis: 'lead segment Farm' };
+  if (['villa', 'compound'].includes(segment)) return { segment: 'home', basis: `lead segment ${segment}` };
+  if (segment && !['unknown', 'other'].includes(segment)) return { segment: 'commercial', basis: `lead segment ${segment}` };
+  const raw = String(subCategory || '').trim();
+  const sub = raw.toLowerCase();
+  if (SUBCATEGORY_SEGMENT[sub]) return { segment: SUBCATEGORY_SEGMENT[sub], basis: `project sub-type "${raw}"` };
+  if (sub && /\bfarm\b/.test(sub) && !NON_HOME_WORDS.test(sub)) return { segment: 'farm', basis: `project sub-type "${raw}"` };
+  if (sub && HOME_WORDS.test(sub) && !NON_HOME_WORDS.test(sub)) return { segment: 'home', basis: `project sub-type "${raw}"` };
+  return { segment: 'commercial', basis: category ? `category ${category}${raw ? ` (sub-type "${raw}")` : ''}` : 'default' };
+}
+
+/** O&M segment of a Deal Engine project / CRM lead (see omSegmentBasis). */
+function omSegmentFor(input = {}) {
+  return omSegmentBasis(input).segment;
 }
 
 /**
@@ -188,5 +220,5 @@ function priceContract({ kwp, tier, segment, termYears, costLines = [] }, { poli
 
 module.exports = {
   OM_DEFAULTS, OM_TIERS, OM_SEGMENTS, OM_TERMS, TIER_LABELS, SEGMENT_LABELS, COST_LINE_TYPES,
-  validateOm, omSegmentFor, tierPrice, costLine, priceContract,
+  validateOm, omSegmentFor, omSegmentBasis, tierPrice, costLine, priceContract,
 };

@@ -51,6 +51,21 @@ describe("New Lead (L-T1, L1, L2)", () => {
     expect(privateRequestMock).not.toHaveBeenCalledWith(expect.objectContaining({ url: "crm/leads", method: "POST" }));
   });
 
+  it("L-T1 retest: Create Lead is disabled while the size is missing or invalid, with the message beside the field; a valid size enables it", async () => {
+    wrap(<LeadModal opened close={() => {}} callback={() => {}} />);
+    fillRequired();
+    const button = screen.getByTestId("lead-create-submit") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByTestId("lead-create-size-blocked").textContent).toMatch(/Approx\. system size \(kWp\) is required/);
+    // The message is on the field itself too (Mantine renders the error under the input).
+    expect(screen.getAllByText(/Approx\. system size \(kWp\) is required/).length).toBeGreaterThan(1);
+    fireEvent.change(screen.getByTestId("lead-size-input"), { target: { value: "0" } });
+    await waitFor(() => expect(screen.getByTestId("lead-create-size-blocked").textContent).toMatch(/must be a number above 0/));
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("lead-size-input"), { target: { value: "12.5" } });
+    await waitFor(() => expect(screen.queryByTestId("lead-create-size-blocked")).toBeNull()); // the size no longer blocks it (channel and source still apply)
+  });
+
   it("L6: an O&M contract lead asks for the Installed system size", async () => {
     wrap(<LeadModal opened close={() => {}} callback={() => {}} />);
     expect(screen.getByLabelText(/Approx\. system size \(kWp\)/)).toBeTruthy();
@@ -109,7 +124,10 @@ describe("Estimate vs design (L5 / L-T6)", () => {
     expect(row.textContent).toMatch(/\+60%/);
     expect(row.textContent).toMatch(/gap above 30%/);
     cleanup();
+    // Client retest 18 Dec 2026: the row is always shown, saying which figure is missing (no flag).
     wrap(<CapacityCheckRow estimatedKwp={null} designKwp={80} />);
-    expect(screen.queryByTestId("capacity-check")).toBeNull();
+    const missing = screen.getByTestId("capacity-check");
+    expect(missing.textContent).toMatch(/not entered on the CRM lead/);
+    expect(missing.textContent).not.toMatch(/gap above 30%/);
   });
 });

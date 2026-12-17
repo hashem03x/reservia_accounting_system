@@ -23,6 +23,7 @@ const toPctOrUnset = (fraction: number | null | undefined): NullablePct => (frac
 const fromPctOrUnset = (pct: NullablePct): number | null => (pct === "" ? null : pct / 100);
 import EngineSettingsCard from "./engine-settings-card";
 import OmPolicyCard, { OmPolicySettings } from "./om-policy-card";
+import OptionTemplatesCard, { OptionTemplatesSettings } from "./option-templates-card";
 import RatesMatrixCard from "./rates-matrix-card";
 import ProposalTextCard, { ProposalSettings } from "./proposal-text-card";
 
@@ -551,7 +552,13 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
       {/* Developer Note Rev 01, Part A: the O&M price policy - global only (O&M contracts price from the global configuration). */}
       {!project && (config.engine as unknown as { om?: OmPolicySettings } | undefined)?.om && (
         <div className="mt-4">
-          <OmPolicyCard key={`om-${config.version}`} om={(config.engine as unknown as { om: OmPolicySettings }).om} canManage={canManage} onSaved={load} endpoint={base} />
+          <OmPolicyCard key={`om-${config.version}`} om={(config.engine as unknown as { om: OmPolicySettings }).om} canManage={canManage} onSaved={load} endpoint={base} epcLevers={config.levers as unknown as Record<string, number>} />
+        </div>
+      )}
+      {/* Developer Note Rev 01, P7: option templates (Size, Equipment tier; Scope C is on Add option) - global only. */}
+      {!project && (config.engine as unknown as { optionTemplates?: OptionTemplatesSettings } | undefined)?.optionTemplates && (
+        <div className="mt-4">
+          <OptionTemplatesCard key={`ot-${config.version}`} templates={(config.engine as unknown as { optionTemplates: OptionTemplatesSettings }).optionTemplates} canManage={canManage} onSaved={load} endpoint={base} />
         </div>
       )}
       {config.proposal && (

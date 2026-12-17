@@ -4,7 +4,7 @@ import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import { CRM_CHANNELS, CRM_FORM_SEGMENTS, CRM_GOVERNORATES, CRM_SOURCES, CRM_SYSTEM_TYPES, CrmChannel, CrmLead, CrmRole, CrmSegment, CrmSource, CrmSystemType } from "@/types/crm";
-import { Button, NumberInput, Select, TextInput } from "@mantine/core";
+import { Button, NumberInput, Select, Text, TextInput } from "@mantine/core";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
 import { segmentLabel, systemTypeLabel } from "@/pages/crm/_shared/lead-display";
@@ -55,6 +55,8 @@ export default function LeadModal({
   const [systemSizeKwp, setSystemSizeKwp] = useState<number | "">("");
   const [comments, setComments] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  // L-T1 retest: the size message shows beside the field as soon as the user has started the form.
+  const [sizeTouched, setSizeTouched] = useState(false);
   const [om, setOm] = useState<LeadOmValue>(EMPTY_LEAD_OM);
   const [owner, setOwner] = useState("");
   const [team, setTeam] = useState<{ value: string; label: string }[]>([]);
@@ -85,6 +87,7 @@ export default function LeadModal({
     setSystemSizeKwp("");
     setComments("");
     setSubmitted(false);
+    setSizeTouched(false);
     setOm(EMPTY_LEAD_OM);
     setOwner("");
     setError("");
@@ -181,7 +184,16 @@ export default function LeadModal({
           allowDeselect={false}
           data-testid="lead-deal-type"
         />
-        <LeadSizeField value={systemSizeKwp} onChange={setSystemSizeKwp} dealType={dealType} segment={segment} error={submitted ? sizeProblem : null} />
+        <LeadSizeField
+          value={systemSizeKwp}
+          onChange={(v) => {
+            setSizeTouched(true);
+            setSystemSizeKwp(v);
+          }}
+          dealType={dealType}
+          segment={segment}
+          error={submitted || sizeTouched || phone ? sizeProblem : null}
+        />
         {isOmDealType(dealType) && <LeadOmFields value={om} onChange={setOm} />}
         <Select
           value={systemType || null}
@@ -243,10 +255,17 @@ export default function LeadModal({
           <Button onClick={handleClose} variant="light" color="dark" fullWidth>
             {translations.cancel}
           </Button>
-          <Button type="submit" loading={loading} disabled={!phone || !channel || (channel !== "whatsapp" && !source)} fullWidth color="teal">
+          <Button type="submit" loading={loading} disabled={!phone || !channel || (channel !== "whatsapp" && !source) || !!sizeProblem} fullWidth color="teal" data-testid="lead-create-submit">
             {translate("Create Lead", "إنشاء عميل محتمل")}
           </Button>
         </div>
+
+        {sizeProblem && (
+          <Text size="xs" c="red" data-testid="lead-create-size-blocked">
+            {translate("Create Lead is disabled until the size is entered: ", "زر الإنشاء معطل حتى إدخال الحجم: ")}
+            {sizeProblem}
+          </Text>
+        )}
 
         {error && <ErrorAlert error={error} />}
       </form>

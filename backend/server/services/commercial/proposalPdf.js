@@ -62,6 +62,9 @@ function qtyText(qty, unit) {
  * quantity - and NO price or rate anywhere (A6 3.2: "No unit prices on the customer copy"; BOQ
  * descriptions such as "Earthing works - 100 EGP per design kWp" are never copied through).
  */
+/** Internal BOQ wording that must never reach a customer document (client retest 18 Dec 2026). */
+const INTERNAL_PLACEHOLDER = /NOT AVAILABLE|quote required|manual entry required|price book/i;
+
 function scopeRows(boqLines, eng = {}) {
   const items = new Map();
   for (const l of boqLines || []) {
@@ -95,7 +98,9 @@ function scopeRows(boqLines, eng = {}) {
         const brk = byComponent(e, /^AC Circuit Breaker/i) || byComponent(e, /Breaker/i);
         // The DC Circuit Breaker line (completed by the engineer) - named only when it is actually supplied.
         const dc = e.lines.find(l => /^DC Circuit Breaker/i.test(l.component) && l.qty > 0);
-        return [adb && `AC distribution board ${adb.description}`, brk && brk !== dc && !/^DC Circuit Breaker/i.test(brk.component) && brk.description, dc && `${qtyText(dc.qty, dc.unit)} DC circuit breaker${dc.qty === 1 ? '' : 's'}`]
+        // Board size only when it is a real (priced) size - never an internal placeholder.
+        const adbText = adb && (adb.unitPrice != null && adb.description && !INTERNAL_PLACEHOLDER.test(adb.description) && !/^AC distribution board$/i.test(adb.description) ? `AC distribution board ${adb.description}` : 'AC distribution board');
+        return [adbText, brk && brk !== dc && !/^DC Circuit Breaker/i.test(brk.component) && brk.description, dc && `${qtyText(dc.qty, dc.unit)} DC circuit breaker${dc.qty === 1 ? '' : 's'}`]
           .filter(Boolean)
           .join(' and ');
       }
@@ -110,8 +115,8 @@ function scopeRows(boqLines, eng = {}) {
       case 'Site logistics':
         return 'Travel, accommodation and site personnel';
       default:
-        // Other engines' lines: the description only if it carries no price wording.
-        return /EGP|price|rate/i.test(first.description || '') ? '' : first.description || '';
+        // Other engines' lines: the description only if it carries no price wording or internal placeholder.
+        return /EGP|price|rate/i.test(first.description || '') || INTERNAL_PLACEHOLDER.test(first.description || '') ? '' : first.description || '';
     }
   };
   const quantity = e => {
@@ -413,6 +418,32 @@ function writeBody(w, d, internal) {
       ]),
       { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [], size: 7.5 }
     );
+    // Client retest 18 Dec 2026: the O&M rows per option, when any option carries an O&M section -
+    // a separate annual service fee, not part of the system prices above.
+    if (d.comparisonTable.some(o => o.omIncluded)) {
+      w.subheading('O&M (annual service) per option - separate from the system price');
+      w.table(
+        [
+          { header: 'Option', width: 0.25 },
+          { header: 'O&M included', width: 0.12 },
+          { header: 'O&M tier', width: 0.13 },
+          { header: 'Duration', width: 0.12, align: 'right' },
+          { header: 'Yearly fee excl. VAT', width: 0.18, align: 'right' },
+          { header: 'Contract value excl. VAT', width: 0.2, align: 'right' },
+        ],
+        d.comparisonTable.map(o => [
+          `${o.key}. ${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
+          o.omIncluded ? 'Yes' : 'No',
+          o.omIncluded ? o.omTier || '-' : '-',
+          o.omIncluded && o.omTermYears ? `${o.omTermYears} year${o.omTermYears > 1 ? 's' : ''}` : '-',
+          o.omIncluded ? egpText(o.omYearlyFee) : '-',
+          o.omIncluded ? egpText(o.omContractValue) : '-',
+        ]),
+        { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [], size: 7.5 }
+      );
+      const esc = d.comparisonTable.find(o => o.omIncluded && o.omEscalationPct != null);
+      if (esc) w.para(`The yearly O&M fee is fixed within each term; renewal fees rise by ${Number((esc.omEscalationPct * 100).toFixed(1))}% a year.`, { size: 8.5, color: '#555' });
+    }
     if (internal) {
       w.heading('Option comparison - internal (GP / EBITDA / approval tier)');
       w.table(
@@ -431,7 +462,7 @@ function writeBody(w, d, internal) {
     w.para('Each option is detailed below with its own scope, price and feasibility. Delivery, warranty and terms apply to every option.');
   }
 
-  const sections = multi ? d.options : [{ ...d, paymentTerms: d.settings.paymentTerms }];
+  const sections = multi ? d.options : [{ ...d, paymentTerms: d.paymentTerms || d.settings.paymentTerms }];
   sections.forEach((od, i) => {
     if (multi) {
       if (i > 0) {
@@ -586,6 +617,8 @@ function writeOptionSections(w, d, od, prefix) {
     ],
     { boldRows: [2] }
   );
+  // Client retest 18 Dec 2026: this option's warranty - the equipment it contains, with its brand.
+  if (od.warrantyItems && od.warrantyItems.length) w.para(`Warranty: ${od.warrantyItems.map(i => `${i.label}${i.brand ? ` (${i.brand})` : ''} - ${i.text}`).join('; ')}.`);
   const terms = od.paymentTerms || s.paymentTerms;
   w.para(`Payment terms: ${od.smallDeal ? terms.small : terms.standard} Prices are in Egyptian pounds and valid until ${dateText(d.validUntil)}. ${s.priceNote}`);
   // Developer Note Rev 01, M4: the O&M (annual service) section - a SEPARATE annual fee under the EPC
@@ -596,7 +629,7 @@ function writeOptionSections(w, d, od, prefix) {
     w.table(
       [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
       [
-        [`Yearly fee, excl. VAT (${om.kwp} kWp x EGP ${egp(om.ratePerKwpYear)} per kWp a year${om.minimumFeeApplied ? `; minimum annual fee of EGP ${egp(om.minimumFee)} applied` : ''})`, egp(om.yearlyFee)],
+        [`Yearly fee, excl. VAT (${om.kwp} kWp x EGP ${egp(om.ratePerKwpYear)} per kWp a year${om.segmentLabel ? `, ${om.segmentLabel.toLowerCase()} rate` : ''}${om.minimumFeeApplied ? `; minimum annual fee of EGP ${egp(om.minimumFee)} applied` : ''})`, egp(om.yearlyFee)],
         [`Contract value over ${om.termYears} year${om.termYears > 1 ? 's' : ''}`, egp(om.contractValue)],
       ]
     );

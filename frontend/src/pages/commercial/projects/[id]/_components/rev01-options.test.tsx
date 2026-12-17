@@ -151,6 +151,29 @@ describe("P6 / P1 approvals", () => {
     expect(screen.getByTestId("option-tier-text").textContent).toBe("Tier set by option C, GP 36.0%");
   });
 
+  it("client retest 18 Dec 2026: the Executive Review has the O&M rows per option, separate from the EPC price", () => {
+    const base = {
+      isRecommended: false, includeInProposal: true, designKwp: 100, batteryKwh: null, yearlyGenerationKwh: 173400, netExclVat: 5000000, grossInclVat: 5700000, perKwpExclVat: 50000,
+      paybackLabel: "4.0 years", cogs: 3000000, grossProfitPct: 0.36, ebitdaPctOfNet: 0.12, tier: "MD", mdReasons: [],
+    };
+    wrap(
+      <ExecutiveReviewPanel
+        review={{ thresholdEgp: 1500000, tierText: null, options: [
+          { ...base, key: "A", name: "Essential", omIncluded: false },
+          { ...base, key: "C", name: "Max", omIncluded: true, omTier: "Standard", omTermYears: 3, omYearlyFee: 60000, omContractValue: 180000 },
+        ] }}
+      />
+    );
+    const table = screen.getByTestId("executive-review");
+    const rowText = (label: string) => [...table.querySelectorAll("tr")].find((tr) => tr.textContent?.startsWith(label))?.textContent || "";
+    expect(rowText("O&M included")).toMatch(/NoYes$/);
+    expect(rowText("O&M tier")).toMatch(/-Standard$/);
+    expect(rowText("O&M duration")).toMatch(/-3 years$/);
+    expect(rowText("O&M yearly fee")).toMatch(/60,000/);
+    expect(rowText("O&M contract value")).toMatch(/180,000/);
+    expect(rowText("Price excl. VAT")).toMatch(/5,000,000.*5,000,000/);
+  });
+
   it("P6: nothing for a single-option deal", () => {
     wrap(<OptionTierPanel tier={{ optionCount: 1, setBy: null, text: "", tier: null, perOption: [] }} />);
     expect(screen.queryByTestId("option-tier")).toBeNull();

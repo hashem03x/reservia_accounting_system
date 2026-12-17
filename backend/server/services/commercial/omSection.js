@@ -1,7 +1,7 @@
 'use strict';
 
 const ApiError = require('../../utils/apiError');
-const { OM_TIERS, OM_TERMS, OM_SEGMENTS, tierPrice, omSegmentFor } = require('../../utils/commercial/omPolicy');
+const { OM_TIERS, OM_TERMS, OM_SEGMENTS, SEGMENT_LABELS, tierPrice, omSegmentBasis } = require('../../utils/commercial/omPolicy');
 
 // Developer Note Rev 01, M4 (17 Dec 2026) - the BOQ's "O&M (annual service)" section, off by default.
 // Stored per option (revision.omSection / options[].omSection - only the CHOICE: enabled, tier, term,
@@ -31,10 +31,15 @@ function omOfferFor(optionLike, project, policy) {
   // eslint-disable-next-line global-require
   const { optionCapacity } = require('./revisionOptions');
   const kwp = optionCapacity(optionLike).designKwp;
-  const segment = s.segment || omSegmentFor(project || {});
+  // Client retest 18 Dec 2026 (M-T2): the segment - and so the A2 rate AND the minimum fee - is the one
+  // chosen on the offer, else derived from the project (omSegmentBasis); both are returned so the BOQ
+  // card, the proposal and the internal copy show which rate column was used and why.
+  const derived = omSegmentBasis(project || {});
+  const segment = s.segment || derived.segment;
+  const segmentInfo = { segment, segmentLabel: SEGMENT_LABELS[segment] || segment, segmentSource: s.segment ? 'chosen' : 'project', segmentBasis: s.segment ? 'chosen on the offer' : derived.basis, derivedSegment: derived.segment };
   const price = tierPrice({ kwp, tier: s.tier, segment, termYears: s.termYears }, policy);
-  if (!price) return { enabled: true, incomplete: true, reason: 'The option has no design kWp yet - calculate it first.', tier: s.tier, termYears: s.termYears, segment };
-  return { enabled: true, ...price, minimumFeeNote: minimumFeeNote(price), escalationPct: policy?.escalationPct ?? null };
+  if (!price) return { enabled: true, incomplete: true, reason: 'The option has no design kWp yet - calculate it first.', tier: s.tier, termYears: s.termYears, ...segmentInfo };
+  return { enabled: true, ...price, ...segmentInfo, minimumFeeNote: minimumFeeNote(price), escalationPct: policy?.escalationPct ?? null };
 }
 
 const egp = v => `EGP ${Math.round(v).toLocaleString('en-US')}`;

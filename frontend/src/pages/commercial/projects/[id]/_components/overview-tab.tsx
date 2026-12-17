@@ -107,7 +107,7 @@ export default function OverviewTab({
           />
         )}
         {/* Developer Note Rev 01, L5: the lead's estimate next to the design kWp; flagged above a 30% gap. */}
-        <CapacityCheckRow estimatedKwp={project.estimatedKwp ?? null} designKwp={revision?.capacity?.designKwp ?? project.capacityCheck?.designKwp ?? null} />
+        <CapacityCheckRow estimatedKwp={project.capacityCheck?.estimatedKwp ?? project.estimatedKwp ?? null} designKwp={revision?.capacity?.designKwp ?? project.capacityCheck?.designKwp ?? null} estimateSource={project.capacityCheck?.estimateSource ?? null} />
         {project.leadSource && <Row label={translate("Lead source", "مصدر العميل")} value={[project.leadSource, project.leadCampaign].filter(Boolean).join(" - ")} />}
       </SectionCard>
 
@@ -190,13 +190,27 @@ export default function OverviewTab({
 }
 
 /** Developer Note Rev 01, L5: "Estimate 50 kWp | Design 80 kWp | +60%" - red above a 30% gap either way. */
-export function CapacityCheckRow({ estimatedKwp, designKwp }: { estimatedKwp: number | null; designKwp: number | null }) {
+export function CapacityCheckRow({ estimatedKwp, designKwp, estimateSource = null }: { estimatedKwp: number | null; designKwp: number | null; estimateSource?: "project" | "lead" | null }) {
   const { translate } = useLanguage();
-  if (!(Number(estimatedKwp) > 0) || !(Number(designKwp) > 0)) return null;
+  // L5 (client retest 18 Dec 2026): always shown - a missing figure is said, never hidden.
+  if (!(Number(estimatedKwp) > 0) || !(Number(designKwp) > 0)) {
+    return (
+      <div className="flex justify-between gap-3 border-b border-gray-50 py-1.5 text-sm">
+        <span className="text-gray-500">{translate("Estimate vs design", "التقدير مقابل التصميم")}</span>
+        <span data-testid="capacity-check" className="text-end text-gray-500">
+          {translate("Estimate", "التقدير")} {Number(estimatedKwp) > 0 ? `${estimatedKwp} kWp` : translate("not entered on the CRM lead", "غير مُدخل في العميل المحتمل")} | {translate("Design", "التصميم")}{" "}
+          {Number(designKwp) > 0 ? `${designKwp} kWp` : translate("not calculated yet", "لم يُحسب بعد")}
+        </span>
+      </div>
+    );
+  }
   const gap = capacityGap(Number(estimatedKwp), Number(designKwp));
   return (
     <div className="flex justify-between gap-3 border-b border-gray-50 py-1.5 text-sm">
-      <span className="text-gray-500">{translate("Estimate vs design", "التقدير مقابل التصميم")}</span>
+      <span className="text-gray-500">
+        {translate("Estimate vs design", "التقدير مقابل التصميم")}
+        {estimateSource === "lead" && <span className="ms-1 text-xs">({translate("estimate from the CRM lead", "التقدير من العميل المحتمل")})</span>}
+      </span>
       <span data-testid="capacity-check" className={`text-end font-medium ${gap.flag ? "text-red-600" : "text-gray-800"}`}>
         {translate("Estimate", "التقدير")} {estimatedKwp} kWp | {translate("Design", "التصميم")} {designKwp} kWp | {gap.gapPct >= 0 ? "+" : ""}
         {Math.round(gap.gapPct * 1000) / 10}%
@@ -210,4 +224,29 @@ export function CapacityCheckRow({ estimatedKwp, designKwp }: { estimatedKwp: nu
 export function capacityGap(estimatedKwp: number, designKwp: number) {
   const gapPct = (designKwp - estimatedKwp) / estimatedKwp;
   return { gapPct, flag: Math.abs(gapPct) > 0.3 + 1e-9 };
+}
+
+/**
+ * L5 (client retest 18 Dec 2026): a visible warning on the project, above the tabs, when the design
+ * of any option is more than 30% away from the CRM lead's estimate (saved data; it follows every
+ * recalculation because the project is reloaded).
+ */
+export function CapacityGapBanner({ check }: { check: CommercialProject["capacityCheck"] }) {
+  const { translate } = useLanguage();
+  if (!check || !(check.flag || check.anyFlag)) return null;
+  const rows = check.options && check.options.length ? check.options.filter((o) => o.flag) : [{ key: "", name: "", ...check }];
+  return (
+    <div className="mb-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700" data-testid="capacity-gap-banner">
+      <strong>{translate("Capacity gap above 30%", "فرق القدرة أكبر من 30%")}: </strong>
+      {rows.map((o, i) => (
+        <span key={o.key || i}>
+          {i > 0 ? "; " : ""}
+          {o.key ? `${translate("Option", "الخيار")} ${o.key}: ` : ""}
+          {translate("estimate", "التقدير")} {o.estimatedKwp} kWp, {translate("design", "التصميم")} {o.designKwp} kWp ({(o.gapPct ?? 0) >= 0 ? "+" : ""}
+          {Math.round((o.gapPct ?? 0) * 1000) / 10}%)
+        </span>
+      ))}
+      . {translate("Check the estimate on the CRM lead or the design.", "راجع التقدير في العميل المحتمل أو التصميم.")}
+    </div>
+  );
 }

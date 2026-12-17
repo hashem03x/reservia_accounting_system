@@ -53,6 +53,12 @@ export function ExecutiveReviewPanel({ review, currency = "EGP" }: { review: Exe
     { label: translate("GP %", "نسبة إجمالي الربح"), cell: (o) => pct(o.grossProfitPct) },
     { label: translate("EBITDA %", "نسبة EBITDA"), cell: (o) => pct(o.ebitdaPctOfNet) },
     { label: translate("Approval tier", "مستوى الموافقة"), cell: (o) => o.tier || "-" },
+    // Client retest 18 Dec 2026: O&M per option - a separate annual fee, not in the EPC price, COGS or GP.
+    { label: translate("O&M included", "التشغيل والصيانة مشمولة"), cell: (o) => (o.omIncluded ? translate("Yes", "نعم") : translate("No", "لا")) },
+    { label: translate("O&M tier", "باقة التشغيل والصيانة"), cell: (o) => (o.omIncluded && o.omTier) || "-" },
+    { label: translate("O&M duration", "مدة التشغيل والصيانة"), cell: (o) => (o.omIncluded && o.omTermYears ? `${o.omTermYears} ${translate(o.omTermYears > 1 ? "years" : "year", "سنة")}` : "-") },
+    { label: translate("O&M yearly fee", "رسوم التشغيل والصيانة السنوية"), cell: (o) => (o.omIncluded ? money(o.omYearlyFee) : "-") },
+    { label: translate("O&M contract value", "قيمة عقد التشغيل والصيانة"), cell: (o) => (o.omIncluded ? money(o.omContractValue) : "-") },
   ];
   return (
     <SectionCard title={translate("Opportunity Executive Review - options side by side", "المراجعة التنفيذية للفرصة - الخيارات جنباً إلى جنب")}>

@@ -262,3 +262,38 @@ maybeTest('L2 (service): an edit can not clear the size or set an invalid one', 
   const updated = await leadService.updateLeadDetails(lead._id, { systemSizeKwp: '8.75' });
   assert.equal(updated.systemSizeKwp, 8.75);
 });
+
+// ------------------------------------------------------------------ L-T1 retest (client, 18 Dec 2026): a DIRECT API request
+
+maybeTest('L-T1 retest: POST /crm/leads without a valid size is rejected by the API itself (400, message names the field); with a size it is created', async () => {
+  const express = require('express');
+  const { createLeadValidator: chain } = require('../../utils/validators/crm/leadValidators');
+  const leadController = require('../../controller/crm/leadController');
+  const md = await crmUser('Api Md');
+  const app = express();
+  app.use(express.json());
+  // The real validator chain and controller of routes/crm/leadRoute.js; only authentication is stubbed.
+  app.post('/crm/leads', (req, _res, next) => { req.user = md; req.crmRole = 'md'; next(); }, chain, leadController.createLead);
+  app.use((err, _req, res, _next) => res.status(err.statusCode || 500).json({ message: err.message }));
+  const server = app.listen(0);
+  const url = `http://127.0.0.1:${server.address().port}/crm/leads`;
+  const post = body => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(async r => ({ status: r.status, body: await r.json() }));
+  try {
+    for (const [body, re] of [
+      [{ ...BASE_LEAD }, /Approx\. system size \(kWp\) is required/],
+      [{ ...BASE_LEAD, systemSizeKwp: 0 }, /must be a number above 0/],
+      [{ ...BASE_LEAD, systemSizeKwp: 7.125 }, /at most two decimals/],
+      [{ ...BASE_LEAD, dealType: 'om_contract' }, /Installed system size \(kWp\) is required/],
+    ]) {
+      const r = await post(body);
+      assert.equal(r.status, 400);
+      assert.match(r.body.errors.map(e => e.msg).join(' | '), re);
+    }
+    assert.equal(await Lead.countDocuments(), 0, 'nothing was saved');
+    const ok = await post({ ...BASE_LEAD, systemSizeKwp: 12.5 });
+    assert.equal(ok.status, 201);
+    assert.equal((await Lead.findOne().lean()).systemSizeKwp, 12.5);
+  } finally {
+    server.close();
+  }
+});

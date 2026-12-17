@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, NumberInput, Textarea, TextInput } from "@mantine/core";
+import { Button, NumberInput, Text, Textarea, TextInput } from "@mantine/core";
 import errorMessage from "@/utils/helpers/error-message";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
@@ -11,12 +11,22 @@ export type ProposalSettings = {
   inclusions: string;
   exclusions: string;
   priceNote: string;
-  paymentTerms: { standard: string; small: string; smallDealMaxNetEgp: number | null };
+  paymentTerms: { standard: string; small: string; smallDealMaxNetEgp: number | null; byCategory?: Record<string, string> };
   deliveryWarranty: string[];
   terms: string[];
   // Developer Note Rev 01, P1: the short warranty text in the proposal's option comparison table.
   warrantySummary?: string;
+  // Client retest 18 Dec 2026: the warranty per equipment category (printed per option, only for the equipment it contains).
+  warrantyByEquipment?: Partial<Record<WarrantyKey, string>>;
 };
+
+type WarrantyKey = "modules" | "inverter" | "battery" | "workmanship";
+const WARRANTY_FIELDS: { key: WarrantyKey; en: string; ar: string }[] = [
+  { key: "modules", en: "Warranty - PV modules", ar: "الضمان - الألواح الشمسية" },
+  { key: "inverter", en: "Warranty - inverter", ar: "الضمان - العاكس" },
+  { key: "battery", en: "Warranty - battery", ar: "الضمان - البطاريات" },
+  { key: "workmanship", en: "Warranty - installation workmanship", ar: "الضمان - أعمال التركيب" },
+];
 
 const lines = (v: string) => v.split("\n").map((l) => l.trim()).filter(Boolean);
 
@@ -36,10 +46,18 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
   const [exclusions, setExclusions] = useState(proposal.exclusions);
   const [priceNote, setPriceNote] = useState(proposal.priceNote);
   const [standard, setStandard] = useState(proposal.paymentTerms.standard);
+  // Client retest 18 Dec 2026: C&I payment terms (70/20/10) - replace the standard terms for On-Grid C&I only.
+  const [ciTerms, setCiTerms] = useState(proposal.paymentTerms.byCategory?.["On-Grid C&I"] ?? "");
   const [small, setSmall] = useState(proposal.paymentTerms.small);
   const [smallMax, setSmallMax] = useState<number | "">(proposal.paymentTerms.smallDealMaxNetEgp ?? "");
   const [delivery, setDelivery] = useState(proposal.deliveryWarranty.join("\n"));
   const [warrantySummary, setWarrantySummary] = useState(proposal.warrantySummary || "");
+  const [warrantyByEquipment, setWarrantyByEquipment] = useState<Record<WarrantyKey, string>>({
+    modules: proposal.warrantyByEquipment?.modules ?? "",
+    inverter: proposal.warrantyByEquipment?.inverter ?? "",
+    battery: proposal.warrantyByEquipment?.battery ?? "",
+    workmanship: proposal.warrantyByEquipment?.workmanship ?? "",
+  });
   const [terms, setTerms] = useState(proposal.terms.join("\n"));
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
@@ -62,8 +80,9 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
             inclusions,
             exclusions,
             warrantySummary,
+            warrantyByEquipment,
             priceNote,
-            paymentTerms: { standard, small, smallDealMaxNetEgp: smallMax === "" ? null : smallMax },
+            paymentTerms: { standard, small, smallDealMaxNetEgp: smallMax === "" ? null : smallMax, byCategory: { ...(proposal.paymentTerms.byCategory || {}), "On-Grid C&I": ciTerms } },
             deliveryWarranty: lines(delivery),
             terms: lines(terms),
           },
@@ -90,6 +109,16 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
         <Textarea label={translate("Exclusions", "غير المشمول")} value={exclusions} onChange={(e) => setExclusions(e.target.value)} autosize minRows={2} disabled={dis} />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Textarea label={translate("Payment terms - standard", "شروط الدفع - العادية")} value={standard} onChange={(e) => setStandard(e.target.value)} autosize minRows={2} disabled={dis} />
+          <Textarea
+            label={translate("Payment terms - C&I projects (On-Grid C&I)", "شروط الدفع - مشروعات C&I")}
+            description={translate("Replaces the standard terms for On-Grid C&I proposals. Blank = C&I uses the standard terms.", "تحل محل الشروط العادية لعروض C&I. فارغ = تستخدم الشروط العادية.")}
+            value={ciTerms}
+            onChange={(e) => setCiTerms(e.target.value)}
+            autosize
+            minRows={2}
+            disabled={dis}
+            data-testid="payment-terms-ci"
+          />
           <Textarea label={translate("Payment terms - small deals", "شروط الدفع - الصفقات الصغيرة")} value={small} onChange={(e) => setSmall(e.target.value)} autosize minRows={2} disabled={dis} />
         </div>
         <NumberInput
@@ -111,6 +140,26 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
           maxLength={200}
           disabled={dis}
         />
+        <Text size="xs" c="dimmed">
+          {translate(
+            "Warranty per equipment: each option lists only the equipment it contains, with the selected brand. Leave a field empty if no warranty has been confirmed - the proposal then prints none for it and the Proposal tab warns.",
+            "الضمان لكل معدة: كل خيار يعرض المعدات التي يحتويها فقط مع العلامة التجارية المختارة. اترك الحقل فارغاً إن لم يتم تأكيد الضمان - لن يطبع العرض ضماناً لها وسيظهر تنبيه في تبويب العرض."
+          )}
+        </Text>
+        {WARRANTY_FIELDS.map((f) => (
+          <TextInput
+            key={f.key}
+            label={translate(f.en, f.ar)}
+            value={warrantyByEquipment[f.key]}
+            onChange={(e) => {
+              const v = e.target.value;
+              setWarrantyByEquipment((prev) => ({ ...prev, [f.key]: v }));
+            }}
+            maxLength={200}
+            disabled={dis}
+            data-testid={`warranty-${f.key}`}
+          />
+        ))}
         <Textarea
           label={translate("Terms and conditions (one clause per line)", "الشروط والأحكام (بند في كل سطر)")}
           description={translate("Legal review before first external use.", "مراجعة قانونية قبل أول استخدام خارجي.")}

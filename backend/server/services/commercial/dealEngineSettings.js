@@ -3,6 +3,7 @@
 const ApiError = require('../../utils/apiError');
 const { EGYPT_REGIONS } = require('../../utils/commercial/regions');
 const { OM_DEFAULTS, validateOm } = require('../../utils/commercial/omPolicy');
+const { CATEGORIES } = require('../../utils/commercial/constants');
 
 // Deal Engine settings that are DATA, not code (Deal Engine Changes Required, 12 Nov 2026, and Spec
 // Part 2). Stored on the versioned, audited pricing configuration (pricingConfigService) in two
@@ -92,6 +93,19 @@ const ENGINE_DEFAULTS = Object.freeze({
   // scope by tier, O&M markup levers (null = the EPC levers until the MD sets them), escalation (null
   // = MD decision pending). See utils/commercial/omPolicy.js.
   om: OM_DEFAULTS,
+  // Developer Note Rev 01, P7 + client retest 18 Dec 2026: the option templates (DE-CR-OPT-01).
+  //  - Size: a copy of an option sized to X% of the customer's annual consumption, at the design yield
+  //    above (kWp = X% x annual kWh / yield); the existing engine then resizes modules, inverters,
+  //    cables and boards. 30 / 50 / 70% as in DE-CR-OPT-01. The Deal Engine holds no roof area, so the
+  //    roof must be checked by the engineer (the new option says so).
+  //  - Equipment tier: a copy with another module / inverter - the Price Book items the MD lists here
+  //    (no "equivalent tier" relationship exists in the Price Book, so none is guessed). Empty until set.
+  //  - Scope: C = "with O&M" (the O&M section switched on).
+  // On-Grid C&I and Utility Scale (the categories whose design takes a typed kWp and module / inverter).
+  optionTemplates: {
+    sizePctOfConsumption: [30, 50, 70],
+    equipmentTiers: [],
+  },
 });
 
 const PROPOSAL_DEFAULTS = Object.freeze({
@@ -115,11 +129,30 @@ const PROPOSAL_DEFAULTS = Object.freeze({
     small: '50% with order, 50% on commissioning.',
     // "50 / 50 for small deals" - the threshold is not given in the documents. null = always standard.
     smallDealMaxNetEgp: null,
+    // Client retest 18 Dec 2026: payment terms by Deal Engine category - C&I projects are 70/20/10.
+    // A category listed here replaces the standard terms for that category only; every other category
+    // keeps the standard terms above (the small-deal rule is unchanged). Editable on Pricing Config >
+    // Proposal. The milestone wording follows the standard terms' three milestones.
+    byCategory: {
+      'On-Grid C&I': '70% with order, 20% on delivery of modules and inverter to site, 10% on commissioning.',
+    },
   },
   priceNote: 'Equipment prices are based on supplier quotations current at the date of this proposal.',
   // Developer Note Rev 01, P1: the "Warranty" column of the proposal's option comparison - a short
   // form of the delivery and warranty text below (edit both together on Pricing Config > Proposal).
   warrantySummary: 'Modules 12-yr product / 25-yr performance; inverter 5 yr; workmanship 2 yr',
+  // Client retest 18 Dec 2026 (warranty text): the warranty per equipment category. The proposal lists,
+  // per option, only the equipment that option actually contains (with the selected brand), so the
+  // comparison and the option sections match the BOQ. The texts below are the ones already in the
+  // delivery-and-warranty paragraph; battery is EMPTY because no battery warranty has been given - an
+  // option with a battery then shows a warning on the Proposal tab and no battery duration is printed.
+  // The Price Book holds no warranty data, so nothing is taken per product. Editable on Pricing Config.
+  warrantyByEquipment: {
+    modules: '12-year product and 25-year linear performance warranty (manufacturer)',
+    inverter: '5-year manufacturer warranty, extendable',
+    battery: '',
+    workmanship: '2 years by Reservia',
+  },
   deliveryWarranty: [
     'Delivery and installation: 6 to 8 weeks from order confirmation and advance payment, subject to equipment availability.',
     'Modules: 12-year product and 25-year linear performance warranty (manufacturer). Inverter: 5-year manufacturer warranty, extendable. Installation workmanship: 2 years by Reservia.',
@@ -144,7 +177,7 @@ function mergeDefaults(defaults, stored) {
   if (!isObj(stored)) return out;
   for (const k of Object.keys(out)) {
     if (stored[k] === undefined) continue;
-    if (isObj(out[k]) && isObj(stored[k]) && k !== 'byRegion' && k !== 'cityRegions') out[k] = mergeDefaults(out[k], stored[k]);
+    if (isObj(out[k]) && isObj(stored[k]) && k !== 'byRegion' && k !== 'cityRegions' && k !== 'byCategory') out[k] = mergeDefaults(out[k], stored[k]);
     else out[k] = clone(stored[k]);
   }
   return out;
@@ -152,6 +185,16 @@ function mergeDefaults(defaults, stored) {
 
 const engineSettings = config => mergeDefaults(ENGINE_DEFAULTS, config && config.engine);
 const proposalSettings = config => mergeDefaults(PROPOSAL_DEFAULTS, config && config.proposal);
+
+/**
+ * The payment terms a proposal prints for a category: the category's own terms (e.g. C&I 70/20/10)
+ * replace the standard text; the small-deal text and threshold are unchanged.
+ */
+function paymentTermsFor(settings, category) {
+  const pt = (settings && settings.paymentTerms) || {};
+  const own = pt.byCategory && pt.byCategory[category];
+  return { standard: own || pt.standard, small: pt.small, smallDealMaxNetEgp: pt.smallDealMaxNetEgp ?? null, category: category || null, source: own ? 'category' : 'standard' };
+}
 
 function num(name, v, min, max) {
   const n = Number(v);
@@ -227,11 +270,46 @@ function validateEngine(patch, current) {
     next.cityRegions = table;
   }
   if (patch.om !== undefined) next.om = validateOm(patch.om, current.om);
+  if (patch.optionTemplates !== undefined) next.optionTemplates = validateOptionTemplates(patch.optionTemplates, current.optionTemplates || ENGINE_DEFAULTS.optionTemplates);
   if (patch.twoPhaseEscalation) {
     const t = patch.twoPhaseEscalation;
     if (t.first !== undefined) next.twoPhaseEscalation.first = num('Two-phase escalation, first rate', t.first, 0, 1);
     if (t.years !== undefined) next.twoPhaseEscalation.years = Math.round(num('Two-phase escalation, years', t.years, 1, 24));
     if (t.then !== undefined) next.twoPhaseEscalation.then = num('Two-phase escalation, later rate', t.then, 0, 1);
+  }
+  return next;
+}
+
+/** The equipment categories that carry a warranty line on the proposal (Client retest 18 Dec 2026). */
+const WARRANTY_EQUIPMENT = ['modules', 'inverter', 'battery', 'workmanship'];
+
+/** P7 option templates: size percentages (1-150, up to 5) and equipment tiers (name + Price Book module key, optional inverter). */
+function validateOptionTemplates(patch, current) {
+  const next = clone(current || {});
+  if (!isObj(patch)) throw new ApiError('optionTemplates must be an object.', 400);
+  if (patch.sizePctOfConsumption !== undefined) {
+    if (!Array.isArray(patch.sizePctOfConsumption)) throw new ApiError('Size template percentages must be a list.', 400);
+    const list = [...new Set(patch.sizePctOfConsumption.map(v => Math.round(num('Size template percentage', v, 1, 150))))].sort((a, b) => a - b);
+    if (list.length > 5) throw new ApiError('At most 5 size template percentages.', 400);
+    next.sizePctOfConsumption = list;
+  }
+  if (patch.equipmentTiers !== undefined) {
+    if (!Array.isArray(patch.equipmentTiers)) throw new ApiError('Equipment tiers must be a list.', 400);
+    if (patch.equipmentTiers.length > 5) throw new ApiError('At most 5 equipment tiers.', 400);
+    next.equipmentTiers = patch.equipmentTiers.map((t, i) => {
+      if (!isObj(t)) throw new ApiError(`Equipment tier ${i + 1} is not valid.`, 400);
+      const name = text(t.name, 60);
+      const pvModuleKey = text(t.pvModuleKey, 200);
+      if (!name) throw new ApiError(`Equipment tier ${i + 1} needs a name.`, 400);
+      if (!pvModuleKey) throw new ApiError(`Equipment tier "${name}" needs a PV module from the Price Book.`, 400);
+      return {
+        name,
+        pvModuleKey,
+        pvModuleModel: text(t.pvModuleModel, 200) || null,
+        inverterKey: text(t.inverterKey, 200) || null,
+        inverterModel: text(t.inverterModel, 200) || null,
+      };
+    });
   }
   return next;
 }
@@ -245,8 +323,20 @@ function validateProposal(patch, current) {
   if (isObj(patch.company)) for (const k of Object.keys(next.company)) if (patch.company[k] !== undefined) next.company[k] = text(patch.company[k], 200);
   for (const k of ['inclusions', 'exclusions', 'priceNote']) if (patch[k] !== undefined) next[k] = text(patch[k], 1500);
   if (patch.warrantySummary !== undefined) next.warrantySummary = text(patch.warrantySummary, 200);
+  if (isObj(patch.warrantyByEquipment)) {
+    for (const k of WARRANTY_EQUIPMENT) if (patch.warrantyByEquipment[k] !== undefined) next.warrantyByEquipment[k] = text(patch.warrantyByEquipment[k], 200);
+  }
   if (isObj(patch.paymentTerms)) {
     for (const k of ['standard', 'small']) if (patch.paymentTerms[k] !== undefined) next.paymentTerms[k] = text(patch.paymentTerms[k], 500);
+    if (isObj(patch.paymentTerms.byCategory)) {
+      const byCategory = {};
+      for (const [category, v] of Object.entries(patch.paymentTerms.byCategory)) {
+        if (!CATEGORIES.includes(category)) throw new ApiError(`Unknown Deal Engine category "${category}" for payment terms.`, 400);
+        const t = text(v, 500);
+        if (t) byCategory[category] = t; // empty = the category uses the standard terms
+      }
+      next.paymentTerms.byCategory = byCategory;
+    }
     if (patch.paymentTerms.smallDealMaxNetEgp !== undefined) {
       const v = patch.paymentTerms.smallDealMaxNetEgp;
       next.paymentTerms.smallDealMaxNetEgp = v === null || v === '' ? null : num('Small deal threshold', v, 0, 1e9);
@@ -280,6 +370,7 @@ function regionForPlace(settings, place) {
 }
 
 module.exports = {
+  paymentTermsFor,
   regionForPlace,
   RULE_VERSION,
   RULE_VERSION_DATE,

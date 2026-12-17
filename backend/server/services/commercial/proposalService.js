@@ -5,7 +5,7 @@ const CommercialProposal = require('../../models/commercial/commercialProposalMo
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const { ensureDealIdentifiers, proposalNumberFor } = require('./dealNumberService');
 const pricingConfigService = require('./pricingConfigService');
-const { proposalSettings, engineSettings } = require('./dealEngineSettings');
+const { proposalSettings, engineSettings, paymentTermsFor } = require('./dealEngineSettings');
 const { renderProposalPdf } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
 const supplierPricing = require('./supplierPricing');
@@ -19,6 +19,78 @@ function releaseBlockers(revision) {
   const opts = require('./revisionOptions').proposalOptions(revision);
   if (opts.length <= 1) return supplierPricing.releaseBlockers(opts[0] || revision);
   return opts.flatMap(o => supplierPricing.releaseBlockers(o).map(r => `Option ${o.key} (${o.name}): ${r}`));
+}
+
+/**
+ * Client retest 18 Dec 2026 (missing BOQ prices): every BOQ line of every option printed on the
+ * proposal that has no price - quantity not 0 and no unit price or total (an engineer-entered 0 x 0
+ * means "not needed" and is priced). A customer proposal is never produced with such a line; the
+ * engineer prices it on the BOQ tab first. Never filled in with a guessed price.
+ */
+function unpricedProposalLines(revision) {
+  // eslint-disable-next-line global-require
+  const opts = require('./revisionOptions').proposalOptions(revision);
+  const list = opts.length ? opts : [revision];
+  const out = [];
+  for (const o of list) {
+    for (const l of o.boqLines || []) {
+      if (l.qty === 0) continue;
+      if (l.unitPrice == null || l.total == null) out.push({ optionKey: o.key || 'A', optionName: o.name || null, component: l.component, description: l.description || null });
+    }
+  }
+  return out;
+}
+
+function assertNoUnpricedLines(revision, what) {
+  const missing = unpricedProposalLines(revision);
+  if (!missing.length) return;
+  const multi = (require('./revisionOptions').proposalOptions(revision) || []).length > 1; // eslint-disable-line global-require
+  const names = missing.map(m => (multi ? `Option ${m.optionKey}: ${m.component}` : m.component));
+  throw new ApiError(
+    `${what} cannot be produced: ${missing.length} BOQ line${missing.length > 1 ? 's have' : ' has'} no price (${names.join(', ')}). Price ${missing.length > 1 ? 'them' : 'it'} on the BOQ tab (quantity 0 and price 0 if not needed) and recalculate.`,
+    400,
+    { unpricedLines: missing }
+  );
+}
+
+const WARRANTY_LABELS = { modules: 'Modules', inverter: 'Inverter', battery: 'Battery', workmanship: 'Workmanship' };
+const EQUIPMENT_LINES = {
+  modules: l => /PV Modules/i.test(l.component || ''),
+  inverter: l => /inverter/i.test(l.component || ''),
+  battery: l => /batter/i.test(l.component || ''),
+};
+
+/**
+ * Client retest 18 Dec 2026 (warranty text): the warranty of ONE option, from the equipment it actually
+ * contains (BOQ lines with a quantity) and the configured text per equipment category
+ * (Pricing Config > Proposal). The brand printed is the selected one; no duration is ever made up -
+ * equipment present with no configured text is returned in `gaps` and left off the printed text.
+ * An option's own warrantyHeadline (if set) still wins; with no line at all the general short form is used.
+ */
+function optionWarranty(option, settings, engineering = {}) {
+  const lines = (option.boqLines || []).filter(l => l && l.qty !== 0);
+  const byEq = settings.warrantyByEquipment || {};
+  const brands = { modules: engineering.moduleBrand || null, inverter: engineering.inverterBrand || null };
+  const items = [];
+  const gaps = [];
+  for (const key of ['modules', 'inverter', 'battery']) {
+    if (!lines.some(EQUIPMENT_LINES[key])) continue;
+    const textFor = String(byEq[key] || '').trim();
+    if (!textFor) { gaps.push(key); continue; }
+    items.push({ key, label: WARRANTY_LABELS[key], brand: brands[key] || null, text: textFor });
+  }
+  const work = String(byEq.workmanship || '').trim();
+  if (work && lines.length) items.push({ key: 'workmanship', label: WARRANTY_LABELS.workmanship, brand: null, text: work });
+  const built = items.map(i => `${i.label}${i.brand ? ` (${i.brand})` : ''}: ${i.text}`).join('; ');
+  return { items, gaps, headline: option.warrantyHeadline || built || settings.warrantySummary || null };
+}
+
+/** Every option printed on the proposal whose equipment has no configured warranty text. */
+function warrantyGapsOf(revision, settings) {
+  // eslint-disable-next-line global-require
+  const opts = require('./revisionOptions').proposalOptions(revision);
+  const list = opts.length ? opts : [revision];
+  return list.flatMap(o => optionWarranty(o, settings).gaps.map(g => ({ optionKey: o.key || 'A', optionName: o.name || null, equipment: WARRANTY_LABELS[g] })));
 }
 
 /**
@@ -114,12 +186,16 @@ function buildOptionData({ project, option, words, settings }) {
       batteryKwh: capacity.batteryKwh,
     },
     boqLines: withoutSupplierOffers(lines),
-    // Developer Note Rev 01, P1: the warranty headline of the comparison table - the configured
-    // proposal text (Pricing Config > Proposal), the same for every option unless one is set on it.
-    warrantyHeadline: option.warrantyHeadline || settings.warrantySummary || null,
+    // Developer Note Rev 01, P1 + client retest 18 Dec 2026: the warranty of THIS option - per equipment
+    // it contains, with the selected brand (optionWarranty); the comparison table prints the headline.
+    ...(w => ({ warrantyHeadline: w.headline, warrantyItems: w.items, warrantyGaps: w.gaps }))(optionWarranty(option, settings, {
+      moduleBrand: er.module ? er.module.brand || null : null,
+      inverterBrand: er.inverter ? er.inverter.brand || null : null,
+    })),
     smallDeal: smallMax != null && p.netExclVat != null && p.netExclVat <= smallMax,
     ruleVersion: option.ruleVersion || null,
-    paymentTerms: option.paymentTermsOverride || settings.paymentTerms,
+    // Client retest 18 Dec 2026: the category's terms (C&I 70/20/10), unless the option overrides them.
+    paymentTerms: option.paymentTermsOverride || paymentTermsFor(settings, option.category || project.category),
   };
 }
 
@@ -143,6 +219,22 @@ function comparisonRow(optionData) {
     paybackYears: h?.paybackYears ?? null,
     paybackLabel: h?.paybackLabel ?? null,
     warrantyHeadline: optionData.warrantyHeadline || null,
+    // Client retest 18 Dec 2026: the O&M rows of the comparison - the option's own O&M section, kept
+    // SEPARATE from the EPC price above (never added into netPrice / finalPrice).
+    ...omComparisonFields(optionData.omOffer),
+  };
+}
+
+/** The O&M columns of one comparison row: included or not, tier, term, yearly fee, contract value. */
+function omComparisonFields(om) {
+  if (!om || om.incomplete) return { omIncluded: false, omTier: null, omTermYears: null, omYearlyFee: null, omContractValue: null, omEscalationPct: null };
+  return {
+    omIncluded: true,
+    omTier: om.tier ? om.tier.charAt(0).toUpperCase() + om.tier.slice(1) : null,
+    omTermYears: om.termYears ?? null,
+    omYearlyFee: om.yearlyFee ?? null,
+    omContractValue: om.contractValue ?? null,
+    omEscalationPct: om.escalationPct ?? null,
   };
 }
 
@@ -213,6 +305,7 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
     boqLines: primary.boqLines,
     smallDeal: primary.smallDeal,
     ruleVersion: primary.ruleVersion,
+    paymentTerms: primary.paymentTerms,
   };
   // M4: a single-option proposal prints the O&M section from the top-level data.
   if (primary.omOffer) data.omOffer = primary.omOffer;
@@ -236,6 +329,8 @@ async function loadForDocument(revisionId) {
 /** C14 / C16: a preview of the NEXT proposal, before (or after) approvals - always watermarked DRAFT. */
 async function previewProposal(revisionId, { copy = 'customer' } = {}) {
   const { revision, project } = await loadForDocument(revisionId);
+  // The customer copy is never generated with an unpriced line; the internal copy may be previewed.
+  if (copy !== 'internal') assertNoUnpricedLines(revision, 'The customer proposal');
   if (await ensureDealIdentifiers(project)) await project.save();
   const config = await pricingConfigService.getEffectiveConfig(project._id);
   const settings = proposalSettings(config);
@@ -295,6 +390,9 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
   if (revision.releaseStatus !== 'APPROVED FOR ISSUE') {
     throw new ApiError('This revision is NOT RELEASED - every required approval stage must be Approved before a proposal can be issued.', 400);
   }
+
+  // Client retest 18 Dec 2026: an unpriced BOQ line blocks the release - no override.
+  assertNoUnpricedLines(revision, 'The proposal');
 
   // C20 - stale Reference prices and non-Approved suppliers block the release, unless overridden.
   const blockers = releaseBlockers(revision);
@@ -386,7 +484,8 @@ async function listProposalsForProject(projectId) {
 async function releaseCheck(revisionId) {
   const revision = await CommercialRevision.findById(revisionId).lean();
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  return { blockers: releaseBlockers(revision), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
+  const settings = proposalSettings(await pricingConfigService.getActiveConfig());
+  return { blockers: releaseBlockers(revision), unpricedLines: unpricedProposalLines(revision), warrantyGaps: warrantyGapsOf(revision, settings), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
 }
 
-module.exports = { releaseCheck, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords, buildOptionData, comparisonRow };
+module.exports = { releaseCheck, unpricedProposalLines, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords, buildOptionData, comparisonRow, omComparisonFields, optionWarranty, warrantyGapsOf };

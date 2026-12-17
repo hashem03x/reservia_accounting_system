@@ -4,7 +4,7 @@ const CommercialProject = require('../../models/commercial/commercialProjectMode
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const User = require('../../models/userModel');
 const { capacityGap } = require('../../utils/commercial/capacityGap');
-const { optionCapacity } = require('../../services/commercial/revisionOptions');
+const { optionCapacity, getOptions: getRevisionOptions } = require('../../services/commercial/revisionOptions');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const ApiFeatures = require('../../utils/apiFeatures');
@@ -140,13 +140,43 @@ exports.listProjects = asyncHandler(async (req, res) => {
 // R2/R12: Overview's price/GP/release-status sub-section is Hidden to Technical/Procurement/
 // Member (A1/A12/A13) - shapeProjectForRole strips it (and the current revision's pricing/
 // feasibility/BOQ costs) entirely from the response, not just from what the UI renders.
+/**
+ * L5 (client retest 18 Dec 2026): the estimate is the project's estimated capacity, else the linked
+ * CRM lead's CURRENT size (a project created before the size was mandatory, or a size entered on the
+ * lead later, was never compared). Checked against the design kWp of the option being viewed AND of
+ * every option, from saved data - it changes as soon as a design is recalculated.
+ */
+async function capacityCheckFor(project, revision) {
+  let estimate = Number(project.estimatedKwp) > 0 ? Number(project.estimatedKwp) : null;
+  let estimateSource = estimate ? 'project' : null;
+  if (!estimate && project.crmLead) {
+    // eslint-disable-next-line global-require
+    const Lead = require('../../models/crm/leadModel');
+    const lead = await Lead.findById(project.crmLead).select('systemSizeKwp').lean();
+    if (Number(lead?.systemSizeKwp) > 0) {
+      estimate = Number(lead.systemSizeKwp);
+      estimateSource = 'lead';
+    }
+  }
+  const main = capacityGap(estimate, revision ? optionCapacity(revision).designKwp : null);
+  const options = revision ? getRevisionOptions(revision) : [];
+  return {
+    ...main,
+    estimateSource,
+    options: options.length > 1 ? options.map(o => ({ key: o.key, name: o.name, ...capacityGap(estimate, optionCapacity(o).designKwp) })) : [],
+    anyFlag: main.flag || options.some(o => capacityGap(estimate, optionCapacity(o).designKwp).flag),
+  };
+}
+
+exports.capacityCheckFor = capacityCheckFor;
+
 exports.getProject = asyncHandler(async (req, res, next) => {
   const project = await CommercialProject.findById(req.params.id).populate({ path: 'currentRevision', populate: STAGE_POPULATE });
   if (!project) return next(new ApiError('Deal Engine project not found.', 404));
   const data = project.toObject();
   if (data.currentRevision) data.currentRevision.waitingOn = waitingOn(project.currentRevision);
   // Developer Note Rev 01, L5: the lead's estimate next to the design kWp, flagged above a 30% gap.
-  data.capacityCheck = capacityGap(project.estimatedKwp, data.currentRevision ? optionCapacity(data.currentRevision).designKwp : null);
+  data.capacityCheck = await capacityCheckFor(project, project.currentRevision);
   res.status(200).json(apiResponse('Project retrieved successfully', true, shapeProjectForRole(data, req.commercialRoles)));
 });
 

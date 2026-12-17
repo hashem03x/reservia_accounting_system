@@ -20,7 +20,7 @@ import BoqTab from "./_components/boq-tab";
 import FeasibilityTab from "./_components/feasibility-tab";
 import ApprovalsTab from "./_components/approvals-tab";
 import ProposalTab from "./_components/proposal-tab";
-import OverviewTab from "./_components/overview-tab";
+import OverviewTab, { CapacityGapBanner } from "./_components/overview-tab";
 import CreateProjectModal from "../_components/create-project-modal";
 import ProjectLifecycleActions, { ArchivedBanner } from "./_components/project-lifecycle-actions";
 import PricingTab from "./_components/pricing-tab";
@@ -181,6 +181,7 @@ export default function CommercialProjectDetail() {
         <OptionSwitcher project={project} revision={revision} canManage={canEditFully(widestLevel(PROJECT_TAB_MATRIX.proposal, roles))} onChanged={() => reload()} viewKey={viewKey} onSelect={selectOption} />
       )}
       {/* Developer Note Rev 01, M5: "Add O&M contract" on a Won project; the project's O&M contracts. */}
+      <CapacityGapBanner check={project.capacityCheck} />
       <OmContractsPanel project={project} canAdd={roles.some((r) => r === "md" || r === "commercial_director" || r === "bdm")} />
       {hasOptions && (
         // P2: A | B | C above the Engineering Input, BOQ, Pricing and Feasibility tabs.

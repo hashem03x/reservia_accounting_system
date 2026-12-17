@@ -607,6 +607,72 @@ async function addOption(revisionId, { fromKey = 'A', name, userId, omSection = 
   return { revision, option: created };
 }
 
+const TEMPLATE_CATEGORIES = ['On-Grid C&I', 'Utility Scale'];
+const round2 = v => Math.round(v * 100) / 100;
+const EQUIPMENT_PICK = /PV Modules|inverter/i;
+
+/**
+ * Developer Note Rev 01, P7 + client retest 18 Dec 2026: the engineering input of an option made from
+ * a Size or Equipment-tier template (Pricing Config > Option templates), from the base option's own input.
+ * Size: kWp = X% x annual consumption / design yield (the same yield the feasibility uses).
+ * Equipment tier: the tier's Price Book module (and inverter, if set). Nothing else changes.
+ */
+function templateInput({ template, base, settings, region, sizePct, tierIndex }) {
+  const ei = { ...(base.engineeringInput || {}) };
+  const t = settings.optionTemplates || {};
+  if (template === 'size') {
+    const pct = Number(sizePct);
+    if (!(t.sizePctOfConsumption || []).includes(pct)) throw new ApiError(`Size template ${sizePct}% is not one of the Pricing Config percentages (${(t.sizePctOfConsumption || []).join(', ') || 'none'}).`, 400);
+    const consumption = Number(ei.annualConsumptionKwh);
+    if (!(consumption > 0)) throw new ApiError(`Option ${base.key || 'A'} has no annual consumption on its Engineering Input - enter it (or the bills) first; the Size template sizes from it.`, 400);
+    const y = dealEngineSettings.resolveYield(settings, region, ei.yieldKwhPerKwp);
+    const kWp = round2(((pct / 100) * consumption) / y.kwhPerKwp);
+    if (!(kWp > 0)) throw new ApiError('The Size template gives no system size for this consumption.', 400);
+    return {
+      ei: { ...ei, kWp },
+      name: `${pct}% of consumption`,
+      note: `Sized to ${pct}% of ${Math.round(consumption).toLocaleString('en-US')} kWh a year at ${y.kwhPerKwp} kWh/kWp (${y.source} yield) = ${kWp} kWp. The Deal Engine holds no roof area - check that the roof takes this size.`,
+    };
+  }
+  if (template === 'equipment') {
+    const tier = (t.equipmentTiers || [])[Number(tierIndex)];
+    if (!tier) throw new ApiError('No such equipment tier - set the equipment tiers on Pricing Config > Option templates first.', 400);
+    const next = { ...ei, pvModuleKey: tier.pvModuleKey, pvModuleModel: tier.pvModuleModel || null };
+    if (tier.inverterKey || tier.inverterModel) Object.assign(next, { inverterKey: tier.inverterKey || null, inverterModel: tier.inverterModel || null, inverterQtyOverride: null });
+    return { ei: next, name: tier.name, note: `Equipment tier "${tier.name}": ${tier.pvModuleModel || tier.pvModuleKey}${tier.inverterModel || tier.inverterKey ? ` with ${tier.inverterModel || tier.inverterKey}` : ''}.` };
+  }
+  throw new ApiError('Template must be "size" or "equipment" (the Scope template is "Add option" with the O&M section).', 400);
+}
+
+async function addOptionFromTemplate(revisionId, { template, fromKey = 'A', sizePct = null, tierIndex = null, name = null, userId, roles = [] } = {}) {
+  const revision = await editableOptionRevision(revisionId);
+  const project = revision.project;
+  const base = revisionOptions.getOption(revision, fromKey);
+  if (!base) throw new ApiError(`Option ${fromKey} does not exist on this revision.`, 404);
+  const category = base.category || project.category;
+  if (!TEMPLATE_CATEGORIES.includes(category)) throw new ApiError(`The Size and Equipment-tier templates are for ${TEMPLATE_CATEGORIES.join(' and ')} projects (a typed kWp and module / inverter). Use "Add option" and edit the copy for ${category}.`, 400);
+  const settings = dealEngineSettings.engineSettings(await pricingConfigService.getEffectiveConfig(project._id));
+  const made = templateInput({ template, base, settings, region: project.region, sizePct, tierIndex });
+  const picks = (base.itemPicks || []).map(p => (typeof p.toObject === 'function' ? p.toObject() : p)).filter(p => template !== 'equipment' || !EQUIPMENT_PICK.test(p.component || ''));
+  // Dry run first: a template that cannot be calculated (e.g. a module missing from the Price Book)
+  // adds nothing and resets nothing.
+  const projectLike = { _id: project._id, category, country: project.country, region: project.region };
+  await computeAndSave(projectLike, made.ei, { userId, revision: { boqLines: base.boqLines, manualLines: base.manualLines, itemPicks: picks, pricing: base.pricing, pricingConfigApplied: base.pricingConfigApplied, createdBy: null } });
+
+  const { option } = await addOption(revisionId, { fromKey, name: name || made.name, userId });
+  if (template === 'equipment') {
+    const fresh = await editableOptionRevision(revisionId);
+    const added = fresh.options.find(o => o.key === option.key);
+    added.itemPicks = picks;
+    fresh.markModified('options');
+    await fresh.save();
+  }
+  const out = await recomputeOption(revisionId, option.key, made.ei, { userId, roles });
+  out.$locals.templateNote = made.note;
+  out.$locals.templateOptionKey = option.key;
+  return out;
+}
+
 async function renameRevisionOption(revisionId, key, name) {
   const revision = await editableOptionRevision(revisionId);
   revisionOptions.renameOption(revision, key, name);
@@ -1221,5 +1287,5 @@ module.exports = {
   applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling,
   createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier, calculateDeal,
   // Options (DE-CR-OPT-01, 14 Dec 2026)
-  addOption, renameRevisionOption, setOptionRecommended, removeRevisionOption, recomputeOption, editableOptionRevision,
+  addOption, addOptionFromTemplate, templateInput, renameRevisionOption, setOptionRecommended, removeRevisionOption, recomputeOption, editableOptionRevision,
 };

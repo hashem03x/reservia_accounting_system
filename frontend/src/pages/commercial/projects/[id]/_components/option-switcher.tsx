@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Checkbox, Group, Menu, Modal, Select, Switch, Table, Text, TextInput, Tooltip } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -125,6 +125,16 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
   const [withOm, setWithOm] = useState(false);
   const [omTier, setOmTier] = useState("standard");
   const [omTerm, setOmTerm] = useState("3");
+  // P7 (client retest 18 Dec 2026): Size and Equipment-tier templates from Pricing Config.
+  const [templates, setTemplates] = useState<{ applicable: boolean; sizePctOfConsumption: number[]; equipmentTiers: { index: number; name: string; module: string; inverter: string | null }[] } | null>(null);
+  const [templatePick, setTemplatePick] = useState<string>("copy");
+  useEffect(() => {
+    if (!addOpen) return;
+    privateRequest({ url: `commercial/revisions/${revision._id}/options/templates`, language })
+      .then((r: { data?: typeof templates }) => setTemplates(r?.data || null))
+      .catch(() => setTemplates(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addOpen, revision._id]);
 
   const options = revision.options && revision.options.length > 1 ? revision.options : null;
   if (!options && !canManage) return null; // single-option deal, nothing to manage, nothing to show
@@ -142,6 +152,14 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
   }
 
   const addOption = async () => {
+    if (templatePick !== "copy") {
+      const [kind, value] = templatePick.split(":");
+      await call(`commercial/revisions/${revision._id}/options/template`, "POST", { template: kind, fromKey, name: newName || undefined, ...(kind === "size" ? { sizePct: Number(value) } : { tierIndex: Number(value) }) });
+      setTemplatePick("copy");
+      setAddOpen(false);
+      setNewName("");
+      return;
+    }
     await call(`commercial/revisions/${revision._id}/options`, "POST", { fromKey, name: newName || undefined, ...(withOm ? { omSection: { enabled: true, tier: omTier, termYears: Number(omTerm) } } : {}) });
     setWithOm(false);
     notifySuccess({ language, message: translate("Option added", "تمت إضافة الخيار") });
@@ -249,10 +267,27 @@ export default function OptionSwitcher({ project, revision, canManage, onChanged
         <Text size="sm" mb="sm">
           {translate("A new option starts as an exact copy of the one you duplicate from - edit it independently afterwards.", "يبدأ الخيار الجديد كنسخة طبق الأصل من الخيار الذي تنسخ منه - يمكنك تعديله بشكل مستقل لاحقاً.")}
         </Text>
+        {templates?.applicable && (templates.sizePctOfConsumption.length > 0 || templates.equipmentTiers.length > 0) && (
+          <Select
+            label={translate("Template", "القالب")}
+            description={translate("Size: sized to a share of the yearly consumption (the roof is not checked). Equipment tier: the module / inverter set on Pricing Config. The new option is calculated at once.", "الحجم: حسب نسبة من الاستهلاك السنوي (لا يتم التحقق من السطح). فئة المعدات: اللوح / العاكس المحدد في إعدادات التسعير. يتم حساب الخيار الجديد فوراً.")}
+            value={templatePick}
+            onChange={(v) => { setTemplatePick(v || "copy"); if (v && v !== "copy") setWithOm(false); }}
+            data={[
+              { value: "copy", label: translate("Plain copy", "نسخة كما هي") },
+              ...templates.sizePctOfConsumption.map((p) => ({ value: `size:${p}`, label: `${translate("Size", "الحجم")}: ${p}% ${translate("of consumption", "من الاستهلاك")}` })),
+              ...templates.equipmentTiers.map((t) => ({ value: `equipment:${t.index}`, label: `${translate("Equipment tier", "فئة المعدات")}: ${t.name}` })),
+            ]}
+            allowDeselect={false}
+            mb="sm"
+            data-testid="add-option-template"
+          />
+        )}
         <TextInput label={translate("Name", "الاسم")} placeholder={translate("e.g. Recommended, Plus", "مثال: موصى به، بلس")} value={newName} onChange={(e) => setNewName(e.currentTarget.value)} mb="sm" />
         <Switch
           label={translate('Scope template: "with O&M" (adds the O&M annual service section to this option)', 'قالب النطاق: "مع التشغيل والصيانة" (يضيف قسم الخدمة السنوية لهذا الخيار)')}
           checked={withOm}
+          disabled={templatePick !== "copy"}
           onChange={(e) => setWithOm(e.currentTarget.checked)}
           mb="xs"
           data-testid="add-option-with-om"

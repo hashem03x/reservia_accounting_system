@@ -4,6 +4,7 @@ import { formatAmount } from "@/utils/helpers/format-amount";
 import SectionCard from "@/components/ui/section-card";
 import EmptySection from "@/components/ui/sections/empty";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
+import { FeasibilityOmIndicator } from "./om-project-panels";
 
 // Deal Engine C9: `escalation` is a yearly rate, or the two-phase path { first, years, then }.
 type Scenario = {
@@ -87,6 +88,8 @@ export default function FeasibilityTab({ project, revision }: { project: Commerc
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Client retest 18 Dec 2026: O&M included / tier / term / fee of the option being viewed. */}
+      <FeasibilityOmIndicator revision={revision} currency={cur} />
       {feasibility && (
         <>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

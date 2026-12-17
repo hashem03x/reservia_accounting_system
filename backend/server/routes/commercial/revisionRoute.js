@@ -37,6 +37,8 @@ router.post('/:id/boq-lines/:component/create-pr', requireActiveProject('revisio
 
 // Options (DE-CR-OPT-01, 14 Dec 2026) - up to 3 priced alternatives (A/B/C) inside one revision.
 router.post('/:id/options', requireActiveProject('revision'), revisionController.addOption);
+router.get('/:id/options/templates', revisionController.getOptionTemplates);
+router.post('/:id/options/template', requireActiveProject('revision'), revisionController.addOptionFromTemplate);
 router.patch('/:id/options/:key', requireActiveProject('revision'), revisionController.renameOption);
 router.patch('/:id/options/:key/recommend', requireActiveProject('revision'), revisionController.setRecommendedOption);
 router.patch('/:id/options/:key/recompute', requireActiveProject('revision'), revisionController.recomputeOption);

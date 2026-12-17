@@ -314,6 +314,36 @@ exports.addOption = asyncHandler(async (req, res) => {
   res.status(201).json(apiResponse(`Option added.`, true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));
 });
 
+/**
+ * P7 (client retest 18 Dec 2026): POST /:id/options/template { template: 'size' | 'equipment', fromKey,
+ * sizePct | tierIndex, name? } - adds an option from a Pricing Config template and calculates it through
+ * the normal option recalculation (same permission rules as Engineering Input).
+ */
+exports.addOptionFromTemplate = asyncHandler(async (req, res) => {
+  const { template, fromKey, sizePct, tierIndex, name } = req.body || {};
+  assertEngineeringInputWriteAllowed(req.commercialRoles, { kWp: 1 });
+  const revision = await revisionService.addOptionFromTemplate(req.params.id, { template, fromKey: fromKey || 'A', sizePct, tierIndex, name, userId: req.user._id, roles: req.commercialRoles });
+  const data = shapeForRole(withWaitingOn(revision), req.commercialRoles);
+  data.recalcSummary = summaryForRole(revision.$locals.recalcSummary || {}, req.commercialRoles);
+  data.templateNote = revision.$locals.templateNote || null;
+  res.status(201).json(apiResponse(`Option ${revision.$locals.templateOptionKey} added from the template and calculated. ${revision.$locals.templateNote || ''}`.trim(), true, data));
+});
+
+/** P7: GET /:id/options/templates - the Pricing Config templates this revision can use (no prices). */
+exports.getOptionTemplates = asyncHandler(async (req, res, next) => {
+  const revision = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category' });
+  if (!revision) return next(new ApiError('Revision not found.', 404));
+  // eslint-disable-next-line global-require
+  const settings = require('../../services/commercial/dealEngineSettings').engineSettings(await require('../../services/commercial/pricingConfigService').getEffectiveConfig(revision.project._id));
+  const t = settings.optionTemplates || {};
+  const applicable = ['On-Grid C&I', 'Utility Scale'].includes(revision.project.category);
+  res.status(200).json(apiResponse('Option templates', true, {
+    applicable,
+    sizePctOfConsumption: applicable ? t.sizePctOfConsumption || [] : [],
+    equipmentTiers: applicable ? (t.equipmentTiers || []).map((x, i) => ({ index: i, name: x.name, module: x.pvModuleModel || x.pvModuleKey, inverter: x.inverterModel || x.inverterKey || null })) : [],
+  }));
+});
+
 exports.renameOption = asyncHandler(async (req, res) => {
   const revision = await revisionService.renameRevisionOption(req.params.id, req.params.key, req.body?.name);
   res.status(200).json(apiResponse('Option renamed.', true, shapeForRole(withWaitingOn(revision), req.commercialRoles)));

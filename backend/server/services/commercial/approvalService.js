@@ -160,7 +160,7 @@ function optionTierSummary(revision) {
  * (EGP 1.5M by default, any option), the options side by side with the figures the MD signs on.
  * Selling roles only (it carries prices, GP and EBITDA); null otherwise or for a single option.
  */
-function executiveReview(revision, roles) {
+function executiveReview(revision, roles, { project = null, omPolicy = null } = {}) {
   const opts = getOptions(revision);
   if (opts.length <= 1 || !canSeePricing(roles)) return null;
   const threshold = revision.mdThresholdOverride ?? MD_THRESHOLD_EGP_DEFAULT;
@@ -184,9 +184,21 @@ function executiveReview(revision, roles) {
         netExclVat: p.netExclVat ?? null, grossInclVat: p.grossInclVat ?? null, perKwpExclVat: p.perKwpExclVat ?? null,
         paybackLabel: h?.paybackLabel ?? null, cogs: p.cogs ?? null, grossProfitPct: p.grossProfitPct ?? null, ebitdaPctOfNet: p.ebitdaPctOfNet ?? null,
         tier: t?.tier || null, mdReasons: t?.reasons || [],
+        // Client retest 18 Dec 2026: the option's O&M section (same omOfferFor as the BOQ card and the
+        // proposal) - a separate annual fee, not part of the EPC price, COGS or GP above.
+        ...omReviewFields(o, project, omPolicy),
       };
     }),
   };
+}
+
+/** The O&M columns of one Executive Review row (all null/false when the option has no O&M section). */
+function omReviewFields(option, project, omPolicy) {
+  // eslint-disable-next-line global-require
+  const { omComparisonFields } = require('./proposalService');
+  if (!omPolicy) return omComparisonFields(null);
+  // eslint-disable-next-line global-require
+  return omComparisonFields(require('./omSection').omOfferFor(option, project, omPolicy));
 }
 
 /** optionTierSummary for a role: GP figures for the selling roles only (pricing confidentiality). */
@@ -551,10 +563,19 @@ async function getApprovalLog(revisionId) {
  * user may act on each (same rules as setStageStatus), and the deal's whole approval timeline across
  * its revisions (decisions, resets, revisions created).
  */
+/** The Pricing Config O&M policy, loaded only when an Executive Review will be shown. */
+async function omPolicyForReview(revision, roles) {
+  if (getOptions(revision).length <= 1 || !canSeePricing(roles)) return null;
+  // eslint-disable-next-line global-require
+  const config = await require('./pricingConfigService').getActiveConfig();
+  // eslint-disable-next-line global-require
+  return require('./dealEngineSettings').engineSettings(config).om;
+}
+
 async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const revision = await CommercialRevision.findById(revisionId);
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  const project = await CommercialProject.findById(revision.project).select('owner category country region').lean();
+  const project = await CommercialProject.findById(revision.project).select('owner category subCategory country region').lean();
   const ownerId = project?.owner?._id || project?.owner || null;
   // Same server check as setStageStatus, so the Approve button and the decision always agree.
   const stage1Sizing = revision.stage1?.status === 'Pending' && revision.isCurrent ? await acCableSizingCheck(revision, project) : null;
@@ -608,7 +629,7 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
     mdSignoffReasons: mdReasons,
     // P6: which option set the tier (lowest GP) - GP shown to the selling roles only.
     optionTier: optionTierSummaryForRole(revision, roles),
-    executiveReview: executiveReview(revision, roles),
+    executiveReview: executiveReview(revision, roles, { project, omPolicy: await omPolicyForReview(revision, roles) }),
     workflowStatus: workflowStatus(revision),
     fullyApproved: revision.releaseStatus === 'APPROVED FOR ISSUE',
     finalApproval: revision.finalApproval?.approvedAt ? { approvedAt: revision.finalApproval.approvedAt, byName: revision.finalApproval.byName, byRole: roleLabel(revision.finalApproval.byRole), revisionNumber: revision.finalApproval.revisionNumber, calculatedAt: revision.finalApproval.calculatedAt } : null,

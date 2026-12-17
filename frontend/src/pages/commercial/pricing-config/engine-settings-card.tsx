@@ -189,11 +189,11 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
         </div>
 
         <div>
-          <h4 className="mb-1 text-sm font-semibold">{translate("Specific yield by region (C4), kWh/kWp/yr", "الإنتاجية النوعية حسب المنطقة")}</h4>
+          <h4 className="mb-1 text-sm font-semibold">{translate("Deal Engine design and feasibility yield by region (C4), kWh/kWp/yr", "إنتاجية التصميم ودراسة الجدوى في محرك الصفقات حسب المنطقة")}</h4>
           <p className="mb-2 text-xs text-gray-500">
             {translate(
-              "A region without its own value uses the default. A revision can still override it with a site value and its source.",
-              "المنطقة بدون قيمة خاصة تستخدم القيمة الافتراضية. ويمكن لكل نسخة استخدام قيمة خاصة بالموقع مع ذكر مصدرها.",
+              "Used for the yearly generation, payback and feasibility of every proposal, and (divided by 365) for hybrid PV sizing. A region without its own value uses the default. A revision can still override it with a site value and its source. The quick-estimate yield below is separate.",
+              "تُستخدم للإنتاج السنوي وفترة الاسترداد ودراسة الجدوى في كل عرض، و(مقسومة على 365) لتحديد حجم الألواح في الأنظمة الهجينة. المنطقة بدون قيمة خاصة تستخدم القيمة الافتراضية. ويمكن لكل نسخة استخدام قيمة خاصة بالموقع مع ذكر مصدرها. إنتاجية التقدير السريع أدناه منفصلة.",
             )}
           </p>
           <div className="overflow-x-auto">

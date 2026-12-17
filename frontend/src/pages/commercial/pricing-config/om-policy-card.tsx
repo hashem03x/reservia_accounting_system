@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, NumberInput, Table, Text, Textarea } from "@mantine/core";
+import { Button, NumberInput, Switch, Table, Text, Textarea } from "@mantine/core";
 import errorMessage from "@/utils/helpers/error-message";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
@@ -14,18 +14,34 @@ import SectionCard from "@/components/ui/section-card";
 
 type Tier = "essential" | "standard" | "premium";
 type Seg = "home" | "commercial" | "farm";
-export type OmPolicySettings = { ratesEgpPerKwpYear: Record<Tier, Record<Seg, number>>; minimumFeeEgp: Record<Seg, number>; escalationPct: number | null; levers: unknown };
+type LeverKey = "overheadPct" | "contingencyPct" | "profitPct" | "salesBonusPct" | "engineeringIncentivePct";
+type OmLevers = Record<LeverKey, number>;
+export type OmPolicySettings = { ratesEgpPerKwpYear: Record<Tier, Record<Seg, number>>; minimumFeeEgp: Record<Seg, number>; escalationPct: number | null; levers: OmLevers | null };
+
+// M8 (client retest 18 Dec 2026): the O&M markup levers - the MD sets them independently of EPC pricing.
+const LEVERS: [LeverKey, string, string][] = [
+  ["overheadPct", "Overhead", "المصروفات العامة"],
+  ["contingencyPct", "Contingency", "الطوارئ"],
+  ["profitPct", "Profit", "الربح"],
+  ["salesBonusPct", "Sales bonus", "مكافأة المبيعات"],
+  ["engineeringIncentivePct", "Engineering incentive", "حافز الهندسة"],
+];
+const toPct = (v: number | null | undefined) => (v == null ? 0 : Math.round(v * 10000) / 100);
 
 const TIERS: [Tier, string, string][] = [["essential", "Essential", "أساسي"], ["standard", "Standard", "قياسي"], ["premium", "Premium", "متميز"]];
 const SEGS: [Seg, string, string][] = [["home", "Home on-grid", "منزلي"], ["commercial", "Factory and commercial", "مصانع وتجاري"], ["farm", "Farm pumping", "ري زراعي"]];
 
-export default function OmPolicyCard({ om, canManage, onSaved, endpoint = "commercial/pricing-config" }: { om: OmPolicySettings; canManage: boolean; onSaved: () => void; endpoint?: string }) {
+export default function OmPolicyCard({ om, canManage, onSaved, endpoint = "commercial/pricing-config", epcLevers = null }: { om: OmPolicySettings; canManage: boolean; onSaved: () => void; endpoint?: string; epcLevers?: Partial<OmLevers> | null }) {
   const { language, translate } = useLanguage();
   const privateRequest = usePrivateRequest();
   const [rates, setRates] = useState(om.ratesEgpPerKwpYear);
   const [minFee, setMinFee] = useState(om.minimumFeeEgp);
   const [escalation, setEscalation] = useState<number | "">(om.escalationPct == null ? "" : Math.round(om.escalationPct * 1000) / 10);
   const [note, setNote] = useState("");
+  // M8: own O&M levers (percent in the form, fractions on the server); off = the EPC levers apply.
+  const [ownLevers, setOwnLevers] = useState(!!om.levers);
+  const [levers, setLevers] = useState<Record<LeverKey, number>>(() => Object.fromEntries(LEVERS.map(([k]) => [k, toPct((om.levers || epcLevers || {})[k])])) as Record<LeverKey, number>);
+  const leverSum = levers.salesBonusPct + levers.engineeringIncentivePct;
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const dis = !canManage;
@@ -38,7 +54,17 @@ export default function OmPolicyCard({ om, canManage, onSaved, endpoint = "comme
         url: endpoint,
         method: "PUT",
         language,
-        data: { note: note || "O&M price policy", engine: { om: { ratesEgpPerKwpYear: rates, minimumFeeEgp: minFee, escalationPct: escalation === "" ? null : Number(escalation) / 100 } } },
+        data: {
+          note: note || "O&M price policy",
+          engine: {
+            om: {
+              ratesEgpPerKwpYear: rates,
+              minimumFeeEgp: minFee,
+              escalationPct: escalation === "" ? null : Number(escalation) / 100,
+              levers: ownLevers ? Object.fromEntries(LEVERS.map(([k]) => [k, (levers[k] || 0) / 100])) : null,
+            },
+          },
+        },
       });
       setNote("");
       setMessage({ ok: true, text: translate("O&M policy saved.", "تم حفظ سياسة التشغيل والصيانة.") });
@@ -91,15 +117,34 @@ export default function OmPolicyCard({ om, canManage, onSaved, endpoint = "comme
           disabled={dis}
           w={260}
         />
-        <Text size="xs" c="dimmed">
-          {om.levers
-            ? translate("O&M markup levers are set for O&M.", "معاملات هامش التشغيل محددة.")
-            : translate("O&M markup: the EPC levers apply until the MD sets an O&M policy (M8).", "هامش التشغيل: تُطبق معاملات EPC حتى يحدد المدير العام سياسة التشغيل.")}
-        </Text>
+        <div className="rounded-md border border-gray-100 p-3" data-testid="om-levers">
+          <Switch
+            label={translate("O&M markup policy (M8): own levers for O&M contracts", "سياسة هامش التشغيل والصيانة: معاملات خاصة بعقود التشغيل")}
+            description={
+              ownLevers
+                ? translate("O&M contracts are priced as cost build x these levers (GP method), never below the minimum fee.", "تُسعّر عقود التشغيل بالتكلفة × هذه المعاملات، بما لا يقل عن الحد الأدنى.")
+                : translate("Off: the active EPC levers price O&M contracts until the MD sets an O&M policy.", "معطل: تُطبق معاملات EPC الحالية حتى يحدد المدير العام سياسة التشغيل.")
+            }
+            checked={ownLevers}
+            onChange={(e) => setOwnLevers(e.currentTarget.checked)}
+            disabled={dis}
+            data-testid="om-levers-toggle"
+          />
+          {ownLevers && (
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {LEVERS.map(([k, en, ar]) => (
+                <NumberInput key={k} size="xs" label={`${translate(en, ar)} (%)`} value={levers[k]} min={0} max={95} decimalScale={2} disabled={dis} onChange={(v) => setLevers({ ...levers, [k]: Number(v) || 0 })} data-testid={`om-lever-${k}`} />
+              ))}
+            </div>
+          )}
+          {ownLevers && !(leverSum < 100) && (
+            <Text size="xs" c="red" mt={4}>{translate("Sales bonus + engineering incentive must be below 100%.", "يجب أن يكون مجموع مكافأة المبيعات وحافز الهندسة أقل من 100%.")}</Text>
+          )}
+        </div>
         {canManage && (
           <>
             <Textarea label={translate("Reason for the change (kept in the audit log)", "سبب التغيير (يُحفظ في السجل)")} value={note} onChange={(e) => setNote(e.currentTarget.value)} />
-            <Button className="self-start" onClick={save} loading={saving}>{translate("Save O&M policy", "حفظ سياسة التشغيل")}</Button>
+            <Button className="self-start" onClick={save} loading={saving} disabled={ownLevers && !(leverSum < 100)} data-testid="om-policy-save">{translate("Save O&M policy", "حفظ سياسة التشغيل")}</Button>
           </>
         )}
         {message && <Text size="sm" c={message.ok ? "teal" : "red"}>{message.text}</Text>}

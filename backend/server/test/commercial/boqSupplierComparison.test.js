@@ -482,7 +482,10 @@ maybeTest('17 proposal pricing follows the selected supplier; the proposal snaps
   assert.equal(data.pricing.netExclVat, rev.pricing.netExclVat);
   assert.equal(data.pricing.cogs, rev.boqTotal);
   const { previewProposal } = require('../../services/commercial/proposalService');
-  const preview = await previewProposal(rev._id, { copy: 'customer' });
+  // Client retest 18 Dec 2026: this fixture still has unpriced lines (the DC Circuit Breaker placeholder,
+  // AC Cable Lugs) - the CUSTOMER copy is refused, naming them; the internal copy still renders.
+  await assert.rejects(() => previewProposal(rev._id, { copy: 'customer' }), /no price \(AC Cable Lugs, DC Circuit Breaker\)/);
+  const preview = await previewProposal(rev._id, { copy: 'internal' });
   assert.ok(preview.pdf.length > 1000);
 });
 

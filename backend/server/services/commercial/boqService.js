@@ -693,6 +693,11 @@ function assertHybridInputs(ei) {
   if (ei.backupHours != null && positiveQty(ei.backupHours) == null) throw new ApiError('Backup hours must be a positive number when overriding the default.', 400);
 }
 
+/** kWh/kWp/year -> kWh/kWp/day (null when not a positive number). */
+function annualToDailyYield(annual) {
+  return annual > 0 ? Math.round((annual / 365) * 10000) / 10000 : null;
+}
+
 async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null, projectId = null }) {
   const ei = engineeringInput || {};
   assertHybridInputs(ei);
@@ -749,7 +754,11 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
     // A partial/hand-built engineSettings (missing .yield entirely) must fall back to the 4.75
     // default, never throw - only a fully-merged engineSettings (dealEngineSettings.js's own
     // getSettings(), what every real caller passes) has a resolvable yield table.
-    dailyYieldKwhPerKwpPerDay: ei.yieldKwhPerKwp > 0 ? Number(ei.yieldKwhPerKwp) : (engineSettings?.yield ? dealEngineSettings.resolveYield(engineSettings, region, null)?.kwhPerKwp : null) || 4.75,
+    // Client retest 18 Dec 2026 (yield investigation): the Pricing Config design yield is ANNUAL
+    // (kWh/kWp/YEAR, e.g. 1,734 for Cairo); the hybrid rule needs a DAILY yield (kWh/kWp/DAY). It was
+    // passed unconverted, so a hybrid PV array came out ~365x too small whenever the full settings were
+    // supplied. 1,734 / 365 = 4.75 - the hybrid rule-set's own default - so the two values agree.
+    dailyYieldKwhPerKwpPerDay: ei.yieldKwhPerKwp > 0 ? Number(ei.yieldKwhPerKwp) : (engineSettings?.yield ? annualToDailyYield(dealEngineSettings.resolveYield(engineSettings, region, null)?.kwhPerKwp) : null) || 4.75,
     availableAreaM2: Number(ei.availableAreaM2), m2PerKwp: ei.m2PerKwp > 0 ? Number(ei.m2PerKwp) : null,
     selectedHybridInverterKw: invKw * invQty, rules,
   });
