@@ -104,6 +104,22 @@ test('L3: factories at EGP 2.55/kWh; monthly kWh can be given instead of the bil
   }
 });
 
+test('L3 (MD decision 17 Dec 2026): ONE yield in Pricing Config for the size helper and the website calculator, 1,951 for now', () => {
+  const { ENGINE_DEFAULTS, engineSettings, validateEngine } = require('../../services/commercial/dealEngineSettings');
+  assert.equal(ENGINE_DEFAULTS.yield.quickEstimateKwhPerKwp, 1951);
+  assert.equal(engineSettings({ engine: { yield: { defaultKwhPerKwp: 1734 } } }).yield.quickEstimateKwhPerKwp, 1951, 'an older stored config gets the default');
+  const next = validateEngine({ yield: { quickEstimateKwhPerKwp: 1800 } }, engineSettings({}));
+  assert.equal(next.yield.quickEstimateKwhPerKwp, 1800);
+  assert.equal(next.yield.defaultKwhPerKwp, 1734, 'the Deal Engine design yield is separate and untouched');
+  assert.throws(() => validateEngine({ yield: { quickEstimateKwhPerKwp: 50 } }, engineSettings({})), /between 800 and 2600/);
+  // The helper uses the value it is given (the controller passes Pricing Config's).
+  const at1951 = suggestSize({ segment: 'factory', monthlyKwh: 10000 });
+  const at1800 = suggestSize({ segment: 'factory', monthlyKwh: 10000 }, { yieldKwhPerKwp: 1800 });
+  assert.equal(at1951.yieldKwhPerKwp, 1951);
+  assert.equal(at1800.kwp, Math.round((10000 * 12 / 1800) * 100) / 100);
+  assert.match(at1800.basis, /at 1800 kWh.kWp/);
+});
+
 // ------------------------------------------------------------------ L-T5 / L4: Size missing -> not past Contacted
 
 test('L-T5 (rule): a lead without a size can reach Contacted but not move past it; with a size it can', () => {
@@ -119,6 +135,17 @@ test('L-T5 (rule): a lead without a size can reach Contacted but not move past i
   assert.deepEqual(evaluateStageTransition({ ...base, from: 'contacted', to: 'lost', lostReason: 'Price', systemSizeKwp: null }), []);
   // Older pure callers that do not pass a size are unaffected.
   assert.deepEqual(evaluateStageTransition({ ...base, from: 'contacted', to: 'qualified' }), []);
+  // New -> a later stage is the same rule (a new lead or an import starts at New).
+  assert.ok(evaluateStageTransition({ ...base, from: 'new', to: 'qualified', systemSizeKwp: null }).some(v => v.code === 'SIZE_REQUIRED'));
+});
+
+test('L4 (MD decision 17 Dec 2026): a lead already past Contacted is never blocked for a missing size - it keeps the flag', () => {
+  const base = { role: 'md', followUpAt: '2026-12-30', governorate: 'Cairo', dealType: 'new_system', systemSizeKwp: null };
+  assert.deepEqual(evaluateStageTransition({ ...base, from: 'qualified', to: 'site_survey' }), []);
+  assert.deepEqual(evaluateStageTransition({ ...base, from: 'site_survey', to: 'proposal_sent' }), []);
+  assert.deepEqual(evaluateStageTransition({ ...base, from: 'proposal_sent', to: 'negotiation' }), []);
+  assert.ok(!evaluateStageTransition({ ...base, from: 'negotiation', to: 'won', valueEgp: 100000 }).some(v => v.code === 'SIZE_REQUIRED'));
+  assert.equal(require('../../utils/crm/leadSize').sizeMissing({ systemSizeKwp: null }), true, 'the "Size missing" flag stays');
 });
 
 // ------------------------------------------------------------------ L-T6 / L5: estimate vs design gap

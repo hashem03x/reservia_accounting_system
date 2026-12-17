@@ -48,7 +48,7 @@ describe("M4 O&M section on the BOQ", () => {
     privateRequestMock.mockImplementation(({ url, method }: { url: string; method?: string }) => {
       if (url.endsWith("/policy")) return Promise.resolve({ data: POLICY });
       if (method === "PATCH")
-        return Promise.resolve({ data: { section: { enabled: true, tier: "standard", termYears: 1 }, offer: { enabled: true, kwp: 100, tier: "standard", segment: "commercial", termYears: 1, ratePerKwpYear: 400, rateFee: 40000, minimumFee: 60000, minimumFeeApplied: true, yearlyFee: 60000, pricePerKwpYear: 600, contractValue: 60000 }, note: "A separate annual fee" } });
+        return Promise.resolve({ data: { section: { enabled: true, tier: "standard", termYears: 1 }, offer: { enabled: true, kwp: 100, tier: "standard", segment: "commercial", termYears: 3, ratePerKwpYear: 400, rateFee: 40000, minimumFee: 60000, minimumFeeApplied: true, yearlyFee: 60000, pricePerKwpYear: 600, contractValue: 180000, escalationPct: 0.1, minimumFeeNote: "Minimum annual fee applied: 100 kWp x EGP 400 = EGP 40,000 is below the EGP 60,000 minimum, so the yearly fee is EGP 60,000." }, note: "A separate annual fee" } });
       return Promise.resolve({ data: { section: { enabled: false }, offer: null, note: "A separate annual fee" } });
     });
     wrap(<OmSectionCard revision={{ _id: "r1" } as CommercialRevision} canEdit />);
@@ -56,7 +56,10 @@ describe("M4 O&M section on the BOQ", () => {
     expect(toggle.checked).toBe(false);
     fireEvent.click(toggle);
     await waitFor(() => expect(privateRequestMock).toHaveBeenCalledWith(expect.objectContaining({ url: "commercial/revisions/r1/om-section", method: "PATCH", data: { enabled: true, tier: "standard", termYears: 1 } })));
-    await waitFor(() => expect(screen.getByTestId("om-section-offer").textContent).toMatch(/minimum annual fee applies/));
+    // M-T2 (MD decision 17 Dec 2026): 100 kWp factory Standard, 3 years - the EGP 60,000 minimum applies, 180,000 over the term, with a note on the BOQ line.
+    await waitFor(() => expect(screen.getByTestId("om-section-offer").textContent).toMatch(/180,000/));
+    expect(screen.getByTestId("om-section-minimum-fee").textContent).toMatch(/Minimum annual fee applied: 100 kWp x EGP 400 = EGP 40,000 is below the EGP 60,000 minimum/);
+    expect(screen.getByTestId("om-section-offer").textContent).toMatch(/Yearly escalation: 10%/);
   });
 
   it("shows nothing to a role the API refuses the fee to", async () => {

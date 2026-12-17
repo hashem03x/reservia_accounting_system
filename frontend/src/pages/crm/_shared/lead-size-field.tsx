@@ -88,8 +88,8 @@ export function LeadSizeField({
             {isFarm
               ? translate("Farm: 1.4 kWp per kW of pump (HP x 0.746).", "مزرعة: 1.4 كيلووات ذروة لكل كيلووات من المضخة (حصان × 0.746).")
               : translate(
-                  "Uses the segment chosen above: homes on the household tariff, other sites at EGP 2.55/kWh; 1,951 kWh per kWp a year.",
-                  "يعتمد على القطاع المختار أعلاه: المنازل بتعريفة الاستهلاك المنزلي والمواقع الأخرى بسعر 2.55 جنيه/ك.و.س؛ 1951 ك.و.س لكل ك.و ذروة سنوياً."
+                  "Uses the segment chosen above: homes on the household tariff, other sites at EGP 2.55/kWh; the yield set in Pricing Config (the same as the website calculator).",
+                  "يعتمد على القطاع المختار أعلاه: المنازل بتعريفة الاستهلاك المنزلي والمواقع الأخرى بسعر 2.55 جنيه/ك.و.س؛ والإنتاجية المحددة في إعدادات التسعير (نفس حاسبة الموقع)."
                 )}
           </Text>
           <Button size="xs" variant="light" onClick={suggest} loading={busy} disabled={isFarm ? hp === "" : bill === "" && kwh === ""} className="self-start" data-testid="lead-size-helper-suggest">

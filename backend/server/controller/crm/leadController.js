@@ -10,6 +10,7 @@ const apiResponse = require('../../utils/apiResponse');
 const { STAGES } = require('../../utils/crm/stageRules');
 const { SYSTEM_TYPES } = require('../../utils/crm/constants');
 const { suggestSize } = require('../../utils/crm/leadSize');
+const { quickEstimateYield } = require('../../services/commercial/pricingConfigService');
 
 // 30 Nov 2026 developer requirements, Part B2 - "assigned" is matched by login: a Sales Engineer edits
 // only the leads they handle (`owner`, "Handled by") but views every lead; a Technical Engineer sees
@@ -207,7 +208,9 @@ exports.searchCustomersWithProjects = asyncHandler(async (req, res) => {
 // POST /leads/size-suggestion - Developer Note Rev 01, L3: the configurator rules (utils/crm/leadSize.js).
 exports.suggestLeadSize = asyncHandler(async (req, res) => {
   const { segment, monthlyBillEgp, monthlyKwh, pumpHp } = req.body || {};
-  res.status(200).json(apiResponse('Size suggestion', true, suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp })));
+  // The yield is Pricing Config's quick-estimate yield - the same value the website calculator uses.
+  const yieldKwhPerKwp = await quickEstimateYield();
+  res.status(200).json(apiResponse('Size suggestion', true, suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp }, { yieldKwhPerKwp })));
 });
 
 exports.recordActivity = asyncHandler(async (req, res) => {

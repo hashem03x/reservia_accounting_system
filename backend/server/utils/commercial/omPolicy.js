@@ -52,8 +52,10 @@ const OM_DEFAULTS = Object.freeze({
   // M8 - the O&M markup policy (overhead, contingency, profit, sales bonus, engineering incentive).
   // null = not set by the MD yet: the active EPC levers apply.
   levers: null,
-  // A7 MD decision (fixed % or linked to inflation) - not decided: null, printed as "to be agreed".
-  escalationPct: null,
+  // A7 MD decision (17 Dec 2026): a fixed yearly percentage, 10% for now, editable in Pricing Config
+  // and printed on the O&M proposal. The yearly fee is fixed within a term (contract value = yearly fee
+  // x term, M-T2); the escalation applies from the first renewal. null still prints "to be agreed".
+  escalationPct: 0.1,
   paymentTerms: 'Quarterly in advance',
   renewalReminderDays: 60,
 });

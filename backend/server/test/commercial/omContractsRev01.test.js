@@ -28,7 +28,7 @@ test('M-T3: a small home 5 kWp Essential pays the minimum fee EGP 14,500, not 5 
   assert.equal(p.minimumFeeApplied, true);
 });
 
-test('M4 rule: quantity = design kWp, EGP per kWp a year from the policy, minimum fee applied (M-T2 note: 100 kWp x 400 = 40,000 is below the EGP 60,000 commercial minimum)', () => {
+test('M4 rule: quantity = design kWp, EGP per kWp a year from the policy, minimum fee applied (M-T2, MD decision 17 Dec 2026: 100 kWp x 400 = 40,000 is below the EGP 60,000 commercial minimum)', () => {
   const p = tierPrice({ kwp: 100, tier: 'standard', segment: 'commercial', termYears: 3 });
   assert.equal(p.ratePerKwpYear, 400);
   assert.equal(p.rateFee, 40000);
@@ -44,7 +44,7 @@ test('M4 rule: quantity = design kWp, EGP per kWp a year from the policy, minimu
 test('the policy is the note\'s section A2 table; nothing priced from a missing size, tier or segment', () => {
   assert.deepEqual(OM_DEFAULTS.ratesEgpPerKwpYear, { essential: { home: 400, commercial: 230, farm: 200 }, standard: { home: 650, commercial: 400, farm: 350 }, premium: { home: 950, commercial: 600, farm: 500 } });
   assert.deepEqual(OM_DEFAULTS.minimumFeeEgp, { home: 14500, commercial: 60000, farm: 60000 });
-  assert.equal(OM_DEFAULTS.escalationPct, null, 'A7 MD decision - never guessed');
+  assert.equal(OM_DEFAULTS.escalationPct, 0.1, 'A7 MD decision 17 Dec 2026: a fixed 10% a year, editable in Pricing Config');
   assert.equal(OM_DEFAULTS.levers, null, 'M8 - the EPC levers apply until the MD sets an O&M policy');
   assert.equal(tierPrice({ kwp: 0, tier: 'standard', segment: 'home' }), null);
   assert.equal(tierPrice({ kwp: 10, tier: null, segment: 'home' }), null);
@@ -156,7 +156,7 @@ const MD = { user: { _id: new mongoose.Types.ObjectId(), name: 'Maha MD' }, role
 const BDM = { user: { _id: new mongoose.Types.ObjectId(), name: 'Bassem BDM' }, roles: ['bdm'] };
 const SALES = { user: { _id: new mongoose.Types.ObjectId(), name: 'Sara Sales' }, roles: ['sales'] };
 
-maybeTest('M-T2 / M4: the O&M section is off by default; switched on it shows a separate annual fee - EPC net, GP and approvals unchanged; it carries into the proposal data', async () => {
+maybeTest('M-T2 / M4: the O&M section is off by default; 100 kWp factory Standard 3 years = EGP 60,000 a year (minimum fee applied, noted on the BOQ line) x 3 = 180,000 - EPC net, GP and approvals unchanged; it carries into the proposal data', async () => {
   const { project, revision } = await seedProject('300001');
   const before = await CommercialRevision.findById(revision._id).lean();
   assert.ok(!before.omSection, 'off by default');
@@ -171,21 +171,28 @@ maybeTest('M-T2 / M4: the O&M section is off by default; switched on it shows a 
   if (!revisionOptions.optionCapacity(after).designKwp) {
     // This hybrid fixture's result carries no design kWp: the fee is NOT priced from a guess.
     assert.equal(omOfferFor(after, project, OM_DEFAULTS).incomplete, true);
-    await CommercialRevision.updateOne({ _id: revision._id }, { $set: { 'pricing.designKwp': 100 } });
   }
+  // M-T2: a 100 kWp factory.
+  await CommercialRevision.updateOne({ _id: revision._id }, { $set: { 'pricing.designKwp': 100 } });
   const priced = await CommercialRevision.findById(revision._id).lean();
   const offer = omOfferFor(priced, project, OM_DEFAULTS);
-  const designKwp = revisionOptions.optionCapacity(priced).designKwp;
-  assert.equal(offer.kwp, designKwp, 'quantity = design kWp');
+  assert.equal(revisionOptions.optionCapacity(priced).designKwp, 100);
+  assert.equal(offer.kwp, 100, 'quantity = design kWp');
   assert.equal(offer.ratePerKwpYear, 400, 'factory / commercial Standard rate');
-  assert.equal(offer.yearlyFee, Math.max(designKwp * 400, 60000));
-  assert.equal(offer.contractValue, offer.yearlyFee * 3);
+  assert.equal(offer.rateFee, 40000);
+  assert.equal(offer.minimumFeeApplied, true);
+  assert.equal(offer.yearlyFee, 60000, 'the EGP 60,000 minimum annual fee applies');
+  assert.equal(offer.contractValue, 180000, '60,000 a year x 3 years');
+  assert.equal(offer.minimumFeeNote, 'Minimum annual fee applied: 100 kWp x EGP 400 = EGP 40,000 is below the EGP 60,000 minimum, so the yearly fee is EGP 60,000.');
+  assert.equal(offer.escalationPct, 0.1);
   // The proposal: the O&M fee beside the EPC price, never in it.
   const proj = await CommercialProject.findById(project._id).populate('customer', 'name');
   const rev = await CommercialRevision.findById(revision._id);
   const data = proposalService.buildProposalData({ project: proj, revision: rev, proposalNumber: 'P-1', issueDate: new Date(), settings: require('../../services/commercial/dealEngineSettings').proposalSettings({}), omPolicy: OM_DEFAULTS });
   assert.equal(data.pricing.netExclVat, before.pricing.netExclVat, 'the EPC price in the proposal is unchanged');
-  assert.equal(data.omOffer.yearlyFee, offer.yearlyFee, 'the O&M fee is printed separately under it');
+  assert.equal(data.omOffer.yearlyFee, 60000, 'the O&M fee is printed separately under it');
+  assert.equal(data.omOffer.contractValue, 180000);
+  assert.ok(data.omOffer.minimumFeeNote);
   const { renderProposalPdf } = require('../../services/commercial/proposalPdf');
   const pdf = await renderProposalPdf({ ...data, ...{ } }, { copy: 'customer', draft: true });
   assert.ok(pdf.length > 1000);
@@ -356,7 +363,8 @@ maybeTest('M10: the O&M proposal PDF renders on the letterhead (draft until issu
   const { proposalSettings } = require('../../services/commercial/dealEngineSettings');
   const data = omProposalData(await omContractService.get(c._id), { settings: proposalSettings({}), policy: OM_DEFAULTS, customerName: 'Pdf Co' });
   assert.equal(data.yearlyFee, 14500, 'a 12 kWp Premium home is 11,400 a year at the rate - the minimum fee applies');
-  assert.equal(data.escalationPct, null);
+  assert.equal(data.escalationPct, 0.1, 'A7: the fixed 10% a year is printed on the O&M proposal');
+  assert.equal(omProposalData(await omContractService.get(c._id), { settings: proposalSettings({}), policy: { ...OM_DEFAULTS, escalationPct: null }, customerName: 'Pdf Co' }).escalationPct, null);
   assert.equal(data.paymentTerms, 'Quarterly in advance');
   const pdf = await renderOmProposalPdf(data, { draft: true });
   assert.equal(pdf.subarray(0, 4).toString(), '%PDF');

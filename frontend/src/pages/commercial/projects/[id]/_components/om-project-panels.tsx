@@ -67,7 +67,7 @@ export function OmContractsPanel({ project, canAdd }: { project: CommercialProje
   );
 }
 
-type OmOffer = (OmTierPrice & { enabled: true }) | { enabled: true; incomplete: true; reason: string } | null;
+type OmOffer = (OmTierPrice & { enabled: true; minimumFeeNote?: string | null; escalationPct?: number | null }) | { enabled: true; incomplete: true; reason: string } | null;
 type OmSectionView = { section: { enabled: boolean; tier?: string | null; termYears?: number | null }; offer: OmOffer; note: string };
 
 export function OmSectionCard({ revision, canEdit }: { revision: CommercialRevision; canEdit: boolean }) {
@@ -123,11 +123,23 @@ export function OmSectionCard({ revision, canEdit }: { revision: CommercialRevis
         {offer && !("incomplete" in offer) && (
           <div className="text-sm" data-testid="om-section-offer">
             <div>
-              {translate("Yearly fee", "الرسوم السنوية")}: <strong>{formatAmount(offer.yearlyFee, "EGP")}</strong> ({offer.kwp} kWp x {formatAmount(offer.ratePerKwpYear, "EGP")}
-              {offer.minimumFeeApplied ? `; ${translate("minimum annual fee applies", "يُطبق الحد الأدنى للرسوم")} ${formatAmount(offer.minimumFee, "EGP")}` : ""})
+              {translate("Yearly fee", "الرسوم السنوية")}: <strong>{formatAmount(offer.yearlyFee, "EGP")}</strong> ({offer.kwp} kWp x {formatAmount(offer.ratePerKwpYear, "EGP")})
             </div>
             <div>{translate("Contract value", "قيمة العقد")} ({offer.termYears} {translate("years", "سنوات")}): {formatAmount(offer.contractValue, "EGP")}</div>
+            {offer.escalationPct != null && (
+              <div>
+                {translate("Yearly escalation", "الزيادة السنوية")}: {Math.round(offer.escalationPct * 1000) / 10}% {translate("(fee fixed for this term; applies from the first renewal)", "(الرسوم ثابتة طوال المدة؛ تُطبق الزيادة من أول تجديد)")}
+              </div>
+            )}
           </div>
+        )}
+        {offer && !("incomplete" in offer) && offer.minimumFeeApplied && (
+          <Alert color="blue" variant="light" py={4} data-testid="om-section-minimum-fee">
+            {translate(
+              offer.minimumFeeNote || `Minimum annual fee applied: ${formatAmount(offer.minimumFee, "EGP")}`,
+              `تم تطبيق الحد الأدنى للرسوم السنوية: ${offer.kwp} ك.و ذروة × ${formatAmount(offer.ratePerKwpYear, "EGP")} = ${formatAmount(offer.rateFee, "EGP")} أقل من الحد الأدنى ${formatAmount(offer.minimumFee, "EGP")}، لذا الرسوم السنوية ${formatAmount(offer.yearlyFee, "EGP")}.`
+            )}
+          </Alert>
         )}
         <Text size="xs" c="dimmed">{translate(view.note, "رسوم سنوية منفصلة أسفل سعر EPC - لا تُضاف أبداً إلى صافي سعر EPC أو ربحه أو اعتماده.")}</Text>
         {error && <Text size="xs" c="red">{error}</Text>}

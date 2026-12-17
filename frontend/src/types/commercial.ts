@@ -157,7 +157,7 @@ export type DealEngineSettings = {
   mc4: { rule: "strings" | "modulePairs"; unitPriceEgp: number };
   accessoriesRateEgpPerKwp: number | null;
   dcAcRatio: { min: number; max: number; flagBelow: number; flagAbove: number };
-  yield: { defaultKwhPerKwp: number; byRegion: Record<string, number>; basis: string };
+  yield: { defaultKwhPerKwp: number; byRegion: Record<string, number>; basis: string; quickEstimateKwhPerKwp?: number };
   discountRate: number;
   inverterReplacementYear: number;
   twoPhaseEscalation: { first: number; years: number; then: number };

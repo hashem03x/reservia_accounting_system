@@ -5,6 +5,8 @@
 // lead (Part A) the same field reads "Installed system size (kWp)". Leads that arrive by themselves
 // (CSV import, website, ad forms) are never rejected for it - they are saved with the "Size missing"
 // flag and cannot move past Contacted until a size is entered (utils/crm/stageRules.js, SIZE_REQUIRED).
+// MD decision 17 Dec 2026: the block is for leads still at New or Contacted only; a lead already past
+// Contacted is never blocked - it shows "Size missing" until sales fill the size in.
 //
 // L3: an optional helper SUGGESTS a size from the monthly bill (or monthly kWh) and the segment, or
 // from the pump horsepower for a farm, with the public website configurator's own rules
@@ -40,7 +42,11 @@ function sizeError(value, { dealType = 'new_system', required = true, label: fie
 
 // ------------------------------------------------------------------------------------------ L3 helper
 
-/** kWh per kWp a year - the Developer Note's figure (the public website calculator still uses 1,750; MD decision). */
+/**
+ * kWh per kWp a year - the DEFAULT only. The live value is Pricing Config's quick-estimate yield
+ * (engine.yield.quickEstimateKwhPerKwp, MD decision 17 Dec 2026), which the website calculator also
+ * reads; the controller passes it in.
+ */
 const YIELD_KWH_PER_KWP = 1951;
 /** Factories and other businesses: EgyptERA medium-voltage "other users" EGP 2.55/kWh - the website's IND_TAR. */
 const BUSINESS_TARIFF_EGP_PER_KWH = 2.55;
@@ -98,7 +104,8 @@ const round2 = v => Math.round(v * 100) / 100;
  *   - Everything else (factory, services, oil & gas, other, unknown): monthly kWh (or bill / EGP 2.55)
  *     x 12 / 1,951, to two decimals.
  */
-function suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp } = {}) {
+function suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp } = {}, { yieldKwhPerKwp = YIELD_KWH_PER_KWP } = {}) {
+  const yld = Number(yieldKwhPerKwp) > 0 ? Number(yieldKwhPerKwp) : YIELD_KWH_PER_KWP;
   if (segment === 'farm') {
     const hp = positive(pumpHp);
     if (!hp) return { kwp: null, missing: 'pumpHp', basis: 'Enter the pump horsepower.' };
@@ -115,11 +122,11 @@ function suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp } = {}) {
     from = home ? `EGP ${bill} a month on the household tariff` : `EGP ${bill} a month at EGP ${BUSINESS_TARIFF_EGP_PER_KWH}/kWh`;
   }
   if (home) {
-    const kwp = Math.floor(((kwh * 12 * HOME_USE_SHARE) / YIELD_KWH_PER_KWP) * 2) / 2;
-    return { kwp: kwp > 0 ? kwp : 0.5, monthlyKwh: round2(kwh), basis: `${from} = ${Math.round(kwh)} kWh a month; 95% of yearly use at ${YIELD_KWH_PER_KWP} kWh/kWp, in 0.5 kWp steps` };
+    const kwp = Math.floor(((kwh * 12 * HOME_USE_SHARE) / yld) * 2) / 2;
+    return { kwp: kwp > 0 ? kwp : 0.5, monthlyKwh: round2(kwh), yieldKwhPerKwp: yld, basis: `${from} = ${Math.round(kwh)} kWh a month; 95% of yearly use at ${yld} kWh/kWp, in 0.5 kWp steps` };
   }
-  const kwp = round2((kwh * 12) / YIELD_KWH_PER_KWP);
-  return { kwp: kwp > 0 ? kwp : null, monthlyKwh: round2(kwh), basis: `${from} = ${Math.round(kwh)} kWh a month; yearly use at ${YIELD_KWH_PER_KWP} kWh/kWp` };
+  const kwp = round2((kwh * 12) / yld);
+  return { kwp: kwp > 0 ? kwp : null, monthlyKwh: round2(kwh), yieldKwhPerKwp: yld, basis: `${from} = ${Math.round(kwh)} kWh a month; yearly use at ${yld} kWh/kWp` };
 }
 
 module.exports = {

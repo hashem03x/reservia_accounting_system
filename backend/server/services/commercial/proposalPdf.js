@@ -596,10 +596,11 @@ function writeOptionSections(w, d, od, prefix) {
     w.table(
       [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
       [
-        [`Yearly fee, excl. VAT (${om.kwp} kWp x EGP ${egp(om.ratePerKwpYear)} per kWp a year${om.minimumFeeApplied ? '; minimum annual fee applies' : ''})`, egp(om.yearlyFee)],
+        [`Yearly fee, excl. VAT (${om.kwp} kWp x EGP ${egp(om.ratePerKwpYear)} per kWp a year${om.minimumFeeApplied ? `; minimum annual fee of EGP ${egp(om.minimumFee)} applied` : ''})`, egp(om.yearlyFee)],
         [`Contract value over ${om.termYears} year${om.termYears > 1 ? 's' : ''}`, egp(om.contractValue)],
       ]
     );
+    if (om.escalationPct != null) w.para(`The yearly O&M fee is fixed for this term; renewal fees rise by ${Number((om.escalationPct * 100).toFixed(1))}% a year.`, { size: 8.5, color: '#555' });
     w.para('The O&M fee is separate from the system price above and is not included in it.', { size: 8.5, italic: true, color: '#555' });
   }
 }

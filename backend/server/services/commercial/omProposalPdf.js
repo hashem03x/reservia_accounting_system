@@ -8,8 +8,16 @@ const { TIER_LABELS, SEGMENT_LABELS } = require('../../utils/commercial/omPolicy
 // letterhead as the solar proposal (proposalPdf.js frame/Writer). Scope by tier, visit calendar,
 // response times, exclusions, yearly fee, escalation, term, payment (quarterly in advance) and
 // renewal terms. Every figure comes from the contract's stored price (omContractService) and the O&M
-// policy on the pricing configuration; nothing is computed or assumed here. The escalation prints
-// "to be agreed" until the MD sets it (A7 decision).
+// policy on the pricing configuration; nothing is computed or assumed here. The escalation is the
+// policy's fixed yearly percentage (A7, 10% set by the MD on 17 Dec 2026): the fee is fixed within the
+// term and escalates from the first renewal; it prints "to be agreed" only if the policy has none.
+
+/** A7: the fixed yearly escalation, as printed. The yearly fee above is fixed for the term. */
+function escalationText(pct) {
+  if (pct == null) return 'To be agreed';
+  const p = `${Number((pct * 100).toFixed(1))}%`;
+  return `${p} a year. The yearly fee is fixed for this term; renewal fees rise by ${p} a year.`;
+}
 
 const EXCLUSIONS = [
   'Replacement equipment and spare parts other than the cover stated for the tier.',
@@ -86,7 +94,7 @@ function renderOmProposalPdf(d, { draft = false } = {}) {
         ['Yearly fee (excl. VAT)', egpText(d.yearlyFee)],
         ['Price per kWp a year', egpText(d.pricePerKwpYear)],
         ['Contract value (yearly fee x term)', egpText(d.contractValue)],
-        ['Yearly escalation', d.escalationPct != null ? `${(d.escalationPct * 100).toFixed(1)}% a year` : 'To be agreed'],
+        ['Yearly escalation', escalationText(d.escalationPct)],
         ['Payment', d.paymentTerms],
         ['Renewal', `Renewal terms are offered ${d.renewalReminderDays} days before expiry; the contract ends at the end of the term unless renewed in writing.`],
       ]);

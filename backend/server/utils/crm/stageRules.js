@@ -41,6 +41,8 @@ const WON_BLOCKED_ROLES = ['sales_viewer'];
 // Follow-up becomes mandatory from 'qualified' onwards (index 2) - matches the brief's "Qualified
 // and subsequent applicable stages require a follow-up date."
 const FOLLOW_UP_REQUIRED_FROM_INDEX = 2;
+/** L4 (MD decision 17 Dec 2026): the size rule applies only to leads still at these stages. */
+const SIZE_GATE_FROM = ['new', 'contacted'];
 
 // Global Super Admin (Feature 5) - testing needs to reopen a Won deal, reopen a lost lead
 // regardless of role, and bypass the technical role's restricted destinations, none of which a
@@ -88,9 +90,11 @@ const RULES = {
   // the actual fix is to finish the deal's approvals/pricing, not retry a sync. Not overridable -
   // the whole point of requiring MD sign-off is that the MD cannot wave past needing it.
   WON_GATE_NOT_READY: { message: null, overridable: false },
-  // Developer Note Rev 01, L4 (17 Dec 2026): a lead that arrived without a size (CSV import, website,
-  // ad form - "Size missing") cannot move past Contacted until one is entered. Checked only when the
-  // caller passes `systemSizeKwp` (the lead service always does). Data, not path: not overridable.
+  // Developer Note Rev 01, L4 (17 Dec 2026): a lead without a size ("Size missing") cannot move from
+  // New or Contacted to a later stage until one is entered. MD decision 17 Dec 2026: only for leads
+  // still at New or Contacted (every new lead and every import starts at New) - a lead already past
+  // Contacted is never blocked; it keeps the "Size missing" flag so sales can fill the size in.
+  // Checked only when the caller passes `systemSizeKwp` (the lead service always does). Not overridable.
   SIZE_REQUIRED: { message: null, overridable: false },
 };
 
@@ -181,7 +185,7 @@ function evaluateStageTransition(ctx) {
   if ('governorate' in ctx && (ctx.to === 'won' || (toIndex !== -1 && toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) && !String(ctx.governorate || '').trim()) {
     violations.push(violation('GOVERNORATE_REQUIRED'));
   }
-  if ('systemSizeKwp' in ctx && !(Number(ctx.systemSizeKwp) > 0) && (ctx.to === 'won' || (toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX && toIndex > fromIndex))) {
+  if ('systemSizeKwp' in ctx && !(Number(ctx.systemSizeKwp) > 0) && SIZE_GATE_FROM.includes(ctx.from) && (ctx.to === 'won' || toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) {
     violations.push(violation('SIZE_REQUIRED', `Size missing: enter the ${sizeLabel(ctx.dealType)} on the lead before moving it past Contacted.`));
   }
   if (ctx.to === 'won' && ctx.dealBlocker) {

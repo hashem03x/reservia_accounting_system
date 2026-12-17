@@ -274,14 +274,16 @@ No assertion was weakened.
 9. **Pre-existing security finding (not fixed, out of scope).** On HEAD, Procurement receives a price, caught by the `confidentialityApprovals` A1 test. It should be fixed separately.
 
 ### Decisions requiring MD approval
-1. **M-T2 conflict.** The note's M4 says "minimum fee applied", and A2 sets EGP 60,000 for a commercial site. But M-T2 expects 100 kWp × 400 × 3 years (EGP 40,000/yr). As built, the minimum applies, giving EGP 60,000/yr (EGP 180,000 for 3 years). The MD should decide whether the minimum fee applies to the O&M section inside a new solar offer.
-2. **L3 yield.** The note says 1,951 kWh/kWp a year; the public website calculator and the Deal Engine's Cairo yield use 1,750 and 1,734. The CRM helper uses 1,951, as instructed.
-3. **A2 rates and minimum fees** are the "proposed starting rates (MD to approve)", pre-filled and editable.
+Items 1, 2, 4 (escalation) and 5 were decided by the MD on 17 Dec 2026 and are now built; see **H**.
+
+1. ~~**M-T2 conflict.**~~ **Decided:** the minimum fee applies (see H1).
+2. ~~**L3 yield.**~~ **Decided:** one yield in Pricing Config, 1,951 for now (see H2).
+3. **A2 rates and minimum fees** stay the "proposed starting rates" until the MD approves them (confirmed 17 Dec 2026). They are pre-filled and editable.
 4. **A7 decisions:**
-   - O&M markup policy (until set, EPC levers);
-   - yearly escalation (printed "to be agreed");
-   - the O&M bonus rule. O&M never counts toward the EPC won bonus; it is a separate record.
-5. **L4 effect on existing leads.** Production leads without a size will be refused moves past Contacted until a size is entered. Confirm, or ask for a one-time exemption for leads already beyond Contacted.
+   - O&M markup policy: until set, the EPC levers apply.
+   - Yearly escalation: **decided**, a fixed 10% (see H4).
+   - O&M bonus rule: **confirmed 17 Dec 2026**, M12 stays as written. O&M does not count toward the EPC won bonus until the MD sets the rule.
+5. ~~**L4 effect on existing leads.**~~ **Decided:** leads already past Contacted are not blocked (see H3).
 6. **M10 wording.** The O&M proposal's exclusions and response-time text need MD and legal review before first external use.
 
 ### Procurement data requirements
@@ -290,6 +292,85 @@ No assertion was weakened.
 ### Deployment tasks
 - Deploy the backend and frontend together.
 - Then the MD reviews the O&M policy card, and runs the B3 retest on ONG-000005: three options, customer and internal copies, Executive Review, and removing the Recommended option blocked.
+
+---
+
+## H. MD Decisions of 17 Dec 2026 (follow-up)
+
+These changes are not committed yet (see G).
+
+### H1. Minimum fee in the offer's O&M section (M-T2): Completed
+- The minimum annual fee applies.
+- A 100 kWp factory on Standard for 3 years: 100 × 400 = EGP 40,000 is below the EGP 60,000 minimum. So the fee is EGP 60,000 a year, and EGP 180,000 over 3 years.
+- The offer now carries a `minimumFeeNote`. The BOQ's O&M card shows it as a note under the fee, and the solar proposal's O&M line says "minimum annual fee of EGP 60,000 applied".
+- Files:
+  - `services/commercial/omSection.js`, `services/commercial/proposalPdf.js`;
+  - `om-project-panels.tsx`;
+  - tests: `omContractsRev01.test.js` (M-T2 now asserts 60,000 / 180,000 and the note), `om-rev01.test.tsx`.
+
+### H2. One yield for the CRM size helper and the website calculator (L3): Completed
+- **The value.** Pricing Config holds the one value: `engine.yield.quickEstimateKwhPerKwp`, default 1,951, editable between 800 and 2,600 on the Deal Engine settings card.
+  - The Deal Engine design yield (1,734, used to price proposals) is separate and unchanged.
+- **CRM size helper.** `POST /crm/leads/size-suggestion` reads the value through `pricingConfigService.quickEstimateYield()`.
+  - That read never creates a config.
+  - The basis text shows the yield used.
+- **Website.** The public feed `GET /website/public/site` carries it as the optional `estimator.yieldKwhPerKwp`.
+  - It is part of the content hash, so the live-status card shows the website as behind until a rebuild.
+  - Saving a new value in Pricing Config starts the same website rebuild a Publish does. This is best-effort and does nothing where the deploy hook is not configured.
+- **Website repository (`reservia_website`).**
+  - The calculator's `YIELD` comes from the feed; the default, without a feed, is 1,951.
+  - The assumptions line prints the yield.
+  - The Residential "Example villa" figures and the villa landing-page stat used to be typed in. They are now computed by the calculator (`referenceVilla()`), so they follow the yield.
+- **Effect on the public website at 1,951** (it was 1,750). These are calculator output, not new assumptions:
+
+| Figure | At 1,750 | At 1,951 |
+|---|---|---|
+| Reference villa (1,200 kWh/month, 120 m²): size and price | 6 kWp, about EGP 184,000 | unchanged |
+| Reference villa: production | about 10,500 kWh | about 11,700 kWh |
+| Reference villa: saving | about EGP 36,800 a year | about EGP 38,900 a year |
+| Reference villa: payback | 5.3 years (4.8 with tariffs up 5%) | 5.0 years (4.6) |
+
+- **FAQ copy.** The FAQ text "Do small homes pay back?" (keys `tk6_d` and `a_small`) was changed to match the calculator at 1,951:
+  - "under about 400 kWh: 10 years or more" became "under about 350 kWh";
+  - "8 to 10 years" became "about 8 to 9 years".
+  - The calculator gives 10.2 years at 300–350 kWh, 9.3 years at 400 kWh and 7.8 years at 1,000 kWh.
+  - **The MD or marketing should review this public wording before the website is deployed.**
+
+### H3. "Size missing" on existing leads (L4): Completed
+- `SIZE_REQUIRED` now applies only to a lead moving **from New or Contacted** to a later stage.
+- Every new lead and every import starts at New, so it is still covered.
+- A lead already past Contacted is never blocked. It keeps the "Size missing" flag on the lead list and detail until sales enter the size.
+- Files: `utils/crm/stageRules.js`; test: `leadSizeCommentsRev01.test.js`.
+
+### H4. O&M escalation (A7): Completed
+- The policy's `escalationPct` defaults to **10%** and stays editable on the O&M policy card in Pricing Config.
+- The O&M proposal prints: "10% a year. The yearly fee is fixed for this term; renewal fees rise by 10% a year."
+- The solar proposal's O&M section and the BOQ card show the same.
+- **How it is applied.** The contract value stays yearly fee × term, as M-T2 requires (60,000 × 3 = 180,000), so the escalation applies from the first renewal.
+  - The system does not yet compute a renewal's escalated fee: a renewal is priced from the policy then in force.
+  - **For the MD:** if the 10% should also apply inside a multi-year term (year 2 = 66,000, year 3 = 72,600, total 198,600), that is a change to the contract value and the invoice schedule.
+
+### H5. Unchanged by decision
+- O&M tier rates stay as the starting values until the MD approves them.
+- The O&M bonus rule stays as M12 is written.
+
+### H6. Tests
+- **Backend** (local Mongo replica set only).
+  - Commercial: 515 pass / 37 fail. No new failure; one earlier failure ("repeat enquiry on a Lost lead") now passes.
+  - CRM: 299 / 5, the same 5 as before.
+  - Import: 88 / 6, the same 6 as before.
+  - Website: 146 / 1. The one failure, `blogPosts.test.js` "cron tick response reports blog posts too", fails the same way on an untouched copy of `019ed78`.
+  - New tests:
+    - the yield setting and its validation;
+    - the size helper at a given yield;
+    - the feed's `estimator`, including that reading it creates no pricing config;
+    - L4 for leads past Contacted;
+    - M-T2 at 60,000 / 180,000 with the note;
+    - escalation at 10%.
+- **Frontend.** tsc clean; unit tests 77 pass; component tests 63 pass; vite build OK.
+- **Website.**
+  - tsc clean; vitest 223 pass, 2 fail. The 2 failures are the same `attribution.test.ts` failures as before the change.
+  - A local prerender build shows the new figures in English and Arabic.
 
 ---
 
@@ -305,3 +386,4 @@ No assertion was weakened.
 | Pushed | **Yes**, to `origin/main` |
 | Earlier commits made with approval | `0ae8e15` and `bd3591d` (supplier discount for Technical: view, then edit) |
 | Deployed | **No.** Deploying to production needs separate approval; see E for the steps. |
+| MD decisions follow-up (section H) | **Not committed.** Changes are in the working trees of `reservia_latest` and `reservia_website`, awaiting approval. |

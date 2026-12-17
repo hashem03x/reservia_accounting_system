@@ -31,6 +31,16 @@ async function getActiveConfig() {
   return normalize(await PricingConfig.findOne({ key: KEY }).lean());
 }
 
+/**
+ * Developer Note Rev 01 L3 (MD decision 17 Dec 2026): the one yield, kWh per kWp a year, that the CRM
+ * lead size helper and the public website calculator both use. Read-only: never creates the config
+ * (the public website feed calls this), so with no config yet it is the default.
+ */
+async function quickEstimateYield() {
+  const doc = await PricingConfig.findOne({ key: KEY }).select('engine').lean();
+  return engineSettings(doc).yield.quickEstimateKwhPerKwp;
+}
+
 function normalize(doc) {
   const vat = doc.vatPctByCountry instanceof Map ? Object.fromEntries(doc.vatPctByCountry) : { ...(doc.vatPctByCountry || {}) };
   const pricingMethod = methodOf(doc.pricingMethod);
@@ -291,7 +301,15 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
   ).lean();
   if (!updated) throw new ApiError('The pricing configuration was changed by someone else - reload and try again.', 409);
   await Audit.create({ configKey: KEY, version, before, after: next, note, changedBy: userId, changedByName: userName });
-  return normalize(updated);
+  const result = normalize(updated);
+  // L3 (MD decision 17 Dec 2026): the website calculator reads the quick-estimate yield from its
+  // build-time feed, so a change starts the same website rebuild a Publish does (best-effort, never
+  // blocks the save; a no-op where the deploy hook is not configured).
+  if (current.engine?.yield?.quickEstimateKwhPerKwp !== result.engine?.yield?.quickEstimateKwhPerKwp) {
+    // eslint-disable-next-line global-require
+    require('../website/deployService').triggerPublishDeploy().catch(() => {});
+  }
+  return result;
 }
 
 /** D10: the person's own limits ({ discountMaxPct, netApprovalLimitEgp }), or null when the MD set none. */
@@ -519,6 +537,6 @@ module.exports = {
   previewLevers, assertBonusBelowHundred,
   getEffectiveConfig, getProjectConfigView, updateProjectConfig, resetProjectConfig, getProjectHistory, applyOverrides, flattenSettings, CONFIG_FIELDS,
   withConfigScope, scopedConfig, buildNextConfig,
-  getActiveConfig, leversFor, salesLimitsFor, personalLimitsFor, vatFor, updateConfig, getHistory,
+  getActiveConfig, quickEstimateYield, leversFor, salesLimitsFor, personalLimitsFor, vatFor, updateConfig, getHistory,
   canManagePricingConfig, assertCanSavePolicyChange, LEVER_MAX, VAT_MAX, SALES_LIMIT_KEYS,
 };

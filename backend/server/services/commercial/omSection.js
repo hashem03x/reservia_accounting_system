@@ -34,7 +34,19 @@ function omOfferFor(optionLike, project, policy) {
   const segment = s.segment || omSegmentFor(project || {});
   const price = tierPrice({ kwp, tier: s.tier, segment, termYears: s.termYears }, policy);
   if (!price) return { enabled: true, incomplete: true, reason: 'The option has no design kWp yet - calculate it first.', tier: s.tier, termYears: s.termYears, segment };
-  return { enabled: true, ...price };
+  return { enabled: true, ...price, minimumFeeNote: minimumFeeNote(price), escalationPct: policy?.escalationPct ?? null };
+}
+
+const egp = v => `EGP ${Math.round(v).toLocaleString('en-US')}`;
+
+/**
+ * MD decision 17 Dec 2026 (M-T2): the minimum annual fee applies to the O&M section of an offer. When
+ * it does, the BOQ line and the proposal say so: e.g. 100 kWp x EGP 400 = EGP 40,000 is below the
+ * EGP 60,000 minimum, so the yearly fee is EGP 60,000 (EGP 180,000 over 3 years). null otherwise.
+ */
+function minimumFeeNote(price) {
+  if (!price || !price.minimumFeeApplied) return null;
+  return `Minimum annual fee applied: ${price.kwp} kWp x ${egp(price.ratePerKwpYear)} = ${egp(price.rateFee)} is below the ${egp(price.minimumFee)} minimum, so the yearly fee is ${egp(price.yearlyFee)}.`;
 }
 
 module.exports = { cleanOmSection, omOfferFor };

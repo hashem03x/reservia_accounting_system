@@ -38,6 +38,11 @@ const ENGINE_DEFAULTS = Object.freeze({
     defaultKwhPerKwp: 1734,
     byRegion: { 'Cairo - 10th of Ramadan': 1734 },
     basis: 'Cairo reference value (NREL ATB 2024 Class 1; measured Helwan system 1,725 to 1,734 kWh/kWp); site-specific simulation on request',
+    // Developer Note Rev 01 L3, MD decision 17 Dec 2026: the ONE yield behind the quick size estimates -
+    // the CRM lead size helper (utils/crm/leadSize.js) and the public website calculator (served in the
+    // website's build-time feed, controller/website/publicSiteController.js) - so the two never differ.
+    // 1,951 for now. Separate from the Deal Engine design yield above, which prices proposals.
+    quickEstimateKwhPerKwp: 1951,
   },
   // Spec Part 2: "Keep 22%. Make it a configuration value next to the levers."
   discountRate: 0.22,
@@ -191,6 +196,7 @@ function validateEngine(patch, current) {
   if (patch.yield) {
     if (patch.yield.defaultKwhPerKwp !== undefined) next.yield.defaultKwhPerKwp = num('Default specific yield', patch.yield.defaultKwhPerKwp, 800, 2600);
     if (patch.yield.basis !== undefined) next.yield.basis = text(patch.yield.basis, 300);
+    if (patch.yield.quickEstimateKwhPerKwp !== undefined) next.yield.quickEstimateKwhPerKwp = num('Quick-estimate yield', patch.yield.quickEstimateKwhPerKwp, 800, 2600);
     if (isObj(patch.yield.byRegion)) {
       const byRegion = {};
       for (const [region, v] of Object.entries(patch.yield.byRegion)) {

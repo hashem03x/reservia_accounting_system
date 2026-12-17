@@ -118,6 +118,10 @@ test('workflow: draft stays private, signed preview shows it, publish puts it li
   // Draft is not public.
   let site = await feed();
   assert.equal(site.pages.find(p => p.slug === page.slug), undefined, 'an unpublished draft must not be in the public feed');
+  // The calculator yield (Pricing Config quick-estimate yield; no config here -> its default), and
+  // reading it never creates a pricing configuration.
+  assert.deepEqual(site.estimator, { yieldKwhPerKwp: 1951 });
+  assert.equal(await mongoose.connection.collection('pricingconfigs').countDocuments(), 0);
 
   // Signed preview renders the draft (and only with a valid token).
   const tok = await api('POST', `/api/v1/website/pages/${page._id}/preview-token`, { as: 'viewer', body: { lang: 'en' } });

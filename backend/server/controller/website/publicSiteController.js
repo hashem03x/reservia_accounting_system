@@ -17,6 +17,7 @@ const { publicNavigation } = require('../../utils/website/navigation');
 const { publicIntegrations } = require('./integrationController');
 const { verifyPreviewToken } = require('../../utils/website/previewToken');
 const { publishedVisual } = require('./visualController');
+const { quickEstimateYield } = require('../../services/commercial/pricingConfigService');
 
 // Website Management - the public, read-only feed the website build reads (Reservia_Website's
 // scripts/build-site.mjs fetches it once per build; a Publish triggers that build through the
@@ -157,7 +158,7 @@ async function buildPublicFeed() {
   const [settings, pages, blogPosts, integrationsDoc] = await Promise.all([loadSettings(), loadPublishedPages(), loadPublishedBlogPosts(), WebsiteIntegration.findById(WebsiteIntegration.SINGLETON_ID).lean()]);
   const site = resolveSite(pages, settings);
   const seoBySlug = new Map(site.pages.map(p => [p.slug, p]));
-  const [navigation, customCode, visual] = await Promise.all([loadNavigation(pages), loadCustomCode(pages), publishedVisual()]);
+  const [navigation, customCode, visual, yieldKwhPerKwp] = await Promise.all([loadNavigation(pages), loadCustomCode(pages), publishedVisual(), quickEstimateYield()]);
 
   const data = {
     // Bumped only when the shape changes INCOMPATIBLY - every field added since v1 is optional,
@@ -175,6 +176,11 @@ async function buildPublicFeed() {
     visual,
     pages: pages.map(p => pageOutput(p, seoBySlug.get(p.slug))),
     blogPosts: blogPosts.map(p => blogPostOutput(p, resolveBlogPost(p, site.origin, settings))),
+    // Optional (schemaVersion 1 stays compatible): the solar calculator's yield, kWh per kWp a year -
+    // Pricing Config's quick-estimate yield, the same value the CRM lead size helper uses (Developer
+    // Note Rev 01 L3, MD decision 17 Dec 2026). Part of the content hash, so a change shows the live
+    // website as out of date until the next publish rebuilds it.
+    estimator: { yieldKwhPerKwp },
   };
   data.contentHash = feedContentHash(data);
   return data;

@@ -40,6 +40,7 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
   const [mc4Price, setMc4Price] = useState<Num>(engine.mc4.unitPriceEgp);
   const [accessories, setAccessories] = useState<Num>(engine.accessoriesRateEgpPerKwp ?? "");
   const [yieldDefault, setYieldDefault] = useState<Num>(engine.yield.defaultKwhPerKwp);
+  const [quickYield, setQuickYield] = useState<Num>(engine.yield.quickEstimateKwhPerKwp ?? 1951);
   const [byRegion, setByRegion] = useState<Record<string, Num>>(() => Object.fromEntries(REGIONS.map((r) => [r, engine.yield.byRegion?.[r] ?? ""])));
   const [discountRate, setDiscountRate] = useState(toPct(engine.discountRate));
   const [replacementYear, setReplacementYear] = useState<Num>(engine.inverterReplacementYear);
@@ -77,7 +78,7 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
           engine: {
             mc4: { rule: mc4Rule, unitPriceEgp: mc4Price === "" ? 0 : mc4Price },
             accessoriesRateEgpPerKwp: accessories === "" ? null : accessories,
-            yield: { defaultKwhPerKwp: yieldDefault, byRegion: Object.fromEntries(Object.entries(byRegion).map(([r, v]) => [r, v === "" ? null : v])) },
+            yield: { defaultKwhPerKwp: yieldDefault, ...(quickYield === "" ? {} : { quickEstimateKwhPerKwp: quickYield }), byRegion: Object.fromEntries(Object.entries(byRegion).map(([r, v]) => [r, v === "" ? null : v])) },
             discountRate: discountRate / 100,
             inverterReplacementYear: replacementYear,
             twoPhaseEscalation: { first: tpFirst / 100, years: tpYears, then: tpThen / 100 },
@@ -223,6 +224,22 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
               </Table.Tbody>
             </Table>
           </div>
+          <NumberInput
+            mt="sm"
+            size="xs"
+            maw={420}
+            label={translate("Quick-estimate yield, kWh/kWp/yr (CRM size helper and website calculator)", "الإنتاجية للتقدير السريع (مساعد الحجم في CRM وحاسبة الموقع)")}
+            description={translate(
+              "One value for both, so they never differ. A change rebuilds the website. Proposals use the design yield above.",
+              "قيمة واحدة للاثنين حتى لا تختلفا. أي تغيير يعيد بناء الموقع. العروض تستخدم الإنتاجية أعلاه."
+            )}
+            value={quickYield}
+            onChange={(v) => setQuickYield(v === "" ? "" : Number(v))}
+            min={800}
+            max={2600}
+            disabled={dis}
+            data-testid="engine-quick-yield"
+          />
         </div>
 
         {canManage && (
