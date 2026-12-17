@@ -297,10 +297,11 @@ No assertion was weakened.
 
 | Item | Value |
 |---|---|
-| Baseline commit |  () |
-| Rev 01 commit |  feat: Developer Note Rev 01 - proposal options, lead size/comments, O&M contracts (95 files: 67 modified, 28 new) |
-| Current branch |  |
-| Committed | **Yes**, on the user's explicit approval (17 Dec 2026), with explicit pathspecs; this status update is a follow-up docs commit |
-| Pushed | **Yes**, to  |
-| Earlier commits made with approval |  and  (supplier discount for Technical: view, then edit) |
+| Baseline commit | `bd3591d` (`main`) |
+| Rev 01 commit | `1ffd1e3` feat: Developer Note Rev 01 - proposal options, lead size/comments, O&M contracts (95 files: 67 modified, 28 new) |
+| Report status commits | `86d664d` and the commit after it (fixes this table) |
+| Current branch | `main` |
+| Committed | **Yes**, on the user's explicit approval (17 Dec 2026), with explicit pathspecs |
+| Pushed | **Yes**, to `origin/main` |
+| Earlier commits made with approval | `0ae8e15` and `bd3591d` (supplier discount for Technical: view, then edit) |
 | Deployed | **No.** Deploying to production needs separate approval; see E for the steps. |
