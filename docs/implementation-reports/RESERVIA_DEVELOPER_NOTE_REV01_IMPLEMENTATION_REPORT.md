@@ -297,7 +297,7 @@ Items 1, 2, 4 (escalation) and 5 were decided by the MD on 17 Dec 2026 and are n
 
 ## H. MD Decisions of 17 Dec 2026 (follow-up)
 
-These changes are not committed yet (see G).
+Committed and pushed (Portal `bb60ca8`, website `27ea090`); not deployed (see G).
 
 ### H1. Minimum fee in the offer's O&M section (M-T2): Completed
 - The minimum annual fee applies.
@@ -386,4 +386,4 @@ These changes are not committed yet (see G).
 | Pushed | **Yes**, to `origin/main` |
 | Earlier commits made with approval | `0ae8e15` and `bd3591d` (supplier discount for Technical: view, then edit) |
 | Deployed | **No.** Deploying to production needs separate approval; see E for the steps. |
-| MD decisions follow-up (section H) | **Not committed.** Changes are in the working trees of `reservia_latest` and `reservia_website`, awaiting approval. |
+| MD decisions follow-up (section H) | **Committed and pushed** on the user's approval (17 Dec 2026): Portal `bb60ca8` and website `27ea090` (rebased onto `121b4b3`), both on `origin/main`. **Not deployed.** |
