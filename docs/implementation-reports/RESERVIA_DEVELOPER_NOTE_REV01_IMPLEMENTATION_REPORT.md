@@ -297,11 +297,10 @@ No assertion was weakened.
 
 | Item | Value |
 |---|---|
-| Latest commit used | `bd3591d` (`main`) |
-| Current branch | `main` |
-| Files changed (uncommitted) | 67 modified tracked files and 28 new files (listed in C; tests and this report included) |
-| Committed | **No.** The Rev 01 work is uncommitted, as instructed. |
-| Pushed | **No.** |
-| Earlier commits made with approval | `0ae8e15` and `bd3591d` (supplier discount for Technical: view, then edit), both pushed with explicit approval |
-
-Nothing has been committed, pushed or deployed for this note. That waits for the MD's explicit approval.
+| Baseline commit |  () |
+| Rev 01 commit |  feat: Developer Note Rev 01 - proposal options, lead size/comments, O&M contracts (95 files: 67 modified, 28 new) |
+| Current branch |  |
+| Committed | **Yes**, on the user's explicit approval (17 Dec 2026), with explicit pathspecs; this status update is a follow-up docs commit |
+| Pushed | **Yes**, to  |
+| Earlier commits made with approval |  and  (supplier discount for Technical: view, then edit) |
+| Deployed | **No.** Deploying to production needs separate approval; see E for the steps. |
