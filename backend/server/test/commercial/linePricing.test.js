@@ -207,10 +207,20 @@ maybeTest('A3 (Part E): Technical sets category/discount - saved, no selling pri
   const l = res.body.data.boqLines.find(x => x.component === line.component);
   assert.equal(l.categoryAdditionPct, 0.12);
   for (const k of ['unitSellingPrice', 'lineSellingTotal', 'lineMargin', 'lineMarginPct', 'belowCost']) assert.equal(l[k], undefined, k);
+  // 17 Dec 2026: Technical VIEWS the supplier discount % actually applied to the line (the stored
+  // value, as the MD sees it) - never its amount or the list figures - and still may not set it.
+  const mdView = (await stored(revisionId)).boqLines.find(x => x.component === line.component);
+  assert.equal(typeof l.supplierDiscountPct, 'number', 'Technical sees the applied supplier discount %');
+  assert.equal(l.supplierDiscountPct, mdView.supplierDiscountPct);
+  for (const k of ['supplierDiscountAmt', 'listUnitPrice', 'listTotal']) assert.equal(l[k], undefined, k);
+  const sdWrite = await setLines(t.tech, revisionId, [{ component: line.component, supplierDiscountPct: 0.1 }]);
+  assert.equal(sdWrite.status, 403, 'Technical may not set a supplier discount');
+  assert.equal((await stored(revisionId)).boqLines.find(x => x.component === line.component).supplierDiscountPct, mdView.supplierDiscountPct, 'unchanged');
   assert.equal(res.body.data.feasibility, undefined);
   assert.equal(res.body.data.pricing.netExclVat, undefined, 'no price summary for Technical');
   assert.equal(res.body.data.linePricing.belowCostLines, undefined);
-  assert.deepEqual(Object.keys(res.body.data.pricing).sort(), ['categoryAdditionPct', 'discountPct'], 'percentages only');
+  // 17 Dec 2026: + the supplier discount % (view only) - still percentages only.
+  assert.deepEqual(Object.keys(res.body.data.pricing).sort(), ['categoryAdditionPct', 'discountPct', 'supplierDiscountPct'], 'percentages only');
   // the BOQ export for Technical has the percentages but no selling column
   const exp = await fetch(`${baseUrl}/api/v1/commercial/revisions/${revisionId}/boq-export?format=csv`, { headers: { 'x-test-user': String(t.tech._id) } });
   const csv = await exp.text();

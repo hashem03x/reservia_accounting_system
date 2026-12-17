@@ -86,6 +86,11 @@ const PROJECT_TAB_MATRIX = {
   boqMarkup: { md: 'edit', commercial_director: 'edit', sales: 'edit', technical: 'edit', procurement: 'hidden', member: 'hidden', bdm: 'edit', marketing: 'view' },
   // B3 "BOQ: selling prices, margins, price summary": MD full, BDM/Marketing/Sales view, Technical hidden.
   boqSelling: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'hidden', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
+  // 17 Dec 2026 (MD): the supplier discount % APPLIED to each BOQ line - visible to the Technical
+  // Engineer as well (next to the category addition % and discount % it already sees), still edited
+  // by the MD only (revisionService.js#setLinePricing keeps checking boqSelling's edit level for the
+  // write). Every other role keeps exactly the boqSelling visibility it had.
+  boqSupplierDiscount: { md: 'edit', commercial_director: 'view', sales: 'view', technical: 'view', procurement: 'hidden', member: 'hidden', bdm: 'view', marketing: 'view' },
   // The project-level pricing stack (to be replaced by per-line pricing, Part A3): selling information,
   // read-only for everyone but the MD (overhead/contingency/profit/bonus/incentive come only from
   // Pricing Configuration). 'limited' = may set the category addition % and discount %.
@@ -142,7 +147,7 @@ for (const row of ['pricing', 'overviewPricing', 'feasibility', 'proposal', 'boq
   const wider = Object.entries(PROJECT_TAB_MATRIX[row]).filter(([r, lvl]) => lvl !== 'hidden' && !PRICING_ROLES.includes(r) && !(row === 'pricing' && r === 'technical' && lvl === 'limited'));
   if (wider.length) throw new Error(`dealEnginePermissions: ${row} is visible to non-selling role(s) ${wider.map(w => w[0]).join(', ')}`);
 }
-for (const row of ['boqCosts']) {
+for (const row of ['boqCosts', 'boqSupplierDiscount']) {
   const wider = Object.entries(PROJECT_TAB_MATRIX[row]).filter(([r, lvl]) => lvl !== 'hidden' && !COST_VIEW_ROLES.includes(r));
   if (wider.length) throw new Error(`dealEnginePermissions: ${row} is visible to role(s) without cost access ${wider.map(w => w[0]).join(', ')}`);
 }
@@ -233,10 +238,25 @@ const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategory
 // with the % itself hidden.
 const BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS = ['supplierDiscountPct', 'supplierDiscountAmt', 'supplierDiscountSource', 'listUnitPrice', 'listTotal'];
 
-/** A BOQ line with costs but no selling (or supplier-discount) information (the Technical Engineer's BOQ). */
-function costBoqLine(line) {
+// The part of the supplier-discount fields a cost role with boqSupplierDiscount 'view' (the Technical
+// Engineer, 17 Dec 2026) is shown: the % actually applied to the line and where it came from
+// (override / inherited). The discount amount and the list figures stay hidden as before.
+const BOQ_LINE_SUPPLIER_DISCOUNT_VIEW_FIELDS = ['supplierDiscountPct', 'supplierDiscountSource'];
+
+/** True for a role that may SEE the supplier discount % on BOQ lines (boqSupplierDiscount row). */
+function canViewSupplierDiscount(roles) {
+  return canView(widestLevel(PROJECT_TAB_MATRIX.boqSupplierDiscount, roles));
+}
+
+/**
+ * A BOQ line with costs but no selling information (the Technical Engineer's BOQ). The supplier
+ * discount % stays on the line for a role allowed to see it (boqSupplierDiscount); its amount and
+ * the list figures are always removed here.
+ */
+function costBoqLine(line, roles = []) {
   const out = { ...line };
-  for (const k of [...BOQ_LINE_SELLING_FIELDS, ...BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS]) delete out[k];
+  const keep = canViewSupplierDiscount(roles) ? BOQ_LINE_SUPPLIER_DISCOUNT_VIEW_FIELDS : [];
+  for (const k of [...BOQ_LINE_SELLING_FIELDS, ...BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS]) if (!keep.includes(k)) delete out[k];
   return out;
 }
 
@@ -481,13 +501,15 @@ function redactRevisionFields(out, roles) {
     // price, margin, price summary, pricing stack or feasibility, and only the category addition %
     // and discount % it may set ("Edit (sees % only)").
     const pct = out.pricing ? { categoryAdditionPct: out.pricing.categoryAdditionPct, discountPct: out.pricing.discountPct } : null;
+    // 17 Dec 2026: + the revision-level supplier discount % (the default a line without its own uses).
+    if (pct && canViewSupplierDiscount(roles) && out.pricing.supplierDiscountPct !== undefined) pct.supplierDiscountPct = out.pricing.supplierDiscountPct;
     for (const k of ['pricing', 'pricingConfigApplied', 'policyOverride', 'feasibility', 'dieselComparison', 'mdRequired', 'mdThresholdOverride', 'finalApproval']) delete out[k];
     if (out.engineeringInput) {
       out.engineeringInput = { ...out.engineeringInput };
       for (const k of SELLING_INPUT_KEYS) delete out.engineeringInput[k];
     }
     if (out.engineSettingsApplied) out.engineSettingsApplied = redactMoney(out.engineSettingsApplied);
-    if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(costBoqLine);
+    if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(l => costBoqLine(l, roles));
     if (out.recalcSummary) out.recalcSummary = costRecalcSummary(out.recalcSummary);
     if (pct) out.pricing = pct;
   } else if (!canSeePricing(roles)) {
@@ -661,6 +683,8 @@ module.exports = {
   canEditCosts,
   assertCanSeeCosts,
   costBoqLine,
+  canViewSupplierDiscount,
+  BOQ_LINE_SUPPLIER_DISCOUNT_VIEW_FIELDS,
   BOQ_LINE_SELLING_FIELDS,
   BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS,
   SELLING_INPUT_KEYS,

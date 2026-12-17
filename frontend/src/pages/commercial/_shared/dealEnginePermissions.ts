@@ -28,6 +28,8 @@ export const PROJECT_TAB_MATRIX: Record<string, MatrixRow> = {
   boqCosts: { md: "edit", commercial_director: "view", sales: "view", technical: "edit", procurement: "hidden", member: "hidden", bdm: "view", marketing: "view" },
   boqMarkup: { md: "edit", commercial_director: "edit", sales: "edit", technical: "edit", procurement: "hidden", member: "hidden", bdm: "edit", marketing: "view" },
   boqSelling: { md: "edit", commercial_director: "view", sales: "view", technical: "hidden", procurement: "hidden", member: "hidden", bdm: "view", marketing: "view" },
+  // 17 Dec 2026: the supplier discount % applied to each BOQ line - Technical views it too; MD-only edit (same as the backend row).
+  boqSupplierDiscount: { md: "edit", commercial_director: "view", sales: "view", technical: "view", procurement: "hidden", member: "hidden", bdm: "view", marketing: "view" },
   pricing: { md: "edit", commercial_director: "edit", sales: "limited", technical: "limited", procurement: "hidden", member: "hidden", bdm: "limited", marketing: "view" },
   feasibility: { md: "edit", commercial_director: "view", sales: "view", technical: "hidden", procurement: "hidden", member: "hidden", bdm: "view", marketing: "view" },
   approvalsStage1: { md: "view", commercial_director: "view", sales: "edit", technical: "edit", procurement: "hidden", member: "view", bdm: "view", marketing: "view" },

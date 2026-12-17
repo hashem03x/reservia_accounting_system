@@ -69,6 +69,31 @@ describe("BOQ per-line pricing (Part A3)", () => {
     expect(call?.[0]).toMatchObject({ url: "commercial/revisions/r1/line-pricing", method: "PATCH", data: { lines: [{ component: "PV Modules", categoryAdditionPct: 0.1, discountPct: 0.05 }] } });
   });
 
+  it("17 Dec 2026: the Technical Engineer SEES the applied supplier discount % next to category addition and discount - read-only, never sent", async () => {
+    privateRequestMock.mockImplementation(async (req: { url: string }) => (req.url.endsWith("/line-pricing") ? { message: "1 BOQ line(s) re-priced.", data: {} } : { data: [] }));
+    const { onChanged } = renderTab(
+      revision([line({ unitSellingPrice: undefined, lineSellingTotal: undefined, belowCost: undefined, supplierDiscountPct: 0.08, supplierDiscountSource: "override", netTotal: 9200 })], { pricing: { categoryAdditionPct: 0.19, discountPct: 0, supplierDiscountPct: 0.05 } }),
+      "technical"
+    );
+    const sd = screen.getByTestId("boq-line-supplier-discount") as HTMLInputElement;
+    expect(sd.value).toBe("8%");
+    expect(sd.disabled).toBe(true);
+    expect((screen.getByTestId("boq-line-category-addition") as HTMLInputElement).value).toBe("19%");
+    expect((screen.getByTestId("boq-line-discount") as HTMLInputElement).value).toBe("0%");
+    expect(screen.queryByTestId("boq-price-summary")).toBeNull();
+    // Saving the percentages Technical may set never carries a supplier discount.
+    fireEvent.change(screen.getByTestId("boq-line-discount"), { target: { value: "5" } });
+    fireEvent.click(screen.getByTestId("boq-save-line-pricing"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    const call = privateRequestMock.mock.calls.find((c) => String(c[0].url).endsWith("/line-pricing"));
+    expect(call?.[0].data.lines[0]).not.toHaveProperty("supplierDiscountPct");
+  });
+
+  it("procurement (no cost access) still sees no supplier discount column", () => {
+    renderTab(revision([line({ unitPrice: undefined, total: undefined, unitSellingPrice: undefined, lineSellingTotal: undefined })], { pricing: undefined }), "procurement");
+    expect(screen.queryByTestId("boq-line-supplier-discount")).toBeNull();
+  });
+
   it("3 Dec 2026: the BOQ table has no selling columns, also for the MD (Price after category addition / Price after discount removed); the totals row has no selling cells", () => {
     renderTab(revision([line({ discountPct: 0.1, lineSellingTotal: 13313.61, unitSellingPrice: 1331.361, lineAfterCategoryAddition: 14792.9, unitAfterCategoryAddition: 1479.29 }), line({ component: "Inverter", lineNo: 2, discountPct: 0.2, lineSellingTotal: 800, unitSellingPrice: 80 })]), "md");
     expect(screen.queryByText("Price after category addition")).toBeNull();

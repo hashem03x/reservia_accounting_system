@@ -186,7 +186,8 @@ function sellingPaths(v, path = '', out = []) {
   else if (v && typeof v === 'object') {
     for (const [k, x] of Object.entries(v)) {
       if (k === 'pricing' && x && typeof x === 'object') {
-        const extra = Object.keys(x).filter(key => !['categoryAdditionPct', 'discountPct'].includes(key));
+        // 17 Dec 2026: the supplier discount % is a cost-side percentage the Technical Engineer may view.
+        const extra = Object.keys(x).filter(key => !['categoryAdditionPct', 'discountPct', 'supplierDiscountPct'].includes(key));
         if (extra.length) out.push(`${path}.pricing{${extra.join(',')}}`);
         continue;
       }
@@ -220,7 +221,8 @@ maybeTest('A1 (B3): selling roles see selling; Technical sees costs but never se
   const techRev = (await api('GET', `/api/v1/commercial/revisions/${revision._id}`, { user: t.tech })).body.data;
   assert.ok(techRev.boqLines.find(l => l.component === 'PV Modules').unitPrice > 0, 'Technical sees the unit cost');
   assert.equal(techRev.boqTotal, mdRev.boqTotal, 'Technical sees the COGS');
-  assert.deepEqual(Object.keys(techRev.pricing || {}).sort(), ['categoryAdditionPct', 'discountPct']);
+  // 17 Dec 2026: + the supplier discount % (view only) - still percentages only, no price.
+  assert.deepEqual(Object.keys(techRev.pricing || {}).sort(), ['categoryAdditionPct', 'discountPct', 'supplierDiscountPct']);
   assert.equal(techRev.feasibility, undefined);
   const sell = sellingNumbers(mdRev);
   assert.ok(sell.length >= 2);
@@ -335,7 +337,7 @@ maybeTest('A3 (A3/B3): unit cost = Technical and MD; category/discount = BDM, Sa
   assert.equal((await patchAs('tech', { engineeringInput: { ...input, acPricePerMOverride: 1300 }, pricingOverrides: { overheadPct: 0.2 } })).status, 403);
   const tp = await patchAs('tech', { engineeringInput: { ...input, acPricePerMOverride: 1300 }, pricingOverrides: { discountPct: 0.01 } });
   assert.equal(tp.status, 200, tp.text);
-  assert.deepEqual(Object.keys(tp.body.data.pricing).sort(), ['categoryAdditionPct', 'discountPct']);
+  assert.deepEqual(Object.keys(tp.body.data.pricing).sort(), ['categoryAdditionPct', 'discountPct', 'supplierDiscountPct']);
   // Sales / BDM: no unit cost (Part E: "Sales Engineer or BDM edits a BOQ unit cost: refused").
   for (const role of ['bdm', 'sales']) {
     const stored = (await CommercialRevision.findById(revision._id).lean()).engineeringInput;
