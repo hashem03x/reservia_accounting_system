@@ -31,6 +31,36 @@ function blogPostSnapshot(post) {
   };
 }
 
+/** Key-sorted copy without _id/empty values, so a draft and a stored snapshot compare by content only. */
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v && typeof v === 'object') {
+    if (v instanceof Date) return v.toISOString();
+    if (typeof v.toHexString === 'function') return v.toHexString();
+    const out = {};
+    for (const k of Object.keys(v).sort()) {
+      if (k === '_id') continue;
+      const c = canonical(v[k]);
+      if (c === undefined || c === null || c === '') continue;
+      out[k] = c;
+    }
+    return out;
+  }
+  return v;
+}
+
+/**
+ * For a PUBLISHED post: does its saved draft differ from the live (published) snapshot? The
+ * dashboard uses it to offer "Publish changes" - without it, edits saved after the first publish
+ * (e.g. images added to the body) never reached the website. null when the post is not live.
+ */
+async function hasUnpublishedChanges(post) {
+  if (!post || post.status !== 'published' || !post.publishedRevision) return null;
+  const rev = await WebsiteBlogPostRevision.findById(post.publishedRevision).select('snapshot').lean();
+  if (!rev) return true;
+  return JSON.stringify(canonical(blogPostSnapshot(post))) !== JSON.stringify(canonical(rev.snapshot || {}));
+}
+
 /** A post needs, for at least one of its declared locales, a title and a non-empty body. */
 function draftSnapshotOrFail(post) {
   const problems = [];
@@ -172,6 +202,7 @@ async function restoreBlogPostFromArchive(postId, { user } = {}) {
 
 module.exports = {
   blogPostSnapshot,
+  hasUnpublishedChanges,
   publishBlogPostNow,
   scheduleBlogPost,
   cancelBlogPostSchedule,

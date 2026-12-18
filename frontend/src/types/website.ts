@@ -295,6 +295,10 @@ export interface WebsiteBlogPost {
   featuredImage: WebsiteImageRef;
   showRecentSidebar: boolean;
   displayStatus?: WebsiteDisplayStatus;
+  /** Published post only: the saved draft differs from what the website shows (null when not live). */
+  hasUnpublishedChanges?: boolean | null;
+  /** Save response only: images removed because their source was not a public URL. */
+  droppedImages?: number;
   scheduledPublishAt?: string | null;
   scheduledRevision?: string | null;
   locales: WebsiteLocale[];

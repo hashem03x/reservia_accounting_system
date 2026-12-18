@@ -58,3 +58,34 @@ test('existing non-table content is unaffected (regression guard)', () => {
   const html = '<h2>عنوان</h2><p>Some <strong>bold</strong> text with a <a href="https://example.com">link</a>.</p><ul><li>one</li><li>two</li></ul>';
   assert.equal(sanitizeBlogBody(html), '<h2>عنوان</h2><p>Some <strong>bold</strong> text with a <a href="https://example.com" rel="noopener noreferrer">link</a>.</p><ul><li>one</li><li>two</li></ul>');
 });
+
+// Blog-image fix: what an <img> keeps, and when it is removed whole (never an empty <img />).
+test('a Media Library image (https) keeps src, alt, title and numeric width/height; style and event handlers are stripped', () => {
+  const out = sanitizeBlogBody('<img src="https://res.cloudinary.com/x/image/upload/v1/a.png" alt="Panel" title="T" width="1200" height="800" style="width:9px" onerror="alert(1)">');
+  assert.equal(out, '<img src="https://res.cloudinary.com/x/image/upload/v1/a.png" alt="Panel" title="T" width="1200" height="800" />');
+  assert.equal(sanitizeBlogBody('<img src="https://a.com/x.png" width="100%" height="0">'), '<img src="https://a.com/x.png" />');
+});
+
+test('an image whose source is not a public URL (file:, data:, blob:, http:, javascript:, protocol-relative) is removed entirely and counted', () => {
+  const { sanitizeBlogBodyReport } = require('../../utils/website/htmlSanitizer');
+  const srcs = ['file:///C:/Users/x/clip_image002.png', 'data:image/png;base64,iVBORw0KGgo=', 'blob:https://portal/1234', 'http://example.com/x.png', 'javascript:alert(1)', '//cdn.example.com/x.png'];
+  for (const src of srcs) {
+    const r = sanitizeBlogBodyReport(`<p>a<img src="${src}" alt="x">b</p>`);
+    assert.equal(r.html, '<p>ab</p>', src);
+    assert.equal(r.droppedImages, 1, src);
+  }
+  assert.equal(sanitizeBlogBodyReport('<img alt="no src">').html, '');
+});
+
+test('a site-relative image path is kept; the local media driver URL only outside production', () => {
+  assert.equal(sanitizeBlogBody('<img src="/media/a.png" alt="">'), '<img src="/media/a.png" alt="" />');
+  const prev = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'development';
+    assert.equal(sanitizeBlogBody('<img src="http://localhost:5055/website-media/a.png">'), '<img src="http://localhost:5055/website-media/a.png" />');
+    process.env.NODE_ENV = 'production';
+    assert.equal(sanitizeBlogBody('<img src="http://localhost:5055/website-media/a.png">'), '');
+  } finally {
+    process.env.NODE_ENV = prev;
+  }
+});

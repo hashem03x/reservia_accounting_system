@@ -10,7 +10,7 @@ const { loadSettings } = require('../../services/website/publishedSite');
 const { resolveBlogPost, blogPublishProblems } = require('../../utils/website/blogSeoResolver');
 const blogPublishing = require('../../services/website/blogPublishingService');
 const { createPreviewToken } = require('../../utils/website/previewToken');
-const { sanitizeBlogBody } = require('../../utils/website/htmlSanitizer');
+const { sanitizeBlogBodyReport } = require('../../utils/website/htmlSanitizer');
 const { normalizeSlugAr, slugArProblem, blogPostPaths, withBlogSlugs } = require('../../utils/website/blogSlugs');
 
 // Website Management - Blog Posts. Mirrors controller/website/pageController.js's CRUD
@@ -28,11 +28,27 @@ function displayStatus(post) {
 
 const escapeRegex = v => String(v).replace(/[.*+?^${}()|[\]\\]/g, ch => `\\${ch}`);
 
-/** Sanitizes bodyEn/bodyAr in place on a plain fields object, if present - called on every save. */
+/**
+ * Sanitizes bodyEn/bodyAr in place on a plain fields object, if present - called on every save.
+ * `droppedImages` (non-enumerable, so it never reaches the model) counts images removed because
+ * their source is not a public URL (a Word file:/// path, a data:/blob: URI, plain http).
+ */
 function sanitizeBodies(fields) {
-  if (fields.bodyEn !== undefined) fields.bodyEn = sanitizeBlogBody(fields.bodyEn);
-  if (fields.bodyAr !== undefined) fields.bodyAr = sanitizeBlogBody(fields.bodyAr);
+  let droppedImages = 0;
+  for (const key of ['bodyEn', 'bodyAr']) {
+    if (fields[key] === undefined) continue;
+    const report = sanitizeBlogBodyReport(fields[key]);
+    fields[key] = report.html;
+    droppedImages += report.droppedImages;
+  }
+  Object.defineProperty(fields, 'droppedImages', { value: droppedImages, enumerable: false });
   return fields;
+}
+
+/** The save response's message - says so when images had to be removed. */
+function savedMessage(base, droppedImages) {
+  if (!droppedImages) return base;
+  return `${base}. ${droppedImages} image(s) were removed because their source is not a public web address (for example an image pasted from a Word file). Insert them with the editor's Image button so they are uploaded to the Media Library.`;
 }
 
 /**
@@ -65,7 +81,8 @@ async function arabicSlugConflict(state, exceptId) {
 
 const createBlogPost = asyncHandler(async (req, res, next) => {
   try {
-    const { slug, titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo } = sanitizeBodies({ ...req.body });
+    const fields = sanitizeBodies({ ...req.body });
+    const { slug, titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo } = fields;
     const slugArResult = resolveSlugAr(req.body);
     if (slugArResult.error) return next(new ApiError(slugArResult.error, 400));
     if (slugArResult.slugAr) {
@@ -74,7 +91,7 @@ const createBlogPost = asyncHandler(async (req, res, next) => {
     }
     const post = await WebsiteBlogPost.create({ slug, slugAr: slugArResult.slugAr || '', titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, createdBy: req.user._id });
     await logWebsiteActivity({ actor: req.user, action: 'blogPost.create', targetType: 'WebsiteBlogPost', targetId: post._id, targetLabel: post.slug, after: post.toObject() });
-    res.status(201).json(apiResponse('Blog post created successfully', true, withBlogSlugs(post)));
+    res.status(201).json(apiResponse(savedMessage('Blog post created successfully', fields.droppedImages), true, withBlogSlugs(post)));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A blog post with this slug already exists.', 400));
     throw err;
@@ -114,7 +131,7 @@ const getBlogCategorySuggestions = asyncHandler(async (req, res) => {
 const getBlogPost = asyncHandler(async (req, res, next) => {
   const post = await WebsiteBlogPost.findById(req.params.id);
   if (!post || !post.isActive) return next(new ApiError('No blog post found with that id', 404));
-  res.status(200).json(apiResponse('Blog post retrieved successfully', true, { ...withBlogSlugs(post), displayStatus: displayStatus(post) }));
+  res.status(200).json(apiResponse('Blog post retrieved successfully', true, { ...withBlogSlugs(post), displayStatus: displayStatus(post), hasUnpublishedChanges: await blogPublishing.hasUnpublishedChanges(post) }));
 });
 
 const updateBlogPost = asyncHandler(async (req, res, next) => {
@@ -123,7 +140,8 @@ const updateBlogPost = asyncHandler(async (req, res, next) => {
 
   try {
     const before = post.toObject();
-    const { titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, slug } = sanitizeBodies({ ...req.body });
+    const fields = sanitizeBodies({ ...req.body });
+    const { titleEn, titleAr, excerptEn, excerptAr, bodyEn, bodyAr, category, tags, author, featuredImage, showRecentSidebar, locales, seo, slug } = fields;
     const slugArResult = resolveSlugAr(req.body);
     if (slugArResult.error) return next(new ApiError(slugArResult.error, 400));
     if (slug !== undefined && slug !== post.slug) {
@@ -157,7 +175,7 @@ const updateBlogPost = asyncHandler(async (req, res, next) => {
     await post.save();
 
     await logWebsiteActivity({ actor: req.user, action: 'blogPost.update', targetType: 'WebsiteBlogPost', targetId: post._id, targetLabel: post.slug, before, after: post.toObject() });
-    res.status(200).json(apiResponse('Blog post updated successfully', true, { ...withBlogSlugs(post), displayStatus: displayStatus(post) }));
+    res.status(200).json(apiResponse(savedMessage('Blog post updated successfully', fields.droppedImages), true, { ...withBlogSlugs(post), displayStatus: displayStatus(post), hasUnpublishedChanges: await blogPublishing.hasUnpublishedChanges(post), droppedImages: fields.droppedImages }));
   } catch (err) {
     if (err.code === 11000) return next(new ApiError('A blog post with this slug already exists.', 400));
     throw err;

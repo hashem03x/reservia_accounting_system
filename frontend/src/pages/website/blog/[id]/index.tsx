@@ -7,6 +7,7 @@ import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
 import useWebsiteBlogPosts from "@/hooks/useWebsiteBlogPosts";
+import usePrivateRequest from "@/hooks/usePrivateRequest";
 import handleRequest from "@/utils/helpers/handle-request";
 import { notifyError, notifySuccess } from "@/utils/helpers/notifiers";
 import paths from "@/utils/constants/paths";
@@ -29,7 +30,7 @@ import { formatCairoDateTime } from "@/pages/crm/_shared/business-date";
 import { useBeforeUnload, useConfirm, errorMessage, Panel } from "../../_shared/cms";
 import { ImageField } from "../../_shared/media-picker";
 import { LOCALE_LABELS, SEO_WARNING_LABELS, localeSuffix } from "../../_shared/seo-labels";
-import RichTextEditor from "../../_shared/rich-text-editor";
+import RichTextEditor, { type UploadEditorImage } from "../../_shared/rich-text-editor";
 import { blogArabicPath, normalizeSlugAr, slugArProblem } from "../../_shared/blog-slugs";
 
 // Website Management - one blog post's editor. Mirrors pages/[id]/index.tsx's shape (draft state,
@@ -72,6 +73,8 @@ export default function WebsiteBlogPostEditor() {
   const [revisions, setRevisions] = useState<WebsiteBlogPostRevision[]>([]);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  // True while images pasted/dropped into the body are still uploading to the Media Library.
+  const [bodyBusy, setBodyBusy] = useState(false);
   const [tab, setTab] = useState<string | null>("content");
   const [locale, setLocale] = useState<WebsiteLocale>("ar");
   const { fetchCategorySuggestions } = useWebsiteBlogPosts();
@@ -184,13 +187,20 @@ export default function WebsiteBlogPostEditor() {
   }
 
   async function save() {
-    if (!post || !draft) return;
+    if (!post || !draft || bodyBusy) return;
     setSaving(true);
     try {
       const res = await privateRequest({ url: `website/blog-posts/${post._id}`, method: "PATCH", data: draft, language });
       setPost(res.data);
       setDraft(toDraft(res.data));
-      notifySuccess({ language, message: translate("Saved. Publish the post to put the changes on the website.", "تم الحفظ. انشر المقال لتظهر التغييرات على الموقع.") });
+      if (res.data?.droppedImages) notifyError({ language, message: res.message || translate("Some images were removed because their source is not a public web address.", "أزيلت بعض الصور لأن مصدرها ليس عنوانًا عامًا على الويب.") });
+      notifySuccess({
+        language,
+        message:
+          res.data?.status === "published"
+            ? translate('Saved. Click "Publish changes" to put them on the website.', 'تم الحفظ. اضغط "نشر التغييرات" لتظهر على الموقع.')
+            : translate("Saved. Publish the post to put the changes on the website.", "تم الحفظ. انشر المقال لتظهر التغييرات على الموقع."),
+      });
     } catch (err) {
       notifyError({ language, message: errorMessage(err, translate("Could not save", "تعذر الحفظ")) });
     } finally {
@@ -254,18 +264,38 @@ export default function WebsiteBlogPostEditor() {
                 {translate("Unsaved changes", "تغييرات غير محفوظة")}
               </Badge>
             )}
+            {!dirty && post.status === "published" && post.hasUnpublishedChanges && (
+              <Badge color="yellow" variant="light" data-testid="blog-unpublished-changes">
+                {translate("Saved changes not on the website yet", "تغييرات محفوظة لم تُنشر بعد")}
+              </Badge>
+            )}
             <Button variant="default" size="sm" onClick={openPreview}>
               {translate("Preview draft", "معاينة المسودة")}
             </Button>
             {canEdit && (
-              <Button size="sm" loading={saving} disabled={!dirty} onClick={save} data-testid="save-blog-post">
+              <Button size="sm" loading={saving} disabled={!dirty || bodyBusy} onClick={save} data-testid="save-blog-post">
                 {translate("Save", "حفظ")}
               </Button>
             )}
             {canPublish && post.status !== "published" && (
               <Tooltip disabled={!dirty && problems.length === 0} label={dirty ? translate("Save first.", "احفظ أولًا.") : problems.join("; ")} multiline w={300}>
-                <Button color="teal" size="sm" loading={publishing} disabled={dirty || problems.length > 0} onClick={() => publish("publish")} data-testid="publish-blog-post">
+                <Button color="teal" size="sm" loading={publishing} disabled={dirty || bodyBusy || problems.length > 0} onClick={() => publish("publish")} data-testid="publish-blog-post">
                   {translate("Publish", "نشر")}
+                </Button>
+              </Tooltip>
+            )}
+            {/* Blog-image fix: an already-published post had NO way to publish later edits (the
+                Publish button disappeared after the first publish), so saved changes - images added
+                to the body included - never reached the website. */}
+            {canPublish && post.status === "published" && (
+              <Tooltip
+                disabled={!dirty && problems.length === 0 && post.hasUnpublishedChanges !== false}
+                label={dirty ? translate("Save first.", "احفظ أولًا.") : problems.length ? problems.join("; ") : translate("The website already shows the saved version.", "الموقع يعرض النسخة المحفوظة بالفعل.")}
+                multiline
+                w={300}
+              >
+                <Button color="teal" size="sm" loading={publishing} disabled={dirty || bodyBusy || problems.length > 0 || post.hasUnpublishedChanges === false} onClick={() => publish("publish")} data-testid="publish-blog-changes">
+                  {translate("Publish changes", "نشر التغييرات")}
                 </Button>
               </Tooltip>
             )}
@@ -280,7 +310,7 @@ export default function WebsiteBlogPostEditor() {
           <Tabs.Tab value="publishing">{translate("Publishing", "النشر")}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="content" pt="md">
-          <ContentTab draft={draft} setDraft={setDraft} locale={locale} setLocale={setLocale} readOnly={readOnly} categorySuggestions={categorySuggestions} />
+          <ContentTab draft={draft} setDraft={setDraft} locale={locale} setLocale={setLocale} readOnly={readOnly} categorySuggestions={categorySuggestions} bodyBusy={bodyBusy} onBodyBusyChange={setBodyBusy} />
         </Tabs.Panel>
         <Tabs.Panel value="seo" pt="md">
           <SeoTab draft={draft} setSeo={setSeo} locale={locale} setLocale={setLocale} resolved={resolved} readOnly={readOnly} />
@@ -300,6 +330,8 @@ function ContentTab({
   setLocale,
   readOnly,
   categorySuggestions,
+  bodyBusy,
+  onBodyBusyChange,
 }: {
   draft: Draft;
   setDraft: (fn: (d: Draft | null) => Draft | null) => void;
@@ -307,8 +339,22 @@ function ContentTab({
   setLocale: (l: WebsiteLocale) => void;
   readOnly: boolean;
   categorySuggestions: string[];
+  bodyBusy: boolean;
+  onBodyBusyChange: (busy: boolean) => void;
 }) {
-  const { translate } = useLanguage();
+  const { language, translate } = useLanguage();
+  const privateRequest = usePrivateRequest();
+  // Pasted/dropped body images go to the SAME Media Library storage as the Image button (Cloudinary
+  // in production), in a "blog" folder - the editor then stores the returned public URL.
+  const uploadImage: UploadEditorImage = async (file) => {
+    const form = new FormData();
+    form.append("files", file);
+    form.append("folder", "blog");
+    const res = await privateRequest({ url: "website/media", method: "POST", data: form, language });
+    const media = Array.isArray(res?.data) ? res.data[0] : null;
+    if (!media?.url) throw new Error("Upload failed");
+    return { url: media.url, altEn: media.altEn, altAr: media.altAr };
+  };
   const suf = localeSuffix(locale);
   const titleKey = `title${suf}` as "titleEn" | "titleAr";
   const excerptKey = `excerpt${suf}` as "excerptEn" | "excerptAr";
@@ -351,7 +397,7 @@ function ContentTab({
         </div>
       </Panel>
 
-      <Panel title={translate("Content", "المحتوى")} side={<SegmentedControl size="xs" value={locale} onChange={(v) => setLocale(v as WebsiteLocale)} data={draft.locales.map((l) => ({ value: l, label: translate(LOCALE_LABELS[l]?.en ?? String(l), LOCALE_LABELS[l]?.ar ?? String(l)) }))} />}>
+      <Panel title={translate("Content", "المحتوى")} side={<SegmentedControl size="xs" value={locale} disabled={bodyBusy} onChange={(v) => setLocale(v as WebsiteLocale)} data={draft.locales.map((l) => ({ value: l, label: translate(LOCALE_LABELS[l]?.en ?? String(l), LOCALE_LABELS[l]?.ar ?? String(l)) }))} />}>
         <div className="flex flex-col gap-3">
           <TextInput
             label={translate("Title", "العنوان")}
@@ -374,7 +420,7 @@ function ContentTab({
           />
           <div className="flex flex-col gap-1">
             <span className="text-sm font-medium">{translate("Body", "المحتوى")}</span>
-            <RichTextEditor value={draft[bodyKey]} onChange={(html) => setDraft((d) => (d ? { ...d, [bodyKey]: html } : d))} dir={locale === "ar" ? "rtl" : "ltr"} disabled={readOnly} testId={`blog-${bodyKey}`} />
+            <RichTextEditor value={draft[bodyKey]} onChange={(html) => setDraft((d) => (d ? { ...d, [bodyKey]: html } : d))} dir={locale === "ar" ? "rtl" : "ltr"} disabled={readOnly} testId={`blog-${bodyKey}`} uploadImage={uploadImage} onBusyChange={onBodyBusyChange} />
           </div>
         </div>
       </Panel>

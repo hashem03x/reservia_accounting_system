@@ -132,6 +132,41 @@ async function replaceDraftReferences(fromUrl, to) {
   }
   const pageRes = await WebsitePage.updateMany({ 'seo.ogImage.url': fromUrl }, { $set: { 'seo.ogImage.url': to.url, 'seo.ogImage.publicId': to.publicId } });
   changed += pageRes.modifiedCount || 0;
+  // Blog post drafts (blog-image fix): Featured Image, author avatar, share image and inline body
+  // images. Without this a replaced file that only a blog DRAFT used was destroyed while the draft
+  // still pointed at it - the draft (and the next publish) showed a broken image.
+  const escAttr = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  const posts = await WebsiteBlogPost.find({ isActive: true }).select('featuredImage author seo.ogImage bodyEn bodyAr');
+  for (const post of posts) {
+    let touched = false;
+    if (post.featuredImage?.url === fromUrl) {
+      post.featuredImage.url = to.url;
+      post.featuredImage.publicId = to.publicId;
+      touched = true;
+    }
+    if (post.author?.avatarUrl === fromUrl) {
+      post.author.avatarUrl = to.url;
+      touched = true;
+    }
+    if (post.seo?.ogImage?.url === fromUrl) {
+      post.seo.ogImage.url = to.url;
+      post.seo.ogImage.publicId = to.publicId;
+      touched = true;
+    }
+    for (const key of ['bodyEn', 'bodyAr']) {
+      const body = post[key] || '';
+      const next = [fromUrl, escAttr(fromUrl)].reduce((acc, u) => acc.split('src="' + u + '"').join('src="' + escAttr(to.url) + '"'), body);
+      if (next !== body) {
+        post[key] = next;
+        touched = true;
+      }
+    }
+    if (touched) {
+      // eslint-disable-next-line no-await-in-loop
+      await post.save();
+      changed += 1;
+    }
+  }
   const settings = await WebsiteSettings.findById(WebsiteSettings.SINGLETON_ID);
   if (settings) {
     let touched = false;

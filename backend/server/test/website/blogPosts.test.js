@@ -92,9 +92,10 @@ test('createBlogPost: a duplicate slug is rejected with a clean 400, not a raw M
 test('createBlogPost: the body is sanitized on save - a <script> tag never reaches the database', async () => {
   const user = await makeAdmin();
   const post = await createBlogPost(user, { bodyEn: '<p>Hello</p><script>alert(1)</script><img src="javascript:alert(2)">' });
-  assert.equal(post.bodyEn, '<p>Hello</p><img />');
+  // A refused image source removes the whole <img> (blog-image fix) - never an empty <img /> left behind.
+  assert.equal(post.bodyEn, '<p>Hello</p>');
   const stored = await WebsiteBlogPost.findById(post._id).lean();
-  assert.equal(stored.bodyEn, '<p>Hello</p><img />');
+  assert.equal(stored.bodyEn, '<p>Hello</p>');
 });
 
 // Word-paste table fix - the full create -> store -> retrieve -> update -> retrieve round trip
@@ -259,4 +260,74 @@ test('runScheduledPublishes (pageController): the cron tick response reports blo
   assert.ok(Array.isArray(res.body.data.blogPostsPublished));
   assert.ok(res.body.data.blogPostsPublished.includes(post.slug));
   delete process.env.CRON_SECRET;
+});
+
+// Blog-image fix: images added to a post AFTER its first publish never reached the website - the
+// dashboard offered no way to publish the changes of an already-published post. The API now says
+// when the saved draft differs from the live snapshot (hasUnpublishedChanges), and republishing
+// puts the images (Media Library https URLs) into the public feed.
+test('blog images: an image added after the first publish is flagged as unpublished, and republishing puts it in the public feed', async () => {
+  const user = await makeAdmin();
+  const post = await createBlogPost(user, { titleEn: 'Panels', bodyEn: '<p>Intro.</p>', locales: ['en'] });
+  await publish(user, post._id);
+
+  const get = async () => {
+    const res = mockRes();
+    await blogPostController.getBlogPost({ user, params: { id: post._id } }, res, () => {});
+    return res.body.data;
+  };
+  assert.equal((await get()).hasUnpublishedChanges, false, 'right after publishing, draft and live are the same');
+
+  const img1 = 'https://res.cloudinary.com/demo/image/upload/v1/website/media/panel-1.png';
+  const img2 = 'https://res.cloudinary.com/demo/image/upload/v1/website/media/panel-2.jpg';
+  const body = `<p>Intro.</p><img src="${img1}" alt="Panel one"><p>Between.</p><img src="${img2}" alt="Panel two" width="1200" height="800"><p>End.</p>`;
+  const res = mockRes();
+  await blogPostController.updateBlogPost({ user, params: { id: post._id }, body: { bodyEn: body } }, res, () => {});
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.hasUnpublishedChanges, true);
+  assert.equal((await get()).hasUnpublishedChanges, true, 'the saved image edit is reported as not live yet');
+
+  let feed = await publicSiteController.buildPublicFeed();
+  assert.ok(!feed.blogPosts[0].bodyEn.includes('<img'), 'not live until republished');
+
+  await publish(user, post._id);
+  feed = await publicSiteController.buildPublicFeed();
+  const live = feed.blogPosts[0].bodyEn;
+  assert.ok(live.includes(`<img src="${img1}" alt="Panel one" />`));
+  assert.ok(live.includes(`<img src="${img2}" alt="Panel two" width="1200" height="800" />`));
+  assert.ok(live.indexOf(img1) < live.indexOf('Between.') && live.indexOf('Between.') < live.indexOf(img2), 'image order between paragraphs is kept');
+  assert.equal((await get()).hasUnpublishedChanges, false);
+});
+
+test('blog images: an image with an unusable source (Word file:/// path, data: URI) is removed whole on save and the response says so', async () => {
+  const user = await makeAdmin();
+  const post = await createBlogPost(user, { titleEn: 'Word paste' });
+  const res = mockRes();
+  const body = '<p>a</p><img src="file:///C:/Users/x/AppData/Local/Temp/msohtmlclip1/01/clip_image002.png" alt="w"><img src="data:image/png;base64,iVBORw0KGgo="><p>b</p><img src="https://res.cloudinary.com/demo/image/upload/v1/ok.png" alt="ok">';
+  await blogPostController.updateBlogPost({ user, params: { id: post._id }, body: { bodyEn: body } }, res, () => {});
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.droppedImages, 2);
+  assert.match(res.body.message, /2 image\(s\) were removed/);
+  assert.equal(res.body.data.bodyEn, '<p>a</p><p>b</p><img src="https://res.cloudinary.com/demo/image/upload/v1/ok.png" alt="ok" />');
+  assert.equal(res.body.data.hasUnpublishedChanges, null, 'never published: nothing live to compare with');
+});
+
+test('blog images: replacing a Media Library file rewrites the blog DRAFT references (inline body images and the Featured Image)', async () => {
+  const { replaceDraftReferences } = require('../../services/website/mediaUsage');
+  const user = await makeAdmin();
+  const oldUrl = 'https://res.cloudinary.com/demo/image/upload/v1/website/media/old.png';
+  const newUrl = 'https://res.cloudinary.com/demo/image/upload/v2/website/media/new.png';
+  const post = await createBlogPost(user, {
+    titleEn: 'Replace',
+    bodyEn: `<p>a</p><img src="${oldUrl}" alt="one"><p>b</p>`,
+    bodyAr: `<p>ب</p><img src="${oldUrl}" alt="واحد">`,
+    featuredImage: { url: oldUrl, publicId: 'website/media/old' },
+  });
+  const changed = await replaceDraftReferences(oldUrl, { url: newUrl, publicId: 'website/media/new' });
+  assert.ok(changed >= 1);
+  const stored = await WebsiteBlogPost.findById(post._id).lean();
+  assert.equal(stored.bodyEn, `<p>a</p><img src="${newUrl}" alt="one" /><p>b</p>`);
+  assert.ok(stored.bodyAr.includes(`src="${newUrl}"`) && !stored.bodyAr.includes(oldUrl));
+  assert.equal(stored.featuredImage.url, newUrl);
+  assert.equal(stored.featuredImage.publicId, 'website/media/new');
 });
