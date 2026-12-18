@@ -190,6 +190,8 @@ maybeTest('B2/U1: region is a controlled list for Egypt (blank / "Cairo" refused
   assert.deepEqual(opts.body.data.regionsByCountry.Egypt, [
     'Cairo - 10th of Ramadan', 'Sharqia - Ismailia', 'Banha - Tanta - Menoufia', 'Damanhour - Kafr El Sheikh - Mansoura',
     'Fayoum - Beni Suef', 'Minya - Sohag - Assiut', 'Qena - Luxor - Aswan', 'Kharga - Dakhla - Farafra Oases',
+    // Region Management (18 Dec 2026): added alongside the original eight.
+    'Giza', 'Cairo-Alexandria Desert Road', 'Alexandria', 'North Coast', 'Suez', 'Port Said - Damietta', 'Red Sea', 'South Sinai',
   ]);
   // Other countries keep free-text location behaviour.
   const ksa = await api('POST', '/api/v1/commercial/projects', { user: t.md, body: { crmLead: { estimatedKwp: 80, channel: 'phone', source: 'Referral' }, ...base, country: 'Saudi Arabia', region: 'Riyadh' } });
@@ -318,21 +320,22 @@ maybeTest('B1: projects are edited in place; a region change resets the revision
   const badRegion = await api('PATCH', `/api/v1/commercial/projects/${project._id}`, { user: t.sales, body: { region: 'Minya' } });
   assert.equal(badRegion.status, 400);
 
+  // Region Management (18 Dec 2026): a region change is repriced straight away (no stale figures, no
+  // manual recalculation step) and every sign-off is reset - it must be approved again.
   const moved = await api('PATCH', `/api/v1/commercial/projects/${project._id}`, { user: t.sales, body: { region: 'Minya - Sohag - Assiut' } });
   assert.equal(moved.status, 200);
-  const draft = moved.body.data.currentRevision;
-  assert.equal(draft.status, 'Draft');
-  assert.match(draft.invalidationReason, /region/);
-  assert.equal(draft.stage1.status, 'Pending');
-  assert.equal(draft.releaseStatus, 'NOT RELEASED');
-  assert.equal(String(draft._id), String(rev._id), 'same revision, never a new project or revision');
+  const repriced = moved.body.data.currentRevision;
+  assert.equal(repriced.status, 'Calculated');
+  assert.equal(repriced.stage1.status, 'Pending');
+  assert.equal(repriced.releaseStatus, 'NOT RELEASED');
+  assert.equal(String(repriced._id), String(rev._id), 'same revision, never a new project or revision');
   const p = await CommercialProject.findById(project._id).lean();
   assert.equal(p.editHistory.length, 2);
   assert.equal(p.editHistory[1].revisionReset, true);
+  assert.equal(p.editHistory[1].kind, 'region');
+  assert.equal(p.editHistory[1].repricing.status, 'repriced');
   assert.ok((await CommercialApproval.find({ revision: rev._id, status: 'Pending' }).lean()).some(a => /Reset from Approved/.test(a.note)), 'the reset is in the append-only approval log');
-
-  assert.equal((await api('PATCH', `/api/v1/commercial/approvals/${rev._id}/stage1`, { user: t.tech, body: { status: 'Approved' } })).status, 400, 'no signing a Draft');
-  assert.equal((await api('POST', `/api/v1/commercial/proposals/revision/${rev._id}`, { user: t.md })).status, 400, 'no issuing a Draft');
+  assert.equal((await api('POST', `/api/v1/commercial/proposals/revision/${rev._id}`, { user: t.md })).status, 400, 'no issuing before it is approved again');
 
   const recalc = (await api('PATCH', `/api/v1/commercial/revisions/${rev._id}`, { user: t.sales, body: { engineeringInput: REF_INPUT } })).body.data;
   assert.equal(recalc.status, 'Calculated');

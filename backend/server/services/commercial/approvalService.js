@@ -416,7 +416,7 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
 
   const revision = await CommercialRevision.findById(revisionId);
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  const project = await CommercialProject.findById(revision.project).select('owner category country region').lean();
+  const project = await CommercialProject.findById(revision.project).select('owner category country region area').lean();
   const ownerId = project?.owner?._id || project?.owner || null;
 
   const refused = refusal(revision, stage, { userId, roles: userRoles, ownerId });
@@ -575,7 +575,7 @@ async function omPolicyForReview(revision, roles) {
 async function getWorkflowView(revisionId, { userId, roles = [] }) {
   const revision = await CommercialRevision.findById(revisionId);
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
-  const project = await CommercialProject.findById(revision.project).select('owner category subCategory country region').lean();
+  const project = await CommercialProject.findById(revision.project).select('owner category subCategory country region area').lean();
   const ownerId = project?.owner?._id || project?.owner || null;
   // Same server check as setStageStatus, so the Approve button and the decision always agree.
   const stage1Sizing = revision.stage1?.status === 'Pending' && revision.isCurrent ? await acCableSizingCheck(revision, project) : null;

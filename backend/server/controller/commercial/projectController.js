@@ -13,7 +13,10 @@ const revisionService = require('../../services/commercial/revisionService');
 const { ensureDealIdentifiers } = require('../../services/commercial/dealNumberService');
 const { waitingOn } = require('../../services/commercial/approvalService');
 const { CATEGORIES, SCOPES } = require('../../utils/commercial/constants');
-const { resolveProjectRegion, EGYPT_REGIONS, RATES_MATRIX_COUNTRIES, COMMERCIAL_COUNTRIES, canonicalCountry } = require('../../utils/commercial/regions');
+const { resolveProjectRegion, resolveProjectArea, locate, LEGACY_REGIONS, EGYPT_REGIONS, RATES_MATRIX_COUNTRIES, COMMERCIAL_COUNTRIES, canonicalCountry } = require('../../utils/commercial/regions');
+const pricingConfigService = require('../../services/commercial/pricingConfigService');
+const dealEngineSettings = require('../../services/commercial/dealEngineSettings');
+const { repriceAfterSiteChange } = require('../../services/commercial/projectSiteService');
 const sharedCustomers = require('../../services/customer/sharedCustomerService');
 const { shapeProjectForRole, shapeRevisionForRole, assertCanIssueProposal } = require('../../utils/commercial/dealEnginePermissions');
 const { assertSelectableProjectManager } = require('../../services/project/projectManagerService');
@@ -28,9 +31,17 @@ const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map
 // Fields a project edit may change (QA B1: "Name, customer, country, region and scope"), plus the
 // optional header details the New Project form also sets. Identifiers, rollups, CRM linkage and
 // outcome are never writable through this endpoint.
-const EDITABLE_FIELDS = ['name', 'customer', 'country', 'region', 'category', 'subCategory', 'scope', 'currency', 'fxRate', 'designerUser', 'tariffBand', 'voltageLevel', 'projectManager'];
+const EDITABLE_FIELDS = ['name', 'customer', 'country', 'region', 'area', 'category', 'subCategory', 'scope', 'currency', 'fxRate', 'designerUser', 'tariffBand', 'voltageLevel', 'projectManager'];
 // A change to any of these alters the figures of the current revision (rates, VAT, engine).
-const RECALC_FIELDS = ['country', 'region', 'category'];
+const RECALC_FIELDS = ['country', 'region', 'area', 'category'];
+// Region Management (18 Dec 2026): the fields whose change is a site (pricing-impacting) change.
+const SITE_FIELDS = ['region', 'area'];
+
+/** The effective Deal Engine engine settings (region areas, distances) for a project, or the global ones. */
+async function engineSettingsFor(projectId) {
+  const config = projectId ? await pricingConfigService.getEffectiveConfig(projectId) : await pricingConfigService.getActiveConfig();
+  return dealEngineSettings.engineSettings(config);
+}
 
 /**
  * Validates and normalizes a project header for create (all required fields) or edit (only the
@@ -70,12 +81,25 @@ async function validateHeader(body, { existing = null } = {}) {
     else if (!country) errors.push(`Country "${raw.slice(0, 80)}" is not a Deal Engine country. Choose one of: ${COMMERCIAL_COUNTRIES.join(', ')}.`);
     else values.country = country;
   }
-  if (creating || has('region') || has('country')) {
+  if (creating || has('region') || has('country') || has('area')) {
     const country = values.country ?? existing?.country;
     const regionInput = has('region') ? body.region : existing?.region;
     const r = resolveProjectRegion(country, regionInput);
     if (r.error) errors.push(r.error);
-    else values.region = r.region;
+    else {
+      values.region = r.region;
+      // Region Management (18 Dec 2026): the area must belong to the region. A new region clears the
+      // old area unless a new one is given; the area is required when the region alone cannot place
+      // the site in one distance band and the region has no transport row of its own (e.g. North
+      // Coast: El Alamein is Medium, Matrouh Far). The form always asks for it.
+      const regionChanged = creating || (existing && String(existing.region ?? '') !== String(r.region ?? ''));
+      const areaInput = has('area') ? body.area : regionChanged ? null : existing?.area;
+      const settings = await engineSettingsFor(existing?._id || null);
+      const needsArea = regionChanged && !!r.region && !LEGACY_REGIONS.includes(r.region) && !locate(r.region, null, settings).band;
+      const a = resolveProjectArea(country, r.region, areaInput, { settings, required: needsArea });
+      if (a.error) errors.push(a.error);
+      else values.area = a.area;
+    }
   }
   if (has('scope') || creating) {
     const scope = body.scope ?? 'Supply & Installation';
@@ -230,6 +254,10 @@ exports.updateProject = asyncHandler(async (req, res, next) => {
     const from = project[field] && project[field]._id ? project[field]._id : project[field];
     if (String(from ?? '') !== String(to ?? '')) changes.push({ field, from: from ?? null, to: to ?? null });
   }
+  // Region Management (18 Dec 2026): a region/area change records why (when given) - captured before
+  // anything is overwritten; a failed validation above records nothing.
+  const siteChange = changes.some(c => SITE_FIELDS.includes(c.field));
+  const changeReason = siteChange && typeof req.body.changeReason === 'string' ? req.body.changeReason.trim().slice(0, 500) || null : null;
   const identifiersAdded = await ensureDealIdentifiers(project);
   if (!changes.length && !identifiersAdded) return res.status(200).json(apiResponse('No changes.', true, shapeProjectForRole(project, req.commercialRoles)));
 
@@ -242,17 +270,32 @@ exports.updateProject = asyncHandler(async (req, res, next) => {
     project.engineeringApprovalRollup = 'PENDING';
     project.commercialApprovalRollup = 'PENDING';
   }
+  let historyIndex = null;
   if (changes.length) {
-    project.editHistory.push({ at: new Date(), by: req.user._id, byName: req.user.name || null, changes, revisionReset: !!invalidated });
+    project.editHistory.push({
+      at: new Date(), by: req.user._id, byName: req.user.name || null, changes, revisionReset: !!invalidated,
+      kind: siteChange ? 'region' : 'edit',
+      ...(siteChange ? { reason: changeReason, approvalsReset: (invalidated?.$locals?.resetStages || []).map(r => r.stage), repricing: invalidated ? { status: 'pending' } : null } : {}),
+    });
+    historyIndex = project.editHistory.length - 1;
   }
   await project.save();
+  // Region Management (18 Dec 2026): reprice the current revision (every option) for the new site
+  // straight away, and record the before/after figures on the same history entry.
+  let repricing = null;
+  if (siteChange && invalidated && historyIndex !== null) {
+    repricing = await repriceAfterSiteChange(project._id, { userId: req.user._id, roles: req.commercialRoles, invalidatedRevision: invalidated });
+    await CommercialProject.updateOne({ _id: project._id }, { $set: { [`editHistory.${historyIndex}.repricing`]: repricing } });
+  }
   // B5 - keep an already-created ERP project's manager in step with a later Deal Engine change.
   if (changes.some(c => c.field === 'projectManager')) await syncProjectManagerToErp(project);
 
   const fresh = await CommercialProject.findById(project._id).populate({ path: 'currentRevision', populate: STAGE_POPULATE });
-  res.status(200).json(
-    apiResponse(invalidated ? 'Project updated. The current revision was reset to Draft - recalculate it on the Engineering Input tab.' : 'Project updated successfully', true, shapeProjectForRole(fresh, req.commercialRoles))
-  );
+  let message = 'Project updated successfully';
+  if (repricing && repricing.status === 'repriced') message = 'Project updated. The region changed: the current revision was repriced for the new site and every sign-off was reset - it must be approved again.';
+  else if (repricing && repricing.status === 'failed') message = `Project updated. The region changed but the revision could not be repriced: ${repricing.error} It stays in Draft until it is recalculated.`;
+  else if (invalidated) message = 'Project updated. The current revision was reset to Draft - recalculate it on the Engineering Input tab.';
+  res.status(200).json(apiResponse(message, true, shapeProjectForRole(fresh, req.commercialRoles)));
 });
 
 exports.duplicateProject = asyncHandler(async (req, res, next) => {
@@ -260,7 +303,7 @@ exports.duplicateProject = asyncHandler(async (req, res, next) => {
   if (!source) return next(new ApiError('Deal Engine project not found.', 404));
   const projectCode = await getNextProjectCode(source.category);
   const project = new CommercialProject({
-    projectCode, name: `${source.name} (copy)`, customer: source.customer, country: source.country, region: source.region,
+    projectCode, name: `${source.name} (copy)`, customer: source.customer, country: source.country, region: source.region, area: source.area || null,
     category: source.category, subCategory: source.subCategory, currency: source.currency, fxRate: source.fxRate, scope: source.scope,
     createdBy: req.user._id,
   });
@@ -340,8 +383,12 @@ exports.listRevisions = asyncHandler(async (req, res) => {
 
 /** The controlled vocabularies the New/Edit Project form offers (QA B2: region is a dropdown). */
 exports.getFormOptions = asyncHandler(async (req, res) => {
+  // Region Management (18 Dec 2026): every region with its areas and distance band, from the one
+  // region table (utils/commercial/regions.js + the MD's Pricing Config areas) - no yields or rates.
+  const settings = await engineSettingsFor(null);
+  const regionDetails = dealEngineSettings.regionTable(settings).map(r => ({ region: r.region, transportBasis: r.transportBasis, bands: r.bands, areas: r.areas.map(a => ({ name: a.name, distanceKm: a.distanceKm, band: a.band })) }));
   res.status(200).json(apiResponse('Form options', true, {
-    categories: CATEGORIES, scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES,
+    categories: CATEGORIES, scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionDetails, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES,
     // The CRM lead created with a new project (MD / BDM only): its channel, source and governorate lists.
     canCreateProject: dealEngineLeadService.canCreateWithLead(req.commercialRoles),
     crmLead: { channels: dealEngineLeadService.MANUAL_CHANNELS, sources: CRM_SOURCES, governorates: CRM_GOVERNORATES },

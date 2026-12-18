@@ -181,8 +181,14 @@ async function planRates(parsed, user) {
     install: parsed.rates.install[name],
     transport: parsed.rates.transport[name] || [],
   }));
+  // Region Management (18 Dec 2026): the workbook holds the original eight regions only - the rows the
+  // MD saved for the regions added since, and the Near / Medium / Far band rates, are kept from the
+  // version in force (a row still prefilled from "the row used today" stays prefilled).
+  const kept = (active?.regions || []).filter(a => !a.legacy && !a.installSeededFrom && !regions.some(r => r.region === a.region));
   const body = {
-    regions,
+    regions: [...regions, ...kept.map(a => ({ region: a.region, install: a.install, transport: [] }))],
+    transportRatesEgpByBand: active?.transportRatesEgpByBand || {},
+    travelFareEgpByBand: active?.travelFareEgpByBand || {},
     mountingStructureRatesEgpPerKwp: { ...(active?.mountingStructureRatesEgpPerKwp || {}), ...parsed.rates.mounting },
     // Not in the workbook's rate tables - kept from the version in force (or the reference values).
     earthingRateEgpPerKwp: active?.earthingRateEgpPerKwp ?? 100,

@@ -15,6 +15,7 @@ const { applySupplierSelections } = require('./boqSupplierSelection');
 const { priceAcrossEquivalents } = require('./equivalentPricing');
 const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
+const siteRates = require('./siteRates');
 const pricingService = require('./commercialPricingService');
 const { applyManualAndPickedLines } = require('./boqManualLines');
 const hybridSizing = require('./hybridSizingEngine');
@@ -61,7 +62,7 @@ function applyManualOverrides(lines, overridesByComponent = {}) {
   });
 }
 
-async function buildOnGridCatalog(country, region) {
+async function buildOnGridCatalog(country, region, { area = null, engineSettings = null } = {}) {
   const [pvItems, invItems, dcItems, brkItems, adbItems, acItems, lugItems] = await Promise.all([
     priceBook.getItemsByCategory('PV Modules'),
     priceBook.getItemsByCategory('On-Grid Inverter'),
@@ -71,8 +72,17 @@ async function buildOnGridCatalog(country, region) {
     priceBook.getItemsByCategory('AC Cable'),
     priceBook.getItemsByCategory('Cable Lug'),
   ]);
-  const rates = usesRatesMatrix(country) ? ratesMatrix.toEngineCatalogShape(await ratesMatrix.getActiveRatesConfig(country)) : {};
+  // Region Management (18 Dec 2026): the project's installation row and its transport row (Cairo row,
+  // distance band, or the region's own row) are resolved once here (siteRates.js).
+  let rates = {};
+  let site = null;
+  if (usesRatesMatrix(country)) {
+    const shape = ratesMatrix.toEngineCatalogShape(await ratesMatrix.getActiveRatesConfig(country));
+    site = siteRates.resolveSiteRates(shape, { region, area, settings: engineSettings });
+    rates = siteRates.applySiteRates(shape, site);
+  }
   return {
+    SITE: site,
     PV_MODULES: priceBook.toPvModuleShape(pvItems),
     GRID_INVERTERS: priceBook.toGridInverterShape(invItems),
     DC_CABLES: priceBook.toDcCableShape(dcItems),
@@ -119,21 +129,48 @@ function normalizeEngineeringInput(category, engineeringInput) {
   return { ...engineeringInput, acParallelRuns: parsed.value };
 }
 
-async function runOnGridOrUtility({ category, engineeringInput: rawInput, country, region, manualOverrides, engineSettings = null }) {
+/**
+ * Region Management (18 Dec 2026): what the feasibility says about the yield it used - the region's
+ * own value, the region it follows (Giza follows Cairo), or the Egypt default when the region has no
+ * value yet. The configured basis text describes the Cairo reference only.
+ */
+function yieldBasisText(pick, region, ei, settings) {
+  if (pick.source === 'site') return ei.yieldSourceNote || 'Site-specific value';
+  const cairo = 'Cairo - 10th of Ramadan';
+  if (pick.source === 'region' && (region === cairo || pick.followsRegion === cairo)) return pick.followsRegion ? `${region}: follows the Cairo yield - ${settings.yield.basis}` : settings.yield.basis;
+  if (pick.source === 'region') return pick.followsRegion ? `${region}: follows the ${pick.followsRegion} yield (Pricing Config)` : `${region} yield (Pricing Config)`;
+  return region ? `No yield set for ${region} - Egypt default ${settings.yield.defaultKwhPerKwp} kWh/kWp used (Pricing Config)` : settings.yield.basis;
+}
+
+/** Site travel inputs: the engineer's own fare wins, else the distance band's fare; Cairo/Giza travel nothing. */
+function siteTravel(ei, site) {
+  if (!(ei.siteCrew > 0 && ei.siteDays > 0)) return null;
+  return {
+    crew: ei.siteCrew,
+    days: ei.siteDays,
+    ...(ei.fareEgp > 0 ? { fareEgp: ei.fareEgp } : site && site.travelFareEgp != null ? { fareEgp: site.travelFareEgp } : {}),
+    ...(ei.hotelEgpPerRoomNight > 0 ? { hotelEgpPerRoomNight: ei.hotelEgpPerRoomNight } : {}),
+    ...(ei.perDiemEgp > 0 ? { perDiemEgp: ei.perDiemEgp } : {}),
+    ...(ei.allowanceEgpPerPersonDay > 0 ? { allowanceEgpPerPersonDay: ei.allowanceEgpPerPersonDay } : {}),
+    ...(site && !site.unknown ? { local: site.local } : {}),
+  };
+}
+
+/** The transport line names where its rate came from (Cairo rates / band and distance / region row). */
+function withSiteDescriptions(lines, site) {
+  const text = siteRates.transportDescription(site);
+  if (!text) return lines;
+  return lines.map(l => (l.component === 'Transportation' && l.total != null ? { ...l, description: text } : l));
+}
+
+async function runOnGridOrUtility({ category, engineeringInput: rawInput, country, region, area = null, manualOverrides, engineSettings = null }) {
   const engineeringInput = normalizeEngineeringInput(category, rawInput);
-  const catalog = await buildOnGridCatalog(country, region);
+  const catalog = await buildOnGridCatalog(country, region, { area, engineSettings });
+  // A site that cannot be priced (area needed, band rates not entered) stops with the reason.
+  if (catalog.SITE && catalog.SITE.problem) throw new ApiError(catalog.SITE.problem, 400);
   const module_ = await priceBook.resolvePvModule(catalog.PV_MODULES, engineeringInput.pvModuleModel, engineeringInput.pvModuleKey);
   priceBook.assertUsablePvModulePrice(module_);
-  const siteCosts = engineeringInput.siteCrew > 0 && engineeringInput.siteDays > 0
-    ? {
-      crew: engineeringInput.siteCrew,
-      days: engineeringInput.siteDays,
-      ...(engineeringInput.fareEgp > 0 ? { fareEgp: engineeringInput.fareEgp } : {}),
-      ...(engineeringInput.hotelEgpPerRoomNight > 0 ? { hotelEgpPerRoomNight: engineeringInput.hotelEgpPerRoomNight } : {}),
-      ...(engineeringInput.perDiemEgp > 0 ? { perDiemEgp: engineeringInput.perDiemEgp } : {}),
-      ...(engineeringInput.allowanceEgpPerPersonDay > 0 ? { allowanceEgpPerPersonDay: engineeringInput.allowanceEgpPerPersonDay } : {}),
-    }
-    : null;
+  const siteCosts = siteTravel(engineeringInput, catalog.SITE);
   const input = {
     ...engineeringInput,
     module: module_,
@@ -173,14 +210,14 @@ async function runOnGridOrUtility({ category, engineeringInput: rawInput, countr
     if (l.component === 'AC Cable' && d.acCable && d.acCable.cableKey) return { ...l, materialItemKey: d.acCable.cableKey };
     return l;
   });
-  const lines = applyManualOverrides(priced, manualOverrides);
+  const lines = applyManualOverrides(withSiteDescriptions(priced, catalog.SITE), manualOverrides);
   const boqTotal = lines.reduce((s, l) => s + (l.total || 0), 0);
   // DESIGN kWp - the basis of the per-kWp lines and the price per kWp (QA finding section 4).
   const kWp = result.boq.designKwp ?? result.boq.finalCapacityKwp;
 
   // Feasibility is no longer computed here: its capex is the FINAL PRICE incl VAT (QA finding B4 /
   // brief 3.4), which only exists after pricing - see computeFeasibility() below.
-  return { engineeringResult: result.design, lines, boqTotal, kWp };
+  return { engineeringResult: result.design, lines, boqTotal, kWp, siteRates: siteRates.siteSummary(catalog.SITE) };
 }
 
 /**
@@ -239,7 +276,7 @@ function computeFeasibility({ category, engineeringInput = {}, pricing, boqTotal
           ...(engineSettings
             ? {
               yieldSource: yieldPick.source,
-              yieldBasis: yieldPick.source === 'site' ? ei.yieldSourceNote || 'Site-specific value' : engineSettings.yield.basis,
+              yieldBasis: yieldBasisText(yieldPick, region, ei, engineSettings),
               tariffSource: tariffPick.source,
               tariffNote: tariffPick.note,
               annualBillEgp: ei.annualBillEgp > 0 ? ei.annualBillEgp : null,
@@ -320,7 +357,7 @@ function computeFeasibility({ category, engineeringInput = {}, pricing, boqTotal
  * Legacy revisions without keys keep their typed prices so they still recalculate, but those lines
  * are flagged so nobody mistakes them for Price Book prices.
  */
-async function resolveOffGridInput(engineeringInput, country, region) {
+async function resolveOffGridInput(engineeringInput, country, region, { area = null, engineSettings = null } = {}) {
   const ei = { ...engineeringInput };
   const keys = {};
   if (ei.moduleKey) {
@@ -350,15 +387,20 @@ async function resolveOffGridInput(engineeringInput, country, region) {
 
   let installSource = 'manual';
   let installRates = null;
+  let site = null;
   if (usesRatesMatrix(country)) {
-    installRates = ratesMatrix.toEngineCatalogShape(await ratesMatrix.getActiveRatesConfig(country));
+    const shape = ratesMatrix.toEngineCatalogShape(await ratesMatrix.getActiveRatesConfig(country));
+    // Region Management (18 Dec 2026): installation only (Off-Grid has no transport line) - an added
+    // region's "row used today" until its own row is saved.
+    site = siteRates.resolveSiteRates(shape, { region, area, settings: engineSettings });
+    installRates = siteRates.applySiteRates(shape, site);
     installSource = 'rates';
   }
-  return { ei, keys, installRates, installSource };
+  return { ei, keys, installRates, installSource, site };
 }
 
-async function runOffGrid({ engineeringInput, manualOverrides, country, region }) {
-  const { ei, keys, installRates, installSource } = await resolveOffGridInput(engineeringInput, country, region);
+async function runOffGrid({ engineeringInput, manualOverrides, country, region, area = null, engineSettings = null }) {
+  const { ei, keys, installRates, installSource, site } = await resolveOffGridInput(engineeringInput, country, region, { area, engineSettings });
   // Sizing never depends on prices, so a first pass gives the installed kWp the install band needs.
   let result = offGrid.runOffGridDesign({ ...ei, installationRatePerKwp: ei.installationRatePerKwp ?? 0 });
   let installBand = null;
@@ -387,13 +429,14 @@ async function runOffGrid({ engineeringInput, manualOverrides, country, region }
   const boqTotal = lines.reduce((s, l) => s + (l.total || 0), 0);
 
   return {
+    siteRates: siteRates.siteSummary(site),
     engineeringResult: {
       pv: result.pv,
       battery: result.battery,
       inverter: result.inverter,
       load: result.load,
       installedKwp: result.installedKwp,
-      installation: { source: installSource, band: installBand, ratePerKwp: ei.installationRatePerKwp },
+      installation: { source: installSource, band: installBand, ratePerKwp: ei.installationRatePerKwp, ...(site && site.installFrom ? { rowUsedToday: site.installFrom } : {}) },
       batteryLineTotal: lines.find(l => l.component === 'Battery Bank')?.total || 0,
       // The Rev05 workbook's own internal costing (contingency 2% + profit on cost) - reference only;
       // the revision is priced by the standard Commercial pricing stack.
@@ -698,7 +741,7 @@ function annualToDailyYield(annual) {
   return annual > 0 ? Math.round((annual / 365) * 10000) / 10000 : null;
 }
 
-async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, engineSettings = null, projectId = null }) {
+async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Egypt', region = null, area = null, engineSettings = null, projectId = null }) {
   const ei = engineeringInput || {};
   assertHybridInputs(ei);
   const effective = await hybridSizingConfig.getEffectiveConfig(projectId);
@@ -784,7 +827,7 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   const modulesPerString = positiveQty(ei.modulesPerString) ? Math.round(Number(ei.modulesPerString)) : null;
   const strings = pv && modulesPerString ? Math.ceil(pv.qty / modulesPerString) : null;
 
-  const catalog = await buildOnGridCatalog(country, region);
+  const catalog = await buildOnGridCatalog(country, region, { area, engineSettings });
   const auto = [];
   const open = (component, description, unit, flag) => auto.push({ component, description, unit, qty: null, unitPrice: null, total: null, flag, placeholder: true });
   const priced = (src) => (src && src.priceInfo ? linePriceFields(src.priceInfo, src.key) : {});
@@ -891,8 +934,8 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
       else auto.push({ component: 'Installation', description: `Installation labor - Rates matrix: ${region}, band ${iBand}`, unit: 'kWp', qty: pvKwp, unitPrice: iRate, total: round2(pvKwp * iRate) });
       const tBand = onGrid.transportBand(pvKwp);
       const tRate = catalog.TRANSPORT_RATES_BY_REGION[region]?.[tBand - 1];
-      if (tRate == null) open('Transportation', 'Transportation', 'lot', `Region "${region}" is not in the transport Rates matrix - enter it on the BOQ tab.`);
-      else auto.push({ component: 'Transportation', description: `${region} - Rates matrix band ${tBand}`, unit: 'lot', qty: 1, unitPrice: tRate, total: round2(tRate) });
+      if (tRate == null) open('Transportation', 'Transportation', 'lot', catalog.SITE && catalog.SITE.problem ? `${catalog.SITE.problem} Or enter it on the BOQ tab.` : `Region "${region}" is not in the transport Rates matrix - enter it on the BOQ tab.`);
+      else auto.push({ component: 'Transportation', description: `${siteRates.transportDescription(catalog.SITE) || region} - Rates matrix band ${tBand}`, unit: 'lot', qty: 1, unitPrice: tRate, total: round2(tRate) });
     } else {
       open('Installation', 'Installation labor', 'kWp', 'Outside Egypt there is no Rates matrix - enter the installation rate on the BOQ tab.');
       open('Transportation', 'Transportation - quote required outside Egypt', 'lot', 'Outside Egypt there is no Rates matrix - enter the transport cost on the BOQ tab.');
@@ -901,7 +944,8 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
     open('Installation', 'Installation labor', 'lot', 'No PV array: there is no kWp basis for the Rates matrix - enter the installation on the BOQ tab.');
     open('Transportation', 'Transportation', 'lot', 'No PV array: there is no kWp basis for the Rates matrix - enter the transport on the BOQ tab.');
   }
-  const site = ei.siteCrew > 0 && ei.siteDays > 0 ? onGrid.computeSiteCosts({ region, crew: ei.siteCrew, days: ei.siteDays }) : null;
+  const siteIn = siteTravel(ei, catalog.SITE);
+  const site = siteIn ? onGrid.computeSiteCosts({ region, ...siteIn }) : null;
   if (site && site.travel > 0) auto.push({ component: 'Travel & Accommodation', description: `Fares ${site.fares} + hotels ${site.roomNights} room-nights + per diem (crew ${site.crew}, ${site.days} days)`, unit: 'lot', qty: 1, unitPrice: round2(site.travel), total: round2(site.travel), costGroup: 'Site' });
   if (site && site.personnel > 0) auto.push({ component: 'Site Personnel Allowance', description: `${site.crew} crew x ${site.days} days x ${site.rates.allowanceEgpPerPersonDay} EGP`, unit: 'person-day', qty: site.crew * site.days, unitPrice: site.rates.allowanceEgpPerPersonDay, total: round2(site.personnel), costGroup: 'Site' });
 
@@ -935,6 +979,7 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   const batteryV = bat.item.attrs?.voltageV ?? bat.item.n1 ?? null;
   const batteryAh = bat.item.attrs?.capacityAh ?? bat.item.n2 ?? null;
   return {
+    siteRates: siteRates.siteSummary(catalog.SITE),
     engineeringResult: {
       method: 'hybrid-sizing-rules-v1',
       sizingNote: 'The hybrid inverter, lithium battery and PV module MODELS are chosen from the Price Book; their QUANTITIES are sized automatically from the approved Hybrid Sizing and Feasibility Rules (6 Dec 2026, rule-set version 1). The BOQ combines the On-Grid and Off-Grid BOQ items (each common item once); the balance of system is derived from the selections with the existing rules (Price Book, Rates matrix, Pricing Configuration, Off-Grid DC protection rate).',
@@ -993,7 +1038,7 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   };
 }
 
-async function buildBoq({ category, engineeringInput, country: rawCountry, region, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [], projectId = null }) {
+async function buildBoq({ category, engineeringInput, country: rawCountry, region, area = null, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [], projectId = null }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
   const country = canonicalCountry(rawCountry) || rawCountry;
@@ -1008,10 +1053,10 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
     const lines = applySupplierSelections(await priceAcrossEquivalents(withManual, supplierSelections), supplierSelections);
     return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0) };
   };
-  if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, manualOverrides, engineSettings }));
-  if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region }));
+  if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, area, manualOverrides, engineSettings }));
+  if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region, area, engineSettings }));
   if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
-  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, engineSettings, projectId }));
+  if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, area, engineSettings, projectId }));
   // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
   // workbooks (see the implementation plan) - flagged rather than faked.
   throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);
@@ -1059,7 +1104,7 @@ async function verifyAcCableSizing(revision, project) {
   }
   // eslint-disable-next-line global-require
   const settingsNow = dealEngineSettings.engineSettings(await require('./pricingConfigService').getEffectiveConfig(project._id));
-  const catalog = await buildOnGridCatalog(canonicalCountry(project.country) || project.country, project.region);
+  const catalog = await buildOnGridCatalog(canonicalCountry(project.country) || project.country, project.region, { area: project.area || null, engineSettings: settingsNow });
   const redo = er.inverter && er.breaker
     ? onGrid.sizeAcCable({
       inverterRatedKw: er.inverter.ratedKw, acLengthM: ei.acLengthM, overridePricePerM: ei.acPricePerMOverride, catalog,

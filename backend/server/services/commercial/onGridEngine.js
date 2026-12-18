@@ -610,11 +610,13 @@ function transportBand(kWp) {
  * rates per brief section 9, overridable per project). Returns zeros when no crew/days are entered,
  * so a project without site-cost inputs prices exactly as before.
  */
-function computeSiteCosts({ region, crew = 0, days = 0, fareEgp = 1200, hotelEgpPerRoomNight = 1800, perDiemEgp = 250, allowanceEgpPerPersonDay = 300, greaterCairo = 'Cairo - 10th of Ramadan' }) {
+function computeSiteCosts({ region, crew = 0, days = 0, fareEgp = 1200, hotelEgpPerRoomNight = 1800, perDiemEgp = 250, allowanceEgpPerPersonDay = 300, greaterCairo = 'Cairo - 10th of Ramadan', local = null }) {
   const c = Number(crew) || 0;
   const d = Number(days) || 0;
   if (!(c > 0 && d > 0)) return { crew: c, days: d, fares: 0, roomNights: 0, hotels: 0, perDiem: 0, travel: 0, personnel: 0 };
-  const gc = region === greaterCairo;
+  // Region Management (18 Dec 2026): `local` (Cairo and Giza - Cairo rates, no travel) comes from the
+  // region table; without it, the original rule (Greater Cairo only).
+  const gc = local === null || local === undefined ? region === greaterCairo : !!local;
   const fares = gc ? 0 : c * fareEgp;
   const roomNights = gc ? 0 : Math.ceil(c / 2) * d;
   const hotels = roomNights * hotelEgpPerRoomNight;

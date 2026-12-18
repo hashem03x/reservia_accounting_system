@@ -412,7 +412,7 @@ exports.setOptionIncludeInProposal = asyncHandler(async (req, res) => {
 exports.recomputeOption = asyncHandler(async (req, res, next) => {
   const { engineeringInput, applyCurrentConfig } = req.body;
   assertEngineeringInputWriteAllowed(req.commercialRoles, engineeringInput);
-  const current = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category outcome dealNumber country region' });
+  const current = await CommercialRevision.findById(req.params.id).populate({ path: 'project', select: 'category outcome dealNumber country region area' });
   if (!current) return next(new ApiError('Revision not found.', 404));
   if (current.project.outcome === 'Won') {
     throw new ApiError(`Deal ${current.project.dealNumber || ''} is Won - this revision is locked and can no longer be recalculated. Create a new revision for any further change.`, 400);

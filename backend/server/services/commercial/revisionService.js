@@ -294,7 +294,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   let built;
   try {
     built = await pricingConfigService.withConfigScope(config, () => boqService.buildBoq({
-      category: project.category, engineeringInput, country: project.country, region: project.region, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
+      category: project.category, engineeringInput, country: project.country, region: project.region, area: project.area || null, manualOverrides: carriedOverrides(revision?.boqLines, manualOverrides), engineSettings,
       // Manual supplier choices survive every recalculation (and a new revision - createRevision passes
       // the previous revision's), applied per material identity (boqSupplierSelection.js).
       supplierSelections: supplierSelections || selectionsFromLines(revision?.boqLines),
@@ -354,6 +354,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     pricingConfigApplied: applied,
     feasibility: feasibility || null,
     dieselComparison: dieselComparison || null,
+    regionPricing: built.siteRates || null,
     status: 'Calculated',
     ruleVersion: dealEngineSettings.RULE_VERSION,
     engineSettingsApplied: { configVersion: config.version, projectConfigVersion: config.scope?.projectVersion || null, ...engineSettings },
@@ -386,8 +387,8 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
  * Never call this with a real, saved project's data expecting it to persist anything - it doesn't,
  * by design; real deals still go through createRevision/recomputeCurrentRevision above.
  */
-async function calculateDeal({ category, country, region, engineeringInput, pricingOverrides = {}, manualOverrides = {}, supplierSelections = null, manualLines = [], itemPicks = [], userId = null } = {}) {
-  return computeAndSave({ _id: null, category, country, region }, engineeringInput, { manualOverrides, pricingOverrides, userId, revision: null, supplierSelections, manualLines, itemPicks });
+async function calculateDeal({ category, country, region, area = null, engineeringInput, pricingOverrides = {}, manualOverrides = {}, supplierSelections = null, manualLines = [], itemPicks = [], userId = null } = {}) {
+  return computeAndSave({ _id: null, category, country, region, area }, engineeringInput, { manualOverrides, pricingOverrides, userId, revision: null, supplierSelections, manualLines, itemPicks });
 }
 
 async function createRevision(projectId, engineeringInput, opts = {}) {
@@ -417,7 +418,7 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
   const scopedKey = revisionOptions.currentOptionKey();
   const scopedPrev = scopedKey && previousCurrent?.options?.length > 1 ? previousCurrent.options.find(o => o.key === scopedKey) || null : null;
   const base = scopedPrev || previousCurrent;
-  const projectForCalc = scopedPrev?.category && scopedPrev.category !== project.category ? { _id: project._id, category: scopedPrev.category, country: project.country, region: project.region } : project;
+  const projectForCalc = scopedPrev?.category && scopedPrev.category !== project.category ? { _id: project._id, category: scopedPrev.category, country: project.country, region: project.region, area: project.area || null } : project;
   // A new revision keeps the BOQ-tab lines and picked items of the one it supersedes (like supplier choices).
   const computed = await computeAndSave(projectForCalc, engineeringInput, { ...opts, revision: null, supplierSelections: selectionsFromLines(base?.boqLines), manualLines: opts.manualLines || base?.manualLines || null, itemPicks: opts.itemPicks || base?.itemPicks || null });
   computed.approvalBasis = fingerprints(computed);
@@ -525,7 +526,7 @@ async function recomputeCurrentRevision(revisionId, engineeringInput, opts = {})
   const project = await CommercialProject.findById(revision.project);
   // P2: an option view recalculates that option with its OWN category (e.g. Option C as Hybrid).
   const viewed = revision.$locals.optionView ? revisionOptions.getOption(revision, revision.$locals.optionView) : null;
-  const projectForCalc = viewed?.category && viewed.category !== project.category ? { _id: project._id, category: viewed.category, country: project.country, region: project.region } : project;
+  const projectForCalc = viewed?.category && viewed.category !== project.category ? { _id: project._id, category: viewed.category, country: project.country, region: project.region, area: project.area || null } : project;
   const computed = await computeAndSave(projectForCalc, engineeringInput || revision.engineeringInput, { ...opts, revision });
   // The Sales limits judge a PRICING change made by a limited role (BDM, Sales, Technical) - the
   // category addition / discount THIS request sets. A recalculation that sets no pricing lever keeps
@@ -571,7 +572,7 @@ async function recomputeCurrentRevision(revisionId, engineeringInput, opts = {})
 
 /** Loads a current, unlocked (not Won) revision + its project - the shared guard every option action needs. */
 async function editableOptionRevision(revisionId) {
-  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber country region selectedOptionKey' });
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber country region area selectedOptionKey' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
   if (revision.project && revision.project.outcome === 'Won') {
@@ -656,7 +657,7 @@ async function addOptionFromTemplate(revisionId, { template, fromKey = 'A', size
   const picks = (base.itemPicks || []).map(p => (typeof p.toObject === 'function' ? p.toObject() : p)).filter(p => template !== 'equipment' || !EQUIPMENT_PICK.test(p.component || ''));
   // Dry run first: a template that cannot be calculated (e.g. a module missing from the Price Book)
   // adds nothing and resets nothing.
-  const projectLike = { _id: project._id, category, country: project.country, region: project.region };
+  const projectLike = { _id: project._id, category, country: project.country, region: project.region, area: project.area || null };
   await computeAndSave(projectLike, made.ei, { userId, revision: { boqLines: base.boqLines, manualLines: base.manualLines, itemPicks: picks, pricing: base.pricing, pricingConfigApplied: base.pricingConfigApplied, createdBy: null } });
 
   const { option } = await addOption(revisionId, { fromKey, name: name || made.name, userId });
@@ -758,7 +759,7 @@ async function recomputeOption(revisionId, optionKey, engineeringInput, opts = {
   const existing = revisionOptions.getOption(revision, optionKey);
   if (!existing) throw new ApiError(`Option ${optionKey} does not exist on this revision yet - add it first.`, 404);
   const effectiveCategory = existing.category || project.category;
-  const projectLike = { _id: project._id, category: effectiveCategory, country: project.country, region: project.region };
+  const projectLike = { _id: project._id, category: effectiveCategory, country: project.country, region: project.region, area: project.area || null };
   const optionLike = { boqLines: existing.boqLines, manualLines: existing.manualLines, itemPicks: existing.itemPicks, pricing: existing.pricing, pricingConfigApplied: existing.pricingConfigApplied, createdBy: null };
 
   const computed = await computeAndSave(projectLike, engineeringInput ?? existing.engineeringInput, { ...opts, revision: optionLike });
@@ -795,7 +796,7 @@ async function invalidateCurrentRevision(project, reason, { userId = null } = {}
   if (!project.currentRevision) return null;
   const revision = await CommercialRevision.findById(project.currentRevision._id || project.currentRevision);
   if (!revision || !revision.isCurrent) return null;
-  await resetSignedStages(revision, reason, { userId });
+  revision.$locals.resetStages = await resetSignedStages(revision, reason, { userId });
   revision.status = 'Draft';
   revision.invalidatedAt = new Date();
   revision.invalidationReason = reason;
@@ -933,7 +934,7 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
     throw new ApiError('Setting a BOQ line\'s supplier discount is for the MD or the Technical Engineer.', 403);
   }
   if (changes.length > 500) throw new ApiError('Too many lines in one request.', 400);
-  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region area country' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
   if (revision.project && revision.project.outcome === 'Won') {
@@ -1032,7 +1033,7 @@ async function setLinePricing(revisionId, changes, { roles = [], userId = null, 
  */
 async function applyPricingConfig(revisionId, { roles = [], userId = null, userName = null } = {}) {
   if (!(roles || []).includes('md')) throw new ApiError('Re-pricing with the project Pricing Config is for the MD.', 403);
-  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region country' });
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region area country' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
   if (revision.project && revision.project.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
@@ -1115,7 +1116,7 @@ async function applyPricingConfig(revisionId, { roles = [], userId = null, userN
  */
 async function refreshPrices(revisionId, { roles = [], userId = null, userName = null } = {}) {
   if (!canEditCosts(roles)) throw new ApiError('Refresh prices changes the BOQ unit costs - only the Technical Engineer or the MD can do it.', 403);
-  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region' });
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'category outcome dealNumber region area' });
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
   if (revision.project && revision.project.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);

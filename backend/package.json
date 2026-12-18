@@ -62,6 +62,7 @@
     "db:prelaunch-test-cleanup": "node server/scripts/prelaunchTestCleanup.js",
     "smoke-test:prelaunch": "node server/scripts/prelaunchSmokeTest.js",
     "db:normalize-commercial-regions": "node server/scripts/normalizeCommercialRegions.js",
+    "db:migrate-region-management": "node server/scripts/migrateRegionManagement.js",
     "db:inventory-and-backup": "node server/scripts/productionDbInventoryAndBackup.js",
     "db:provision-golive-staff": "node server/scripts/provisionGoLiveStaffAccounts.js",
     "db:provision-golive-staff:apply": "node server/scripts/provisionGoLiveStaffAccounts.js --yes"

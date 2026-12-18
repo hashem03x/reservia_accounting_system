@@ -48,9 +48,11 @@ test('Deal Engine C26: the A3 city table maps a lead location to its Rates regio
   const { engineSettings, regionForPlace } = require('../../services/commercial/dealEngineSettings');
   const { projectHeaderFromLead } = require('../../services/crm/commercialHandoffService');
   const e = engineSettings({});
-  assert.equal(Object.keys(e.cityRegions).length, 31);
+  // Region Management (18 Dec 2026): 31 A3 cities + 9 areas of the added regions (Dahab, El Gouna, ...).
+  assert.equal(Object.keys(e.cityRegions).length, 40);
+  assert.equal(regionForPlace(e, 'Dahab'), 'South Sinai');
   assert.equal(regionForPlace(e, 'Giza'), 'Cairo - 10th of Ramadan');
   assert.equal(projectHeaderFromLead({ name: 'X', segment: 'villa', governorate: 'Giza' }, { cityRegions: e.cityRegions }).region, 'Cairo - 10th of Ramadan');
-  assert.equal(projectHeaderFromLead({ name: 'X', segment: 'villa', governorate: 'Alexandria' }, { cityRegions: e.cityRegions }).region, 'Damanhour - Kafr El Sheikh - Mansoura');
+  assert.equal(projectHeaderFromLead({ name: 'X', segment: 'villa', governorate: 'Alexandria' }, { cityRegions: e.cityRegions }).region, 'Alexandria');
   assert.equal(projectHeaderFromLead({ name: 'X', segment: 'villa', governorate: 'New Valley' }, { cityRegions: e.cityRegions }).region, 'Kharga - Dakhla - Farafra Oases', 'not in A3 -> governorate table');
 });

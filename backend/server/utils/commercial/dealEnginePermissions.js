@@ -462,6 +462,23 @@ function shapeProjectForRole(projectObj, roles) {
       out.editHistory = out.editHistory.map(h => ({ ...h, changes: (h.changes || []).filter(c => !isMoneyKey(c.field || '')) })).filter(h => h.changes.length);
     }
   }
+  // Region Management (18 Dec 2026): a region change's repricing figures follow the same rules as the
+  // revision - selling figures for the pricing roles, costs for the cost roles.
+  if (Array.isArray(out.editHistory)) {
+    const pricing = canSeePricing(roles);
+    const costs = canSeeCosts(roles);
+    out.editHistory = out.editHistory.map(h => {
+      if (!h || !h.repricing || !Array.isArray(h.repricing.options)) return h;
+      const strip = o => {
+        if (!o) return o;
+        const x = { ...o };
+        if (!pricing) { delete x.netExclVat; delete x.grossProfitPct; }
+        if (!costs) { delete x.cogs; delete x.transport; delete x.installation; delete x.travel; }
+        return x;
+      };
+      return { ...h, repricing: { ...h.repricing, options: h.repricing.options.map(o => ({ ...o, before: strip(o.before), after: strip(o.after) })) } };
+    });
+  }
   if (out.currentRevision && typeof out.currentRevision === 'object') {
     out.currentRevision = shapeRevisionForRole(out.currentRevision, roles);
   }

@@ -33,7 +33,10 @@ function resolveRegion(category, governorate) {
   if (category === 'Agriculture Pumping') return null;
   const match = regionForGovernorate(governorate);
   if (!match) throw new ApiError('Choose a valid Egyptian governorate.', 400);
-  return match.region;
+  // Region Management (18 Dec 2026): a governorate moved to an added region keeps the region it was
+  // priced on before - the public estimate has no area, and the added regions' Near / Medium / Far
+  // transport rates are blank until the MD enters them (the Deal Engine itself uses the new regions).
+  return match.previous || match.region;
 }
 
 async function buildOnGridInput(customerInput) {

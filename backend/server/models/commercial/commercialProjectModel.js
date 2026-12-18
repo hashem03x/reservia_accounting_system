@@ -18,6 +18,9 @@ const commercialProjectSchema = new Schema(
     customer: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     country: { type: String, required: true, trim: true },
     region: { type: String, trim: true, default: null },
+    // Region Management (18 Dec 2026): the area within the region (e.g. Dahab in South Sinai) - its
+    // distance from Cairo decides the transport band. Null on projects created before it existed.
+    area: { type: String, trim: true, default: null },
     category: { type: String, required: true, enum: CATEGORIES },
     subCategory: { type: String, trim: true, default: null },
     currency: { type: String, required: true, default: 'EGP' },
@@ -146,6 +149,13 @@ const commercialProjectSchema = new Schema(
           byName: { type: String, default: null },
           changes: [{ field: String, from: Schema.Types.Mixed, to: Schema.Types.Mixed, _id: false }],
           revisionReset: { type: Boolean, default: false },
+          // Region Management (18 Dec 2026): a region/area change is a pricing-impacting event -
+          // 'region' entries carry the reason given, the sign-offs it reset and the repricing result
+          // (services/commercial/projectSiteService.js). Other edits are 'edit' (or unset on older entries).
+          kind: { type: String, enum: ['edit', 'region', null], default: null },
+          reason: { type: String, trim: true, maxlength: 500, default: null },
+          approvalsReset: { type: [String], default: undefined },
+          repricing: { type: Schema.Types.Mixed, default: null },
           _id: false,
         },
       ],

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, NumberInput, Select, TextInput } from "@mantine/core";
+import { Alert, Button, NumberInput, Select, TextInput, Textarea } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
@@ -14,6 +14,7 @@ import {
   CommercialScope,
   EGYPT_REGIONS,
   REGION_REQUIRED_COUNTRIES,
+  RegionDetail,
 } from "@/types/commercial";
 import { categoryLabel } from "../../_shared/categoryLabel";
 import CustomerPicker, { CommercialCustomer } from "../../_shared/CustomerPicker";
@@ -58,6 +59,11 @@ export default function CreateProjectModal({
   const [customer, setCustomer] = useState<CommercialCustomer | null>(null);
   const [country, setCountry] = useState("Egypt");
   const [region, setRegion] = useState("");
+  // Region Management (18 Dec 2026): the area within the region (its distance decides the transport
+  // band), the regions' areas from the API, and the optional reason recorded with a region change.
+  const [area, setArea] = useState("");
+  const [regionDetails, setRegionDetails] = useState<RegionDetail[]>([]);
+  const [changeReason, setChangeReason] = useState("");
   const [category, setCategory] = useState<CommercialCategory | "">("");
   const [scope, setScope] = useState<CommercialScope>("Supply & Installation");
   const [subCategory, setSubCategory] = useState("");
@@ -89,6 +95,8 @@ export default function CreateProjectModal({
       // A legacy free-text region that is not a Rates key is shown blank so the user must pick a valid one.
       const legacy = project.region || "";
       setRegion(REGION_REQUIRED_COUNTRIES.includes(project.country) ? ((EGYPT_REGIONS as readonly string[]).includes(legacy) ? legacy : "") : legacy);
+      setArea(project.area || "");
+      setChangeReason("");
       setCategory(project.category);
       setScope(project.scope);
       setSubCategory(project.subCategory || "");
@@ -100,6 +108,8 @@ export default function CreateProjectModal({
       setCustomer(null);
       setCountry("Egypt");
       setRegion("");
+      setArea("");
+      setChangeReason("");
       setCategory("");
       setScope("Supply & Installation");
       setSubCategory("");
@@ -121,12 +131,23 @@ export default function CreateProjectModal({
     privateRequest({ url: "commercial/projects/project-managers", language })
       .then((res) => setProjectManagers(res.data || []))
       .catch(() => setProjectManagers([]));
+    privateRequest({ url: "commercial/projects/form-options", language })
+      .then((res) => setRegionDetails((res.data?.regionDetails as RegionDetail[]) || []))
+      .catch(() => setRegionDetails([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened]);
   const regionRequired = REGION_REQUIRED_COUNTRIES.includes(country);
   const hasRevision = !!project?.currentRevision;
-  const recalcWarning =
-    editing && hasRevision && (country !== project!.country || (region || null) !== (project!.region || null) || category !== project!.category);
+  const regionChanged = !editing || (region || null) !== (project!.region || null);
+  const siteChanged = editing && (regionChanged || (area || null) !== (project!.area || null));
+  // A region/area change is repriced automatically; a country/category change resets the revision to Draft.
+  const repriceWarning = editing && hasRevision && siteChanged && country === project!.country && category === project!.category;
+  const recalcWarning = editing && hasRevision && (country !== project!.country || category !== project!.category);
+  const areaOptions = regionRequired ? regionDetails.find((d) => d.region === region)?.areas || [] : [];
+  const regionDetail = regionDetails.find((d) => d.region === region) || null;
+  const pickedArea = areaOptions.find((a) => a.name === area) || null;
+  // Required for a new project or a changed region; an existing project without an area may keep it blank.
+  const areaRequired = regionRequired && areaOptions.length > 0 && regionChanged;
   const legacyRegionInvalid = editing && regionRequired && !!project?.region && !(EGYPT_REGIONS as readonly string[]).includes(project.region);
 
   function validate() {
@@ -146,6 +167,7 @@ export default function CreateProjectModal({
             : translate("Estimated capacity, kWp must be above 0 with at most two decimals.", "القدرة التقديرية يجب أن تكون أكبر من صفر بحد أقصى منزلتين عشريتين.");
     }
     if (regionRequired && !region) errs.region = translate("Region is required for Egypt - it decides the installation and transport rates.", "المنطقة مطلوبة لمصر - تحدد أسعار التركيب والنقل.");
+    if (areaRequired && !area) errs.area = translate("Choose the area - its distance from Cairo decides the transport band.", "اختر المنطقة الفرعية - بُعدها عن القاهرة يحدد فئة النقل.");
     setFieldErrors(errs);
     return Object.keys(errs).length === 0;
   }
@@ -153,7 +175,11 @@ export default function CreateProjectModal({
   function handleSubmit() {
     if (!validate()) return;
     handleRequest(language, setLoading, setError, async () => {
-      const data = { name: name.trim(), customer: customer!._id, country, region: region || null, category, scope, subCategory: subCategory || null, tariffBand: tariffBand.trim() || null, voltageLevel: voltageLevel || null, projectManager: projectManager || null };
+      const data = {
+        name: name.trim(), customer: customer!._id, country, region: region || null,
+        ...(regionRequired ? { area: area || null } : {}),
+        ...(siteChanged && changeReason.trim() ? { changeReason: changeReason.trim() } : {}),
+        category, scope, subCategory: subCategory || null, tariffBand: tariffBand.trim() || null, voltageLevel: voltageLevel || null, projectManager: projectManager || null };
       if (editing) {
         const res = await privateRequest({ url: `commercial/projects/${project!._id}`, method: "PATCH", data, language });
         onSaved?.(res.data as CommercialProject);
@@ -196,7 +222,10 @@ export default function CreateProjectModal({
             allowDeselect={false}
             onChange={(v) => {
               const next = v || "Egypt";
-              if (REGION_REQUIRED_COUNTRIES.includes(next) !== REGION_REQUIRED_COUNTRIES.includes(country)) setRegion("");
+              if (REGION_REQUIRED_COUNTRIES.includes(next) !== REGION_REQUIRED_COUNTRIES.includes(country)) {
+                setRegion("");
+                setArea("");
+              }
               setCountry(next);
             }}
           />
@@ -206,15 +235,50 @@ export default function CreateProjectModal({
               placeholder={translate("Select a region", "اختر المنطقة")}
               data={EGYPT_REGIONS as unknown as string[]}
               value={region || null}
-              onChange={(v) => setRegion(v || "")}
+              onChange={(v) => {
+                // Region and area stay in step: a new region clears the area of the old one.
+                if ((v || "") !== region) setArea("");
+                setRegion(v || "");
+              }}
+              searchable
               required
               withAsterisk
               error={fieldErrors.region}
+              data-testid="project-region"
             />
           ) : (
             <TextInput label={translate("Region / Location", "المنطقة / الموقع")} value={region} onChange={(e) => setRegion(e.target.value)} />
           )}
         </div>
+        {regionRequired && region && areaOptions.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              label={translate("Area", "المنطقة الفرعية")}
+              placeholder={translate("Select the area", "اختر المنطقة الفرعية")}
+              data={areaOptions.map((a) => ({ value: a.name, label: a.name }))}
+              value={area || null}
+              onChange={(v) => setArea(v || "")}
+              searchable
+              required={areaRequired}
+              withAsterisk={areaRequired}
+              error={fieldErrors.area}
+              description={!areaRequired && !area ? translate("Not set on this project - choose it to price transport by distance band.", "غير محددة لهذا المشروع - اخترها لتسعير النقل حسب فئة المسافة.") : undefined}
+              data-testid="project-area"
+            />
+            <div className="flex flex-col justify-end pb-1 text-sm" data-testid="project-distance-band">
+              <span className="text-xs text-gray-500">{translate("Transport pricing", "تسعير النقل")}</span>
+              <span className="font-medium">
+                {regionDetail?.transportBasis === "cairo"
+                  ? translate("Cairo rates", "أسعار القاهرة")
+                  : pickedArea && pickedArea.band
+                    ? `${translate("Distance band", "فئة المسافة")}: ${pickedArea.band}${pickedArea.distanceKm != null ? ` (${pickedArea.distanceKm} ${translate("km from Cairo", "كم من القاهرة")})` : ""}`
+                    : regionDetail && regionDetail.bands.length === 1
+                      ? `${translate("Distance band", "فئة المسافة")}: ${regionDetail.bands[0]}`
+                      : translate("Choose the area to see its band", "اختر المنطقة الفرعية لعرض فئتها")}
+              </span>
+            </div>
+          </div>
+        )}
         {legacyRegionInvalid && (
           <Alert color="yellow" variant="light">
             {translate(
@@ -339,11 +403,30 @@ export default function CreateProjectModal({
             </div>
           </div>
         )}
+        {repriceWarning && (
+          <Alert color="orange" variant="light" title={translate("The current revision will be repriced", "سيُعاد تسعير النسخة الحالية")} data-testid="project-region-change-warning">
+            <p className="mb-2">
+              {translate(
+                "Changing the region or area changes the installation rate, the distance-band transport and the yield. The current revision (every option) is repriced automatically for the new site, every sign-off is reset and it must be approved again. The change and the price before and after are recorded in the project history.",
+                "تغيير المنطقة أو المنطقة الفرعية يغيّر سعر التركيب ونقل فئة المسافة والإنتاجية. سيُعاد تسعير النسخة الحالية (كل الخيارات) تلقائياً للموقع الجديد، وتُلغى جميع الموافقات ويجب اعتمادها من جديد. يُسجل التغيير والسعر قبله وبعده في سجل المشروع."
+              )}
+            </p>
+            <Textarea
+              label={translate("Reason for the change (kept in the project history)", "سبب التغيير (يُحفظ في سجل المشروع)")}
+              value={changeReason}
+              onChange={(e) => setChangeReason(e.currentTarget.value)}
+              maxLength={500}
+              autosize
+              minRows={2}
+              data-testid="project-change-reason"
+            />
+          </Alert>
+        )}
         {recalcWarning && (
           <Alert color="orange" variant="light" title={translate("The current revision will be reset to Draft", "سيتم إعادة النسخة الحالية إلى مسودة")}>
             {translate(
-              "Changing the country, region or category changes the installation and transport rates. Every sign-off on the current revision is reset and it must be recalculated on the Engineering Input tab before it can be approved or issued.",
-              "تغيير الدولة أو المنطقة أو الفئة يغيّر أسعار التركيب والنقل. سيتم إلغاء جميع الموافقات على النسخة الحالية ويجب إعادة حسابها من تبويب المدخلات الفنية قبل الموافقة أو الإصدار."
+              "Changing the country or category changes the rates and the engine. Every sign-off on the current revision is reset and it must be recalculated on the Engineering Input tab before it can be approved or issued.",
+              "تغيير الدولة أو الفئة يغيّر الأسعار والمحرك. سيتم إلغاء جميع الموافقات على النسخة الحالية ويجب إعادة حسابها من تبويب المدخلات الفنية قبل الموافقة أو الإصدار."
             )}
           </Alert>
         )}

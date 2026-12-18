@@ -3,6 +3,7 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const pricingConfigService = require('../../services/commercial/pricingConfigService');
 const ratesMatrix = require('../../services/commercial/ratesMatrix');
+const { regionTable } = require('../../services/commercial/dealEngineSettings');
 const { canSeePricing, commercialRolesOf } = require('../../utils/commercial/dealEnginePermissions');
 const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const { ACCOUNT_CODE_SORT, ACCOUNT_CODE_COLLATION } = require('../../utils/accountCodeSort');
@@ -29,7 +30,8 @@ exports.requireManageAccess = (req, res, next) => {
 
 exports.getConfig = asyncHandler(async (req, res) => {
   const config = await pricingConfigService.getActiveConfig();
-  res.status(200).json(apiResponse('Pricing configuration', true, { ...config, canManage: pricingConfigService.canManagePricingConfig(req.user), limits: pricingConfigService.LEVER_MAX }));
+  // Region Management (18 Dec 2026): every region with its areas, distance bands and yield (own / followed / default).
+  res.status(200).json(apiResponse('Pricing configuration', true, { ...config, regions: regionTable(config.engine), canManage: pricingConfigService.canManagePricingConfig(req.user), limits: pricingConfigService.LEVER_MAX }));
 });
 
 // R8: requireManageAccess above is the base "may open the page" gate; a SAVE additionally needs
@@ -64,7 +66,7 @@ exports.loadReferenceRatesMatrix = asyncHandler(async (req, res) => {
  * requireReadAccess / requireManageAccess), the project id validated, an archived project read-only. */
 exports.getProjectConfig = asyncHandler(async (req, res) => {
   const view = await pricingConfigService.getProjectConfigView(req.params.id);
-  res.status(200).json(apiResponse('Project pricing configuration', true, { ...view, canManage: pricingConfigService.canManagePricingConfig(req.user) && !view.project.archived, limits: pricingConfigService.LEVER_MAX }));
+  res.status(200).json(apiResponse('Project pricing configuration', true, { ...view, regions: view.engine ? regionTable(view.engine) : null, canManage: pricingConfigService.canManagePricingConfig(req.user) && !view.project.archived, limits: pricingConfigService.LEVER_MAX }));
 });
 exports.updateProjectConfig = asyncHandler(async (req, res) => {
   const effective = await pricingConfigService.getEffectiveConfig(req.params.id);

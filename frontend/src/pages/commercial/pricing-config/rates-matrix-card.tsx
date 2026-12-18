@@ -15,14 +15,22 @@ import { DataTableContainer, dataTableHeadClassName } from "@/components/ui/data
 // every revision keep their numbers). Backend: services/commercial/ratesMatrix.js.
 
 type Num = number | "";
-type Row = { region: string; install: Num[]; transport: Num[] };
+// Region Management (18 Dec 2026): an original region keeps its own transport row (used until the
+// Near / Medium / Far rates are entered); a region added that day is priced by distance band and has
+// none (`transport: null`); its installation starts from the row it is priced on today.
+type Row = { region: string; install: Num[]; transport: Num[] | null; transportBasis: "cairo" | "distance" | null; legacy: boolean; installSeededFrom: string | null };
+const BANDS = ["Near", "Medium", "Far"] as const;
+type Band = (typeof BANDS)[number];
+const blank5 = (): Num[] => ["", "", "", "", ""];
 type Version = {
   _id: string;
   effectiveDate: string;
   createdAt: string;
   source: "seed" | "reference" | "manual";
   note: string;
-  regions: { region: string; install: number[]; transport: number[] }[];
+  regions: { region: string; install: number[]; transport: number[] | null; transportBasis?: "cairo" | "distance" | null; legacy?: boolean; installSeededFrom?: string | null }[];
+  transportRatesEgpByBand?: Record<Band, number[] | null>;
+  travelFareEgpByBand?: Record<Band, number | null>;
   mountingStructureRatesEgpPerKwp: Record<string, number | null>;
   earthingRateEgpPerKwp: number | null;
   accessoriesRateEgpPerKwp: number | null;
@@ -33,6 +41,7 @@ type View = {
   country: string;
   bands: string[];
   requiredRegions: string[];
+  transportRowRegions?: string[];
   mountingTypes: string[];
   active: Version | null;
   scheduled: Version[];
@@ -55,6 +64,8 @@ export default function RatesMatrixCard({ country = "Egypt" }: { country?: strin
   const [accessories, setAccessories] = useState<Num>("");
   const [dcRoute, setDcRoute] = useState<Num>("");
   const [derating, setDerating] = useState<Num>(0.8);
+  const [bandRates, setBandRates] = useState<Record<Band, Num[]>>({ Near: blank5(), Medium: blank5(), Far: blank5() });
+  const [bandFares, setBandFares] = useState<Record<Band, Num>>({ Near: "", Medium: "", Far: "" });
   const [effective, setEffective] = useState<Date | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -64,7 +75,22 @@ export default function RatesMatrixCard({ country = "Egypt" }: { country?: strin
     const a = v.active || v.scheduled[0] || null;
     const byRegion = Object.fromEntries((a?.regions || []).map((r) => [r.region, r]));
     // Every required region gets a row; a region with no stored rates starts blank (never zero).
-    setRows(v.requiredRegions.map((region) => ({ region, install: byRegion[region]?.install ?? ["", "", "", "", ""], transport: byRegion[region]?.transport ?? ["", "", "", "", ""] })));
+    const needsRow = (region: string) => !v.transportRowRegions || v.transportRowRegions.includes(region);
+    setRows(
+      v.requiredRegions.map((region) => {
+        const r = byRegion[region];
+        return {
+          region,
+          install: r?.install?.length ? r.install : blank5(),
+          transport: needsRow(region) ? (r?.transport?.length ? r.transport : blank5()) : null,
+          transportBasis: r?.transportBasis ?? null,
+          legacy: r?.legacy ?? needsRow(region),
+          installSeededFrom: r?.installSeededFrom ?? null,
+        };
+      }),
+    );
+    setBandRates(Object.fromEntries(BANDS.map((b) => [b, a?.transportRatesEgpByBand?.[b] ?? blank5()])) as Record<Band, Num[]>);
+    setBandFares(Object.fromEntries(BANDS.map((b) => [b, a?.travelFareEgpByBand?.[b] ?? ""])) as Record<Band, Num>);
     setMounting(Object.fromEntries(v.mountingTypes.map((k) => [k, a?.mountingStructureRatesEgpPerKwp?.[k] ?? ""])));
     setEarthing(a?.earthingRateEgpPerKwp ?? "");
     setAccessories(a?.accessoriesRateEgpPerKwp ?? "");
@@ -118,7 +144,10 @@ export default function RatesMatrixCard({ country = "Egypt" }: { country?: strin
           language,
           data: {
             country,
-            regions: rows,
+            regions: rows.map((r) => ({ region: r.region, install: r.install, transport: r.transport ?? [] })),
+            // Blank bands stay blank (not set yet) - the server refuses a partly filled band.
+            transportRatesEgpByBand: Object.fromEntries(BANDS.map((b) => [b, bandRates[b].every((x) => x === "") ? null : bandRates[b]])),
+            travelFareEgpByBand: Object.fromEntries(BANDS.map((b) => [b, bandFares[b] === "" ? null : bandFares[b]])),
             mountingStructureRatesEgpPerKwp: mounting,
             earthingRateEgpPerKwp: earthing,
             accessoriesRateEgpPerKwp: accessories,
@@ -135,7 +164,9 @@ export default function RatesMatrixCard({ country = "Egypt" }: { country?: strin
   if (!view) return null;
   const dis = !view.canManage || busy;
   const setCell = (i: number, k: "install" | "transport", b: number, v: Num) =>
-    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: r[k].map((x, n) => (n === b ? v : x)) } : r)));
+    setRows((rs) => rs.map((r, j) => (j === i && r[k] ? { ...r, [k]: (r[k] as Num[]).map((x, n) => (n === b ? v : x)) } : r)));
+  const setBandCell = (band: Band, b: number, v: Num) => setBandRates((p) => ({ ...p, [band]: p[band].map((x, n) => (n === b ? v : x)) }));
+  const bandsMissing = BANDS.filter((b) => bandRates[b].every((x) => x === ""));
 
   return (
     <SectionCard title={`${translate("Rates Matrix", "مصفوفة الأسعار")} - ${view.country}`}>
@@ -191,21 +222,83 @@ export default function RatesMatrixCard({ country = "Egypt" }: { country?: strin
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {rows.map((r, i) => (
-                    <Table.Tr key={r.region}>
-                      <Table.Td className="whitespace-nowrap">{r.region}</Table.Td>
-                      {r[k].map((v, b) => (
+                  {rows.map((r, i) => {
+                    const cells = r[k];
+                    return (
+                      <Table.Tr key={r.region}>
+                        <Table.Td className="whitespace-nowrap">
+                          {r.region}
+                          {k === "install" && r.installSeededFrom && (
+                            <span className="block text-xs text-ink-muted">{translate(`Prefilled from ${r.installSeededFrom} (the row used today)`, `مأخوذة من ${r.installSeededFrom} (الصف المستخدم حالياً)`)}</span>
+                          )}
+                          {k === "transport" && r.legacy && r.transportBasis === "distance" && (
+                            <span className="block text-xs text-ink-muted">{translate("Used until the distance-band rates are entered", "تُستخدم حتى إدخال أسعار فئات المسافة")}</span>
+                          )}
+                        </Table.Td>
+                        {cells ? (
+                          cells.map((v, b) => (
+                            <Table.Td key={b}>
+                              <NumberInput size="xs" min={0} hideControls value={v} onChange={(x) => setCell(i, k, b, x === "" ? "" : Number(x))} disabled={dis} aria-label={`${r.region} ${k} ${view.bands[b]}`} data-testid={`rm-${k}-${i}-${b}`} />
+                            </Table.Td>
+                          ))
+                        ) : (
+                          <Table.Td colSpan={view.bands.length} className="text-xs text-ink-muted" data-testid={`rm-transport-band-${i}`}>
+                            {translate("Priced by distance band (below)", "يُسعّر حسب فئة المسافة (أدناه)")}
+                          </Table.Td>
+                        )}
+                      </Table.Tr>
+                    );
+                  })}
+                </Table.Tbody>
+              </Table>
+            </DataTableContainer>
+          </div>
+        ))}
+
+        {view.country === "Egypt" && (
+          <div className="flex flex-col gap-2" data-testid="rm-distance-bands">
+            <h4 className="text-sm font-semibold text-ink">{translate("Transport by distance band from Cairo (EGP per project)", "النقل حسب فئة المسافة من القاهرة (جنيه لكل مشروع)")}</h4>
+            <p className="text-xs text-ink-muted">
+              {translate(
+                "Near: up to 150 km. Medium: above 150 up to 400 km. Far: above 400 km (limits in Regions & Yield). Every region priced by distance uses its area's band, so a new area needs no new rates. Cairo and Giza use the Cairo row. A band left blank is not set: the original regions keep their own row above until it is entered, and the regions added on 18 Dec 2026 cannot be calculated until then.",
+                "قريبة: حتى 150 كم. متوسطة: أكثر من 150 حتى 400 كم. بعيدة: أكثر من 400 كم. كل منطقة تُسعّر بالمسافة تستخدم فئة منطقتها الفرعية، فلا تحتاج منطقة جديدة إلى أسعار جديدة. القاهرة والجيزة تستخدمان صف القاهرة. الفئة الفارغة غير محددة: تحتفظ المناطق الأصلية بصفها أعلاه حتى إدخالها، ولا يمكن حساب المناطق المضافة حتى ذلك الحين.",
+              )}
+            </p>
+            {bandsMissing.length > 0 && (
+              <Alert color="yellow" variant="light" p="xs" data-testid="rm-bands-missing">
+                {translate(`Not entered yet: ${bandsMissing.join(", ")}.`, `لم تُدخل بعد: ${bandsMissing.join("، ")}.`)}
+              </Alert>
+            )}
+            <DataTableContainer>
+              <Table className="min-w-[960px] text-sm" verticalSpacing="xs">
+                <Table.Thead className={dataTableHeadClassName}>
+                  <Table.Tr>
+                    <Table.Th>{translate("Band", "الفئة")}</Table.Th>
+                    {view.bands.map((b) => (
+                      <Table.Th key={b}>{b}</Table.Th>
+                    ))}
+                    <Table.Th>{translate("Travel fare per person (EGP)", "تذكرة السفر للفرد (جنيه)")}</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {BANDS.map((band) => (
+                    <Table.Tr key={band}>
+                      <Table.Td className="whitespace-nowrap font-medium">{band}</Table.Td>
+                      {bandRates[band].map((v, b) => (
                         <Table.Td key={b}>
-                          <NumberInput size="xs" min={0} hideControls value={v} onChange={(x) => setCell(i, k, b, x === "" ? "" : Number(x))} disabled={dis} aria-label={`${r.region} ${k} ${view.bands[b]}`} data-testid={`rm-${k}-${i}-${b}`} />
+                          <NumberInput size="xs" min={0} hideControls value={v} placeholder={translate("not set", "غير محدد")} onChange={(x) => setBandCell(band, b, x === "" ? "" : Number(x))} disabled={dis} aria-label={`${band} transport ${view.bands[b]}`} data-testid={`rm-band-${band}-${b}`} />
                         </Table.Td>
                       ))}
+                      <Table.Td>
+                        <NumberInput size="xs" min={0} hideControls value={bandFares[band]} placeholder={translate("project value", "قيمة المشروع")} onChange={(x) => setBandFares((p) => ({ ...p, [band]: x === "" ? "" : Number(x) }))} disabled={dis} aria-label={`${band} travel fare`} data-testid={`rm-fare-${band}`} />
+                      </Table.Td>
                     </Table.Tr>
                   ))}
                 </Table.Tbody>
               </Table>
             </DataTableContainer>
           </div>
-        ))}
+        )}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {view.mountingTypes.map((t) => (

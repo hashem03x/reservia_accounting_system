@@ -13,6 +13,22 @@ const ratesConfigSchema = new Schema(
     // <=15, >15-30, >30-50, >50-100, >100 kWp - the Rates Matrix's own header labels).
     installRatesEgpPerKwpByRegion: { type: [[Number]], required: true },
     transportRatesEgpByRegion: { type: [[Number]], required: true },
+    // Region Management (18 Dec 2026): transport by DISTANCE BAND from Cairo, 5 size-band values each
+    // (same size bands as above). Empty until the MD enters them (MD decision: no rates are derived
+    // from the per-region rows). A band with rates prices every distance-based region in it; until
+    // then an original region keeps its own row above and an added region cannot be calculated.
+    transportRatesEgpByBand: {
+      Near: { type: [Number], default: undefined },
+      Medium: { type: [Number], default: undefined },
+      Far: { type: [Number], default: undefined },
+    },
+    // Travel fare per crew member (EGP) by distance band, for the site travel line. Blank = the
+    // project's own fare (or the 1,200 default) as before.
+    travelFareEgpByBand: {
+      Near: { type: Number, default: null },
+      Medium: { type: Number, default: null },
+      Far: { type: Number, default: null },
+    },
     mountingStructureRatesEgpPerKwp: {
       Rooftop: { type: Number, required: true },
       'Ground Mounted': { type: Number, required: true },

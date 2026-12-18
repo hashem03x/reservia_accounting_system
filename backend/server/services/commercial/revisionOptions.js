@@ -30,6 +30,8 @@ const OPTION_FIELDS = [
   'boqTotal', 'supplierSummary', 'pricing', 'pricingConfigApplied', 'feasibility', 'dieselComparison', 'mdRequired',
   // Developer Note Rev 01, M4: each option's own O&M section choice (e.g. only option C "with 3-year O&M").
   'omSection',
+  // Region Management (18 Dec 2026): the site pricing (region, area, distance band, rate sources) it was calculated with.
+  'regionPricing',
 ];
 // The fields written between the top level and an option (the revision has no top-level `category`).
 const MIRRORED_FIELDS = OPTION_FIELDS.filter(f => f !== 'category');

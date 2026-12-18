@@ -22,16 +22,20 @@ test('projectHeaderFromLead: with no override, the admin-configured city table s
 });
 
 test('projectHeaderFromLead: with no override and no city table entry, falls back to the built-in nearest-governorate mapping (unchanged behaviour)', () => {
-  const lead = { name: 'Ahmed Samir', segment: 'villa', governorate: 'Alexandria' };
+  // Region Management (18 Dec 2026): Alexandria has its own region now; North Sinai still maps to the nearest one.
+  const lead = { name: 'Ahmed Samir', segment: 'villa', governorate: 'North Sinai' };
   const header = projectHeaderFromLead(lead, { cityRegions: null });
-  assert.equal(header.region, 'Damanhour - Kafr El Sheikh - Mansoura');
+  assert.equal(header.region, 'Sharqia - Ismailia');
   assert.match(header.regionNote, /nearest Rates region/);
+  const alex = projectHeaderFromLead({ name: 'Ahmed Samir', segment: 'villa', governorate: 'Alexandria' }, { cityRegions: null });
+  assert.equal(alex.region, 'Alexandria');
+  assert.doesNotMatch(alex.regionNote, /nearest/);
 });
 
 test('projectHeaderFromLead: an empty-string regionOverride (never set, just the schema default) is ignored, not treated as a real choice', () => {
   const lead = { name: 'Ahmed Samir', segment: 'villa', governorate: 'Alexandria', regionOverride: null };
   const header = projectHeaderFromLead(lead, { cityRegions: null });
-  assert.equal(header.region, 'Damanhour - Kafr El Sheikh - Mansoura');
+  assert.equal(header.region, 'Alexandria');
 });
 
 test('projectHeaderFromLead: a lead with no governorate and no override still throws the original, actionable error', () => {

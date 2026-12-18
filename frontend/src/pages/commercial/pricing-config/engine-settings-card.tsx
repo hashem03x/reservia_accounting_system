@@ -1,23 +1,11 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, NumberInput, Select, Table, Textarea } from "@mantine/core";
+import { Alert, Button, NumberInput, Select, Textarea } from "@mantine/core";
 import errorMessage from "@/utils/helpers/error-message";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import SectionCard from "@/components/ui/section-card";
 import { DealEngineSettings } from "@/types/commercial";
 import PctInput, { toPct } from "../_shared/PctInput";
-
-// The eight Rates matrix regions (backend utils/commercial/regions.js EGYPT_REGIONS).
-const REGIONS = [
-  "Cairo - 10th of Ramadan",
-  "Sharqia - Ismailia",
-  "Banha - Tanta - Menoufia",
-  "Damanhour - Kafr El Sheikh - Mansoura",
-  "Fayoum - Beni Suef",
-  "Minya - Sohag - Assiut",
-  "Qena - Luxor - Aswan",
-  "Kharga - Dakhla - Farafra Oases",
-];
 
 type Num = number | "";
 
@@ -41,7 +29,6 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
   const [accessories, setAccessories] = useState<Num>(engine.accessoriesRateEgpPerKwp ?? "");
   const [yieldDefault, setYieldDefault] = useState<Num>(engine.yield.defaultKwhPerKwp);
   const [quickYield, setQuickYield] = useState<Num>(engine.yield.quickEstimateKwhPerKwp ?? 1951);
-  const [byRegion, setByRegion] = useState<Record<string, Num>>(() => Object.fromEntries(REGIONS.map((r) => [r, engine.yield.byRegion?.[r] ?? ""])));
   const [discountRate, setDiscountRate] = useState(toPct(engine.discountRate));
   const [replacementYear, setReplacementYear] = useState<Num>(engine.inverterReplacementYear);
   const [tpFirst, setTpFirst] = useState(toPct(engine.twoPhaseEscalation.first));
@@ -78,7 +65,7 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
           engine: {
             mc4: { rule: mc4Rule, unitPriceEgp: mc4Price === "" ? 0 : mc4Price },
             accessoriesRateEgpPerKwp: accessories === "" ? null : accessories,
-            yield: { defaultKwhPerKwp: yieldDefault, ...(quickYield === "" ? {} : { quickEstimateKwhPerKwp: quickYield }), byRegion: Object.fromEntries(Object.entries(byRegion).map(([r, v]) => [r, v === "" ? null : v])) },
+            yield: { defaultKwhPerKwp: yieldDefault, ...(quickYield === "" ? {} : { quickEstimateKwhPerKwp: quickYield }) },
             discountRate: discountRate / 100,
             inverterReplacementYear: replacementYear,
             twoPhaseEscalation: { first: tpFirst / 100, years: tpYears, then: tpThen / 100 },
@@ -189,41 +176,25 @@ export default function EngineSettingsCard({ engine, canManage, onSaved, endpoin
         </div>
 
         <div>
-          <h4 className="mb-1 text-sm font-semibold">{translate("Deal Engine design and feasibility yield by region (C4), kWh/kWp/yr", "إنتاجية التصميم ودراسة الجدوى في محرك الصفقات حسب المنطقة")}</h4>
+          <h4 className="mb-1 text-sm font-semibold">{translate("Deal Engine design and feasibility yield (C4), kWh/kWp/yr", "إنتاجية التصميم ودراسة الجدوى في محرك الصفقات حسب المنطقة")}</h4>
           <p className="mb-2 text-xs text-gray-500">
             {translate(
-              "Used for the yearly generation, payback and feasibility of every proposal, and (divided by 365) for hybrid PV sizing. A region without its own value uses the default. A revision can still override it with a site value and its source. The quick-estimate yield below is separate.",
+              "Used for the yearly generation, payback and feasibility of every proposal, and (divided by 365) for hybrid PV sizing - from the project's region (Regions & yield below), else this default. A revision can still override it with a site value and its source. The quick-estimate yield below is separate.",
               "تُستخدم للإنتاج السنوي وفترة الاسترداد ودراسة الجدوى في كل عرض، و(مقسومة على 365) لتحديد حجم الألواح في الأنظمة الهجينة. المنطقة بدون قيمة خاصة تستخدم القيمة الافتراضية. ويمكن لكل نسخة استخدام قيمة خاصة بالموقع مع ذكر مصدرها. إنتاجية التقدير السريع أدناه منفصلة.",
             )}
           </p>
-          <div className="overflow-x-auto">
-            <Table verticalSpacing={4} fz="sm" miw={420}>
-              <Table.Tbody>
-                <Table.Tr>
-                  <Table.Td className="font-medium">{translate("Default (any region)", "الافتراضي (أي منطقة)")}</Table.Td>
-                  <Table.Td>
-                    <NumberInput size="xs" value={yieldDefault} onChange={(v) => setYieldDefault(v === "" ? "" : Number(v))} min={800} max={2600} disabled={dis} />
-                  </Table.Td>
-                </Table.Tr>
-                {REGIONS.map((r) => (
-                  <Table.Tr key={r}>
-                    <Table.Td>{r}</Table.Td>
-                    <Table.Td>
-                      <NumberInput
-                        size="xs"
-                        placeholder={String(yieldDefault || "")}
-                        value={byRegion[r]}
-                        onChange={(v) => setByRegion((p) => ({ ...p, [r]: v === "" ? "" : Number(v) }))}
-                        min={800}
-                        max={2600}
-                        disabled={dis}
-                      />
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </div>
+          <NumberInput
+            size="xs"
+            maw={420}
+            label={translate("Egypt default (a region without its own yield)", "القيمة الافتراضية لمصر (لمنطقة بدون إنتاجية خاصة)")}
+            description={translate("Each region's own yield is set in Regions & yield below.", "تُحدد إنتاجية كل منطقة في المناطق والإنتاجية أدناه.")}
+            value={yieldDefault}
+            onChange={(v) => setYieldDefault(v === "" ? "" : Number(v))}
+            min={800}
+            max={2600}
+            disabled={dis}
+            data-testid="engine-default-yield"
+          />
           <NumberInput
             mt="sm"
             size="xs"

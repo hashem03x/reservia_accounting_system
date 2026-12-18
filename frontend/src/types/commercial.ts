@@ -78,7 +78,11 @@ export type ApprovalWorkflowView = {
   timeline: { at: string; kind: "revision" | "approval"; revisionNumber: number | null; text?: string; stage?: string; stageLabel?: string; action?: string; byName?: string | null; byRole?: string | null; note?: string; workflowBefore?: string | null; workflowAfter?: string | null }[];
 };
 
-/** The 8 Egyptian Rates matrix regions (QA B2) - mirrors backend utils/commercial/regions.js. */
+/**
+ * The Egyptian Rates matrix regions - mirrors backend utils/commercial/regions.js EGYPT_REGIONS: the
+ * original eight (QA B2) and the eight added alongside them on 18 Dec 2026 (Region Management). The
+ * project form reads the areas and distance bands from GET /commercial/projects/form-options.
+ */
 export const EGYPT_REGIONS = [
   "Cairo - 10th of Ramadan",
   "Sharqia - Ismailia",
@@ -88,7 +92,52 @@ export const EGYPT_REGIONS = [
   "Minya - Sohag - Assiut",
   "Qena - Luxor - Aswan",
   "Kharga - Dakhla - Farafra Oases",
+  "Giza",
+  "Cairo-Alexandria Desert Road",
+  "Alexandria",
+  "North Coast",
+  "Suez",
+  "Port Said - Damietta",
+  "Red Sea",
+  "South Sinai",
 ] as const;
+
+/** Region Management (18 Dec 2026): a region's areas with their road distance from Cairo and band. */
+export type DistanceBand = "Near" | "Medium" | "Far";
+export type RegionArea = { name: string; distanceKm: number | null; band?: DistanceBand | "Cairo" | null };
+export type RegionDetail = { region: string; transportBasis: "cairo" | "distance"; bands: string[]; areas: RegionArea[] };
+/** The Pricing Config "Regions & Yield" row (backend dealEngineSettings.regionTable). */
+export type RegionTableRow = RegionDetail & {
+  installFrom: string | null;
+  yieldFrom: string | null;
+  areasCustomised: boolean;
+  yield: { own: number | null; effective: number; source: "region" | "default"; followsRegion: string | null; updatedAt: string | null };
+};
+/** The site pricing a revision / option was calculated with (backend siteRates.siteSummary). */
+export type RegionPricing = {
+  region: string;
+  area: string | null;
+  distanceKm: number | null;
+  band: DistanceBand | null;
+  transportBasis: "cairo" | "distance";
+  transportSource: "cairo" | "band" | "region" | null;
+  installSource: "region" | "row-used-today" | null;
+  installFrom: string | null;
+  travelFareEgp: number | null;
+  note: string | null;
+};
+/** A region change's before/after figures for one option (selling figures / costs only for the roles that see them). */
+export type RepricingFigures = { netExclVat?: number | null; cogs?: number | null; grossProfitPct?: number | null; installation?: number | null; transport?: number | null; travel?: number | null; band: DistanceBand | null; transportSource: string | null; yieldKwhPerKwp: number | null };
+export type ProjectEditHistoryEntry = {
+  at: string;
+  byName: string | null;
+  changes: { field: string; from: unknown; to: unknown }[];
+  revisionReset: boolean;
+  kind?: "edit" | "region" | null;
+  reason?: string | null;
+  approvalsReset?: string[];
+  repricing?: { status: "pending" | "repriced" | "failed" | "skipped"; revisionNumber?: number | null; error?: string; reason?: string; options?: { key: string | null; name: string | null; before: RepricingFigures | null; after: RepricingFigures | null }[] } | null;
+};
 export const REGION_REQUIRED_COUNTRIES = ["Egypt"];
 export const COMMERCIAL_COUNTRIES = ["Egypt", "Saudi Arabia", "United Arab Emirates", "South Africa", "Europe", "Other Country"];
 
@@ -134,6 +183,8 @@ export type PricingConfig = {
   updatedAt: string;
   canManage?: boolean;
   engine?: DealEngineSettings;
+  /** Region Management (18 Dec 2026): the Regions & Yield table (backend dealEngineSettings.regionTable). */
+  regions?: RegionTableRow[] | null;
   proposal?: Record<string, unknown>;
   erpCostAccountCodes: ErpCostAccountCodes;
   // D10: per-person limits (blank = none).
@@ -157,7 +208,10 @@ export type DealEngineSettings = {
   mc4: { rule: "strings" | "modulePairs"; unitPriceEgp: number };
   accessoriesRateEgpPerKwp: number | null;
   dcAcRatio: { min: number; max: number; flagBelow: number; flagAbove: number };
-  yield: { defaultKwhPerKwp: number; byRegion: Record<string, number>; basis: string; quickEstimateKwhPerKwp?: number };
+  yield: { defaultKwhPerKwp: number; byRegion: Record<string, number>; byRegionUpdatedAt?: Record<string, string>; basis: string; quickEstimateKwhPerKwp?: number };
+  // Region Management (18 Dec 2026): the MD's own area lists per region, and the band limits (km).
+  regionAreas?: Record<string, { name: string; distanceKm: number }[]>;
+  distanceBands?: { nearMaxKm: number; mediumMaxKm: number };
   discountRate: number;
   inverterReplacementYear: number;
   twoPhaseEscalation: { first: number; years: number; then: number };
@@ -464,6 +518,8 @@ export type CommercialRevision = {
   // Deal Engine C11 / C24.
   ruleVersion?: string | null;
   engineSettingsApplied?: Record<string, unknown> | null;
+  // Region Management (18 Dec 2026): the region, area, distance band and rate sources it was calculated with.
+  regionPricing?: RegionPricing | null;
   priceChangedSinceCalculation?: boolean;
   priceChangedItems?: string[];
   boqLines: BoqLine[];
@@ -511,6 +567,8 @@ export type CommercialProject = {
   customer: { _id: string; name: string; email?: string; phone?: string; customerNumber?: string };
   country: string;
   region: string | null;
+  /** Region Management (18 Dec 2026): the area within the region (its distance decides the transport band). */
+  area?: string | null;
   tariffBand?: string | null;
   voltageLevel?: "LV" | "MV" | "HV" | null;
   category: CommercialCategory;
@@ -562,7 +620,7 @@ export type CommercialProject = {
   // DE-CR-OPT-01 (14 Dec 2026): the option the customer accepted - null until recorded, required
   // before Won whenever the current revision holds more than one option.
   selectedOptionKey?: "A" | "B" | "C" | null;
-  editHistory?: { at: string; byName: string | null; changes: { field: string; from: unknown; to: unknown }[]; revisionReset: boolean }[];
+  editHistory?: ProjectEditHistoryEntry[];
 };
 
 export type CommercialSyncEvent = {

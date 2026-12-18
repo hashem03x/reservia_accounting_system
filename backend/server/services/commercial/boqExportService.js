@@ -135,7 +135,7 @@ async function loadExport(revisionId, roles) {
   if (!mongoose.isValidObjectId(revisionId)) throw new ApiError('Invalid revision id.', 400);
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles))) throw new ApiError('You do not have access to the BOQ on this deal.', 403);
   const revision = await CommercialRevision.findById(revisionId)
-    .populate({ path: 'project', select: 'projectCode name dealNumber category subCategory country region currency customer', populate: { path: 'customer', select: 'name' } })
+    .populate({ path: 'project', select: 'projectCode name dealNumber category subCategory country region area currency customer', populate: { path: 'customer', select: 'name' } })
     .lean();
   if (!revision) throw new ApiError('Revision not found.', 404);
   if (!revision.boqLines?.length) throw new ApiError('This revision has no BOQ lines to export yet - calculate it first.', 400);

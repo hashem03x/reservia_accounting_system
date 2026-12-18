@@ -9,6 +9,7 @@ import { outlineIcons } from "@/components/icons";
 import { approverName, displayStatus, statusColor, stageMetaFor } from "../../../_shared/approvalStages";
 import { perKwpBasis, ruleVersionLabel } from "../../../_shared/ruleVersion";
 import usePricingAccess from "../../../_shared/usePricingAccess";
+import ProjectHistoryCard from "./project-history-card";
 
 export default function OverviewTab({
   project,
@@ -23,7 +24,7 @@ export default function OverviewTab({
   const { translate } = useLanguage();
   // Pricing confidentiality: price rows are not rendered at all for roles that may not see them
   // (the API does not send the values either) - never an empty "-" that hints a hidden figure.
-  const { canSeePricing: showMoney } = usePricingAccess();
+  const { canSeePricing: showMoney, canSeeCosts: showCosts } = usePricingAccess();
   const { systems } = useSystemAccess();
   const hasCrm = !!systems?.CRM;
 
@@ -49,6 +50,17 @@ export default function OverviewTab({
         <Row label={translate("Customer", "العميل")} value={project.customer?.name} />
         <Row label={translate("Country", "الدولة")} value={project.country} />
         <Row label={translate("Region (Rates matrix)", "المنطقة (جدول الأسعار)")} value={project.region} />
+        {project.area && <Row label={translate("Area", "المنطقة الفرعية")} value={project.area} />}
+        {revision?.regionPricing && (
+          <Row
+            label={translate("Transport pricing", "تسعير النقل")}
+            value={
+              revision.regionPricing.transportBasis === "cairo"
+                ? translate("Cairo rates", "أسعار القاهرة")
+                : [revision.regionPricing.band ? `${revision.regionPricing.band} band` : null, revision.regionPricing.distanceKm != null ? `${revision.regionPricing.distanceKm} km` : null].filter(Boolean).join(" - ") || translate("Region's own row", "صف المنطقة")
+            }
+          />
+        )}
         {project.regionNote && <p className="py-1 text-xs text-amber-700">{project.regionNote}</p>}
         <Row label={translate("Scope", "النطاق")} value={project.scope} />
         <Row
@@ -185,6 +197,11 @@ export default function OverviewTab({
           </>
         )}
       </SectionCard>
+
+      {/* Region Management (18 Dec 2026): the saved project history, region changes flagged as pricing-impacting. */}
+      <div className="lg:col-span-2">
+        <ProjectHistoryCard history={project.editHistory || []} showMoney={showMoney} showCosts={showCosts} />
+      </div>
     </div>
   );
 }

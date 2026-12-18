@@ -1,7 +1,7 @@
 'use strict';
 
 const ApiError = require('../../utils/apiError');
-const { EGYPT_REGIONS } = require('../../utils/commercial/regions');
+const { EGYPT_REGIONS, regionDefinition, regionAreas, distanceBand, DEFAULT_BAND_LIMITS } = require('../../utils/commercial/regions');
 const { OM_DEFAULTS, validateOm } = require('../../utils/commercial/omPolicy');
 const { CATEGORIES } = require('../../utils/commercial/constants');
 
@@ -38,6 +38,10 @@ const ENGINE_DEFAULTS = Object.freeze({
   yield: {
     defaultKwhPerKwp: 1734,
     byRegion: { 'Cairo - 10th of Ramadan': 1734 },
+    // Region Management (18 Dec 2026): when each region's own yield was last changed (ISO date),
+    // shown in Pricing Config -> Regions & Yield. A region without a value of its own uses the region
+    // it follows (Giza follows Cairo) or `defaultKwhPerKwp`.
+    byRegionUpdatedAt: {},
     basis: 'Cairo reference value (NREL ATB 2024 Class 1; measured Helwan system 1,725 to 1,734 kWh/kWp); site-specific simulation on request',
     // Developer Note Rev 01 L3, MD decision 17 Dec 2026: the ONE yield behind the quick size estimates -
     // the CRM lead size helper (utils/crm/leadSize.js) and the public website calculator (served in the
@@ -56,9 +60,21 @@ const ENGINE_DEFAULTS = Object.freeze({
   fxRatesEgp: { USD: null, EUR: null, CNY: null },
   // C26 - attachment A3: 31 Egyptian cities to the 8 Rates matrix regions, used (before the built-in
   // governorate table) to map a CRM lead's location to its Deal Engine region. Editable data.
+  // Region Management (18 Dec 2026): the cities of the regions added that day map to them (Dahab to
+  // South Sinai). A production table already saved by the MD keeps its own values until it is edited
+  // (or scripts/migrateRegionManagement.js is run with approval).
   cityRegions: {
     "10th of Ramadan City": "Cairo - 10th of Ramadan",
-    "Alexandria": "Damanhour - Kafr El Sheikh - Mansoura",
+    "6th of October": "Giza",
+    "Ain Sokhna": "Suez",
+    "Alexandria": "Alexandria",
+    "Borg El Arab": "Alexandria",
+    "Dahab": "South Sinai",
+    "El Alamein": "North Coast",
+    "El Gouna": "Red Sea",
+    "Nubaria": "Cairo-Alexandria Desert Road",
+    "Sheikh Zayed": "Giza",
+    "Wadi El Natrun": "Cairo-Alexandria Desert Road",
     "Assiut": "Minya - Sohag - Assiut",
     "Aswan": "Qena - Luxor - Aswan",
     "Banha": "Banha - Tanta - Menoufia",
@@ -66,29 +82,36 @@ const ENGINE_DEFAULTS = Object.freeze({
     "Cairo": "Cairo - 10th of Ramadan",
     "Dakhla": "Kharga - Dakhla - Farafra Oases",
     "Damanhour": "Damanhour - Kafr El Sheikh - Mansoura",
-    "Damietta": "Damanhour - Kafr El Sheikh - Mansoura",
+    "Damietta": "Port Said - Damietta",
     "Fayoum": "Fayoum - Beni Suef",
     "Giza": "Cairo - 10th of Ramadan",
-    "Hurghada": "Qena - Luxor - Aswan",
+    "Hurghada": "Red Sea",
     "Ismailia": "Sharqia - Ismailia",
     "Kafr El Sheikh": "Damanhour - Kafr El Sheikh - Mansoura",
     "Kharga": "Kharga - Dakhla - Farafra Oases",
     "Luxor": "Qena - Luxor - Aswan",
     "Mansoura": "Damanhour - Kafr El Sheikh - Mansoura",
-    "Marsa Alam": "Qena - Luxor - Aswan",
-    "Matrouh": "Damanhour - Kafr El Sheikh - Mansoura",
+    "Marsa Alam": "Red Sea",
+    "Matrouh": "North Coast",
     "Minya": "Minya - Sohag - Assiut",
     "New Cairo": "Cairo - 10th of Ramadan",
     "Obour": "Cairo - 10th of Ramadan",
-    "Port Said": "Sharqia - Ismailia",
+    "Port Said": "Port Said - Damietta",
     "Qena": "Qena - Luxor - Aswan",
-    "Sadat City": "Banha - Tanta - Menoufia",
-    "Sharm El Sheikh": "Qena - Luxor - Aswan",
+    "Sadat City": "Cairo-Alexandria Desert Road",
+    "Sharm El Sheikh": "South Sinai",
     "Sohag": "Minya - Sohag - Assiut",
-    "Suez": "Sharqia - Ismailia",
+    "Suez": "Suez",
     "Tanta": "Banha - Tanta - Menoufia",
     "Zagazig": "Sharqia - Ismailia"
   },
+  // Region Management (18 Dec 2026): each region's areas and their road distance from Cairo, as the MD
+  // edits them ({ region: [{ name, distanceKm }] }). A region not listed uses its built-in areas
+  // (utils/commercial/regions.js REGION_DEFINITIONS). The distance decides the transport band.
+  regionAreas: {},
+  // The transport distance bands: Near up to and including nearMaxKm, Medium up to and including
+  // mediumMaxKm, Far above.
+  distanceBands: { ...DEFAULT_BAND_LIMITS },
   // Developer Note Rev 01, Part A (DE-CR-OM-01): the O&M price policy - tier rates, minimum fees,
   // scope by tier, O&M markup levers (null = the EPC levers until the MD sets them), escalation (null
   // = MD decision pending). See utils/commercial/omPolicy.js.
@@ -171,13 +194,16 @@ const PROPOSAL_DEFAULTS = Object.freeze({
 const clone = v => JSON.parse(JSON.stringify(v));
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 
+// Keyed tables a stored config REPLACES rather than merges (their keys are data, not settings).
+const REPLACED_KEYS = ['byRegion', 'byRegionUpdatedAt', 'cityRegions', 'byCategory', 'regionAreas'];
+
 /** Deep-merges stored settings over the defaults (unknown keys are dropped). */
 function mergeDefaults(defaults, stored) {
   const out = clone(defaults);
   if (!isObj(stored)) return out;
   for (const k of Object.keys(out)) {
     if (stored[k] === undefined) continue;
-    if (isObj(out[k]) && isObj(stored[k]) && k !== 'byRegion' && k !== 'cityRegions' && k !== 'byCategory') out[k] = mergeDefaults(out[k], stored[k]);
+    if (isObj(out[k]) && isObj(stored[k]) && !REPLACED_KEYS.includes(k)) out[k] = mergeDefaults(out[k], stored[k]);
     else out[k] = clone(stored[k]);
   }
   return out;
@@ -241,13 +267,20 @@ function validateEngine(patch, current) {
     if (patch.yield.basis !== undefined) next.yield.basis = text(patch.yield.basis, 300);
     if (patch.yield.quickEstimateKwhPerKwp !== undefined) next.yield.quickEstimateKwhPerKwp = num('Quick-estimate yield', patch.yield.quickEstimateKwhPerKwp, 800, 2600);
     if (isObj(patch.yield.byRegion)) {
-      const byRegion = {};
+      // Region Management (18 Dec 2026): per-region update - only the regions in the patch change (a
+      // blank clears that region's own value), so editing one region never touches another.
+      const byRegion = { ...(current.yield.byRegion || {}) };
+      const updatedAt = { ...(current.yield.byRegionUpdatedAt || {}) };
+      const now = new Date().toISOString();
       for (const [region, v] of Object.entries(patch.yield.byRegion)) {
         if (!EGYPT_REGIONS.includes(region)) throw new ApiError(`Unknown Rates region "${region}".`, 400);
-        if (v === null || v === '') continue;
-        byRegion[region] = num(`Specific yield for ${region}`, v, 800, 2600);
+        const before = byRegion[region] ?? null;
+        if (v === null || v === '') delete byRegion[region];
+        else byRegion[region] = num(`Specific yield for ${region}`, v, 800, 2600);
+        if ((byRegion[region] ?? null) !== before) updatedAt[region] = now;
       }
       next.yield.byRegion = byRegion;
+      next.yield.byRegionUpdatedAt = updatedAt;
     }
   }
   if (patch.discountRate !== undefined) next.discountRate = num('Discount rate', patch.discountRate, 0, 1);
@@ -269,6 +302,15 @@ function validateEngine(patch, current) {
     }
     next.cityRegions = table;
   }
+  if (patch.distanceBands !== undefined) {
+    if (!isObj(patch.distanceBands)) throw new ApiError('Distance bands must give the Near and Medium limits in km.', 400);
+    const b = { ...DEFAULT_BAND_LIMITS, ...(current.distanceBands || {}) };
+    if (patch.distanceBands.nearMaxKm !== undefined) b.nearMaxKm = num('Near band limit (km)', patch.distanceBands.nearMaxKm, 1, 2000);
+    if (patch.distanceBands.mediumMaxKm !== undefined) b.mediumMaxKm = num('Medium band limit (km)', patch.distanceBands.mediumMaxKm, 1, 3000);
+    if (!(b.nearMaxKm < b.mediumMaxKm)) throw new ApiError('The Near limit must be below the Medium limit.', 400);
+    next.distanceBands = b;
+  }
+  if (patch.regionAreas !== undefined) next.regionAreas = validateRegionAreas(patch.regionAreas, current);
   if (patch.om !== undefined) next.om = validateOm(patch.om, current.om);
   if (patch.optionTemplates !== undefined) next.optionTemplates = validateOptionTemplates(patch.optionTemplates, current.optionTemplates || ENGINE_DEFAULTS.optionTemplates);
   if (patch.twoPhaseEscalation) {
@@ -352,13 +394,82 @@ function validateProposal(patch, current) {
   return next;
 }
 
-/** C4: the specific yield a revision uses - a per-site override wins, else the region's configured value, else the Egypt default. */
+/**
+ * Region Management (18 Dec 2026): a patch of region areas { region: [{ name, distanceKm }] | null }.
+ * Only the regions in the patch change; null or [] returns a region to its built-in areas. An area
+ * name may appear once across ALL regions (no duplicate areas), and every area needs its distance.
+ */
+function validateRegionAreas(patch, current) {
+  if (!isObj(patch)) throw new ApiError('Region areas must be given per region.', 400);
+  const next = clone(current.regionAreas || {});
+  for (const [region, list] of Object.entries(patch)) {
+    if (!EGYPT_REGIONS.includes(region)) throw new ApiError(`Unknown Rates region "${region}".`, 400);
+    if (list === null || (Array.isArray(list) && !list.length)) { delete next[region]; continue; }
+    if (!Array.isArray(list)) throw new ApiError(`${region}: the areas must be a list.`, 400);
+    if (list.length > 30) throw new ApiError(`${region}: at most 30 areas.`, 400);
+    const seen = new Set();
+    next[region] = list.map(a => {
+      const name = text(a && a.name, 80).replace(/\s+/g, ' ');
+      if (!name) throw new ApiError(`${region}: every area needs a name.`, 400);
+      if (seen.has(name.toLowerCase())) throw new ApiError(`${region}: "${name}" is listed twice.`, 400);
+      seen.add(name.toLowerCase());
+      if (a.distanceKm === null || a.distanceKm === undefined || a.distanceKm === '') throw new ApiError(`${region} - ${name}: enter the road distance from Cairo (km).`, 400);
+      return { name, distanceKm: Math.round(num(`${region} - ${name}: distance from Cairo (km)`, a.distanceKm, 0, 3000) * 10) / 10 };
+    });
+  }
+  // No area may belong to two regions (the old Sharqia-Ismailia grouping held Dahab - QA 18 Dec 2026).
+  const owner = new Map();
+  for (const region of EGYPT_REGIONS) {
+    for (const a of regionAreas(region, { regionAreas: next })) {
+      const k = a.name.toLowerCase();
+      if (owner.has(k) && owner.get(k) !== region) throw new ApiError(`"${a.name}" is an area of both ${owner.get(k)} and ${region} - an area belongs to one region.`, 400);
+      owner.set(k, region);
+    }
+  }
+  return next;
+}
+
+/**
+ * C4: the specific yield a revision uses - a per-site override wins, else the region's own configured
+ * value, else the region it follows (Giza follows Cairo), else the Egypt default.
+ */
 function resolveYield(settings, region, override) {
-  if (typeof override === 'number' && override > 0) return { kwhPerKwp: override, source: 'site', regionDefault: regionYield(settings, region) };
-  return { kwhPerKwp: regionYield(settings, region), source: settings.yield.byRegion?.[region] ? 'region' : 'default', regionDefault: regionYield(settings, region) };
+  const pick = regionYieldPick(settings, region);
+  if (typeof override === 'number' && override > 0) return { kwhPerKwp: override, source: 'site', regionDefault: pick.kwhPerKwp };
+  return { kwhPerKwp: pick.kwhPerKwp, source: pick.source, followsRegion: pick.followsRegion || null, regionDefault: pick.kwhPerKwp };
+}
+function regionYieldPick(settings, region) {
+  const by = (settings.yield && settings.yield.byRegion) || {};
+  if (region && by[region]) return { kwhPerKwp: by[region], source: 'region' };
+  const from = regionDefinition(region)?.yieldFrom;
+  if (from && by[from]) return { kwhPerKwp: by[from], source: 'region', followsRegion: from };
+  return { kwhPerKwp: settings.yield.defaultKwhPerKwp, source: 'default' };
 }
 function regionYield(settings, region) {
-  return settings.yield.byRegion?.[region] || settings.yield.defaultKwhPerKwp;
+  return regionYieldPick(settings, region).kwhPerKwp;
+}
+
+/**
+ * Region Management (18 Dec 2026): the Pricing Config "Regions & Yield" table - every region with
+ * its areas, distances, bands, its yield (own, followed or default) and when it was last changed.
+ */
+function regionTable(settings) {
+  const limits = { ...DEFAULT_BAND_LIMITS, ...(settings.distanceBands || {}) };
+  return EGYPT_REGIONS.map(region => {
+    const def = regionDefinition(region);
+    const areas = regionAreas(region, settings).map(a => ({ ...a, band: def.transportBasis === 'cairo' ? 'Cairo' : distanceBand(a.distanceKm, limits) }));
+    const y = regionYieldPick(settings, region);
+    return {
+      region,
+      transportBasis: def.transportBasis,
+      installFrom: def.installFrom || null,
+      yieldFrom: def.yieldFrom || null,
+      areas,
+      areasCustomised: !!(settings.regionAreas && settings.regionAreas[region]),
+      bands: [...new Set(areas.map(a => a.band).filter(Boolean))],
+      yield: { own: settings.yield.byRegion?.[region] ?? null, effective: y.kwhPerKwp, source: y.source, followsRegion: y.followsRegion || null, updatedAt: settings.yield.byRegionUpdatedAt?.[region] || null },
+    };
+  });
 }
 
 /** C26: the Rates region for a city or governorate name from the configured table (case-insensitive). */
@@ -382,4 +493,6 @@ module.exports = {
   validateProposal,
   resolveYield,
   regionYield,
+  regionTable,
+  validateRegionAreas,
 };

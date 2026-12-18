@@ -141,11 +141,16 @@ maybeTest('reference matrix: managers only, once; then Egypt calculates and crea
   const load = await api('POST', '/api/v1/commercial/pricing-config/rates-matrix/reference', { user: t.md, body: { country: 'Egypt' } });
   assert.equal(load.status, 201, JSON.stringify(load.body));
   assert.equal(load.body.data.source, 'reference');
-  assert.equal(load.body.data.regions.length, 8);
+  // Region Management (18 Dec 2026): the workbook's 8 rows are stored; the page also lists the 8 added
+  // regions, their installation prefilled from the row they are priced on today.
+  assert.equal(load.body.data.regions.length, 16);
+  assert.equal(load.body.data.regions.filter(r => r.legacy).length, 8);
+  assert.equal(load.body.data.regions.find(r => r.region === 'Alexandria').installSeededFrom, 'Damanhour - Kafr El Sheikh - Mansoura');
   assert.equal((await api('POST', '/api/v1/commercial/pricing-config/rates-matrix/reference', { user: t.md, body: { country: 'Egypt' } })).status, 409, 'never loaded twice');
   // Same values as the seed script (one definition).
   const { referenceMatrix } = require('../../services/commercial/ratesMatrix');
   const stored = await RatesConfig.findOne({ country: 'Egypt' }).lean();
+  assert.equal(stored.regions.length, 8, 'only the workbook rows are stored');
   assert.deepEqual(stored.installRatesEgpPerKwpByRegion, referenceMatrix().installRatesEgpPerKwpByRegion);
 
   const p = (await project(t.md)).body.data.project;

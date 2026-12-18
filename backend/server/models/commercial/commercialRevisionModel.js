@@ -253,6 +253,9 @@ const optionSchema = new Schema(
     engineeringResult: { type: Schema.Types.Mixed, default: {} },
     ruleVersion: { type: String, default: null },
     engineSettingsApplied: { type: Schema.Types.Mixed, default: null },
+    // Region Management (18 Dec 2026): region, area, distance, band and where the installation and
+    // transport rates came from (services/commercial/siteRates.js#siteSummary).
+    regionPricing: { type: Schema.Types.Mixed, default: null },
     priceChangedSinceCalculation: { type: Boolean, default: false },
     priceChangedItems: { type: [String], default: [] },
     boqLines: { type: [boqLineSchema], default: [] },
@@ -329,6 +332,9 @@ const commercialRevisionSchema = new Schema(
     // figure is on INSTALLED kWp and is labelled so.
     ruleVersion: { type: String, default: null },
     engineSettingsApplied: { type: Schema.Types.Mixed, default: null },
+    // Region Management (18 Dec 2026): region, area, distance, band and where the installation and
+    // transport rates came from (services/commercial/siteRates.js#siteSummary).
+    regionPricing: { type: Schema.Types.Mixed, default: null },
     // Deal Engine C24: set when a confirmed supplier price upload changed an item this revision uses.
     priceChangedSinceCalculation: { type: Boolean, default: false },
     priceChangedItems: { type: [String], default: [] },

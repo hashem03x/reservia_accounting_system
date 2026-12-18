@@ -25,6 +25,7 @@ import EngineSettingsCard from "./engine-settings-card";
 import OmPolicyCard, { OmPolicySettings } from "./om-policy-card";
 import OptionTemplatesCard, { OptionTemplatesSettings } from "./option-templates-card";
 import RatesMatrixCard from "./rates-matrix-card";
+import RegionsYieldCard from "./regions-yield-card";
 import ProposalTextCard, { ProposalSettings } from "./proposal-text-card";
 
 const ERP_COST_LEVERS: { key: keyof ErpCostAccountCodes; en: string; ar: string }[] = [
@@ -547,6 +548,12 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
         <div className="mt-4">
           <ScopeSection prefix="engine" />
           <EngineSettingsCard key={`${config.version}-${config.scope?.projectVersion ?? 0}`} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} />
+        </div>
+      )}
+      {/* Region Management (18 Dec 2026): every region's areas, distance band and own yield. */}
+      {config.engine && config.regions && (
+        <div className="mt-4">
+          <RegionsYieldCard key={`rg-${config.version}-${config.scope?.projectVersion ?? 0}`} regions={config.regions} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} areasEditable={!project} />
         </div>
       )}
       {/* Developer Note Rev 01, Part A: the O&M price policy - global only (O&M contracts price from the global configuration). */}

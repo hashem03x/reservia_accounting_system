@@ -1,6 +1,6 @@
 const RatesConfig = require('../../models/commercial/ratesConfigModel');
 const ApiError = require('../../utils/apiError');
-const { canonicalRegion, canonicalCountry, EGYPT_REGIONS, RATES_MATRIX_COUNTRIES } = require('../../utils/commercial/regions');
+const { canonicalRegion, canonicalCountry, EGYPT_REGIONS, LEGACY_REGIONS, REGION_DEFINITIONS, DISTANCE_BANDS, RATES_MATRIX_COUNTRIES } = require('../../utils/commercial/regions');
 const onGridCatalog = require('./catalogData/onGridCatalog');
 
 // Reservia Commercial - Mongo-backed Rates Matrix lookup, feeding onGridEngine.js's
@@ -50,21 +50,52 @@ async function getActiveRatesConfig(rawCountry, { at = new Date() } = {}) {
 function toEngineCatalogShape(ratesConfig) {
   const installRatesByRegion = {};
   const transportRatesByRegion = {};
+  const installSeededFrom = {};
   ratesConfig.regions.forEach((region, i) => {
     const key = canonicalRegion(region) || region;
     installRatesByRegion[key] = ratesConfig.installRatesEgpPerKwpByRegion[i];
-    transportRatesByRegion[key] = ratesConfig.transportRatesEgpByRegion[i];
+    const t = ratesConfig.transportRatesEgpByRegion[i];
+    if (Array.isArray(t) && t.length === BANDS) transportRatesByRegion[key] = t;
   });
+  // Region Management (18 Dec 2026): a region added that day with no installation row in this
+  // version uses the row its locations were priced on before (REGION_DEFINITIONS.installFrom).
+  for (const [region, def] of Object.entries(REGION_DEFINITIONS)) {
+    if (!installRatesByRegion[region] && def.installFrom && installRatesByRegion[def.installFrom]) {
+      installRatesByRegion[region] = installRatesByRegion[def.installFrom];
+      installSeededFrom[region] = def.installFrom;
+    }
+  }
   return {
     EGYPT_REGIONS: ratesConfig.regions.map(r => canonicalRegion(r) || r),
     INSTALL_RATES_BY_REGION: installRatesByRegion,
+    INSTALL_SEEDED_FROM: installSeededFrom,
     TRANSPORT_RATES_BY_REGION: transportRatesByRegion,
+    TRANSPORT_RATES_BY_BAND: bandRows(ratesConfig.transportRatesEgpByBand),
+    TRAVEL_FARE_BY_BAND: bandFares(ratesConfig.travelFareEgpByBand),
     MOUNTING_STRUCTURE_RATES: Object.fromEntries(ratesConfig.mountingStructureRatesEgpPerKwp instanceof Map ? ratesConfig.mountingStructureRatesEgpPerKwp : Object.entries(ratesConfig.mountingStructureRatesEgpPerKwp)),
     EARTHING_RATE_EGP_PER_KWP: ratesConfig.earthingRateEgpPerKwp ?? null,
     ACCESSORIES_RATE_EGP_PER_KWP: ratesConfig.accessoriesRateEgpPerKwp ?? null,
     DC_CABLE_ROUTE_M_PER_KWP: ratesConfig.dcCableRouteMPerKwp ?? null,
     AC_CABLE_DERATING_FACTOR: ratesConfig.acCableDeratingFactor ?? null,
   };
+}
+
+/** The complete band rows of a stored version ({ Near: [5 values] ... }; an incomplete band is left out). */
+function bandRows(stored) {
+  const out = {};
+  for (const b of DISTANCE_BANDS) {
+    const row = stored && stored[b];
+    if (Array.isArray(row) && row.length === BANDS && row.every(v => typeof v === 'number' && Number.isFinite(v))) out[b] = [...row];
+  }
+  return out;
+}
+function bandFares(stored) {
+  const out = {};
+  for (const b of DISTANCE_BANDS) {
+    const v = stored && stored[b];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[b] = v;
+  }
+  return out;
 }
 
 /** Installation EGP/kWp for a region + size band (1-5) - used by the Off-Grid engine (QA U7). Throws on an unknown region. */
@@ -96,6 +127,29 @@ function referenceMatrix(country = 'Egypt', effectiveDate = new Date('2026-11-04
 
 /* ---------- management (Pricing Config page) ---------- */
 
+/**
+ * One row per Egyptian region for the page: the stored rows, plus (Region Management, 18 Dec 2026) a
+ * row for every region added that day that this version does not hold yet - its installation
+ * prefilled from the row it is priced on today (`installSeededFrom`), no transport row (it is priced
+ * by distance band).
+ */
+function matrixRows(doc) {
+  const rows = doc.regions.map((r, i) => {
+    const region = canonicalRegion(r) || r;
+    const t = doc.transportRatesEgpByRegion[i];
+    return { region, install: doc.installRatesEgpPerKwpByRegion[i] || [], transport: Array.isArray(t) && t.length ? t : null, transportBasis: REGION_DEFINITIONS[region]?.transportBasis || null, legacy: LEGACY_REGIONS.includes(region), installSeededFrom: null };
+  });
+  if (doc.country === 'Egypt') {
+    for (const region of EGYPT_REGIONS) {
+      if (rows.some(r => r.region === region)) continue;
+      const from = REGION_DEFINITIONS[region]?.installFrom;
+      const src = rows.find(r => r.region === from);
+      rows.push({ region, install: src ? [...src.install] : [], transport: null, transportBasis: REGION_DEFINITIONS[region]?.transportBasis || null, legacy: false, installSeededFrom: src ? from : null });
+    }
+  }
+  return rows;
+}
+
 /** A stored version as the Pricing Config page shows it: one row per region. */
 function shapeVersion(doc) {
   if (!doc) return null;
@@ -108,7 +162,9 @@ function shapeVersion(doc) {
     createdBy: doc.createdBy ? { _id: String(doc.createdBy._id || doc.createdBy), name: doc.createdBy.name || null } : null,
     source: doc.source || 'seed',
     note: doc.note || '',
-    regions: doc.regions.map((r, i) => ({ region: canonicalRegion(r) || r, install: doc.installRatesEgpPerKwpByRegion[i] || [], transport: doc.transportRatesEgpByRegion[i] || [] })),
+    regions: matrixRows(doc),
+    transportRatesEgpByBand: Object.fromEntries(DISTANCE_BANDS.map(b => [b, bandRows(doc.transportRatesEgpByBand)[b] || null])),
+    travelFareEgpByBand: Object.fromEntries(DISTANCE_BANDS.map(b => [b, bandFares(doc.travelFareEgpByBand)[b] ?? null])),
     mountingStructureRatesEgpPerKwp: Object.fromEntries(MOUNTING.map(k => [k, mounting[k] ?? null])),
     earthingRateEgpPerKwp: doc.earthingRateEgpPerKwp ?? null,
     accessoriesRateEgpPerKwp: doc.accessoriesRateEgpPerKwp ?? null,
@@ -127,6 +183,10 @@ async function getMatrixView(rawCountry) {
     country,
     bands: ['<= 15 kWp', '> 15 - 30 kWp', '> 30 - 50 kWp', '> 50 - 100 kWp', '> 100 kWp'],
     requiredRegions: country === 'Egypt' ? EGYPT_REGIONS : [],
+    // Region Management (18 Dec 2026): regions that still need their own transport row (the original
+    // ones, priced by their row until the band rates are entered) and the distance bands.
+    transportRowRegions: country === 'Egypt' ? LEGACY_REGIONS : [],
+    distanceBands: DISTANCE_BANDS,
     mountingTypes: MOUNTING,
     active: shapeVersion(active),
     scheduled: all.filter(d => new Date(d.effectiveDate) > now).map(shapeVersion),
@@ -158,15 +218,31 @@ function validateMatrix(country, body) {
     if (seen.has(region)) throw new ApiError(`Region "${region}" is listed twice.`, 400);
     seen.add(region);
     const ins = Array.isArray(row.install) ? row.install : [];
-    const tra = Array.isArray(row.transport) ? row.transport : [];
-    if (ins.length !== BANDS || tra.length !== BANDS) throw new ApiError(`${region}: enter all ${BANDS} installation and ${BANDS} transport values.`, 400);
+    const tra = Array.isArray(row.transport) ? row.transport.filter(v => v !== null && v !== '' && v !== undefined) : [];
+    // Region Management (18 Dec 2026): an original region keeps its own transport row; a region added
+    // that day is priced by distance band and has none (a row sent for it is ignored).
+    const needsTransportRow = country !== 'Egypt' || LEGACY_REGIONS.includes(region);
+    if (ins.length !== BANDS) throw new ApiError(`${region}: enter all ${BANDS} installation values.`, 400);
+    if (needsTransportRow && tra.length !== BANDS) throw new ApiError(`${region}: enter all ${BANDS} installation and ${BANDS} transport values.`, 400);
     regions.push(region);
     install.push(ins.map((v, i) => num(v, `${region} installation, band ${i + 1} (EGP/kWp)`)));
-    transport.push(tra.map((v, i) => num(v, `${region} transport, band ${i + 1} (EGP)`)));
+    transport.push(needsTransportRow ? tra.map((v, i) => num(v, `${region} transport, band ${i + 1} (EGP)`)) : []);
   });
   if (country === 'Egypt') {
-    const missing = EGYPT_REGIONS.filter(r => !seen.has(r));
+    // The original regions are required; an added region left out uses its "row used today".
+    const missing = LEGACY_REGIONS.filter(r => !seen.has(r));
     if (missing.length) throw new ApiError(`Rates are missing for: ${missing.join('; ')}.`, 400);
+  }
+  // Near / Medium / Far: each band all five values or blank (blank = not set yet, never zero).
+  const byBand = {};
+  const fares = {};
+  for (const b of DISTANCE_BANDS) {
+    const rowIn = body.transportRatesEgpByBand && body.transportRatesEgpByBand[b];
+    const vals = Array.isArray(rowIn) ? rowIn.filter(v => v !== null && v !== '' && v !== undefined) : [];
+    if (vals.length && vals.length !== BANDS) throw new ApiError(`${b} band transport: enter all ${BANDS} values or leave the band blank.`, 400);
+    if (vals.length) byBand[b] = vals.map((v, i) => num(v, `${b} band transport, size band ${i + 1} (EGP)`));
+    const fare = body.travelFareEgpByBand && body.travelFareEgpByBand[b];
+    fares[b] = fare === null || fare === undefined || fare === '' ? null : num(fare, `${b} band travel fare per person (EGP)`, { max: 1e6 });
   }
   const m = body.mountingStructureRatesEgpPerKwp || {};
   const mounting = Object.fromEntries(MOUNTING.map(k => [k, num(m[k], `Mounting structure - ${k} (EGP/kWp)`)]));
@@ -185,6 +261,8 @@ function validateMatrix(country, body) {
     accessoriesRateEgpPerKwp: num(body.accessoriesRateEgpPerKwp, 'Accessories rate (EGP/kWp)'),
     dcCableRouteMPerKwp: num(body.dcCableRouteMPerKwp, 'DC cable route allowance (m/kWp)', { min: 0.1, max: 1000 }),
     acCableDeratingFactor: num(body.acCableDeratingFactor ?? 0.8, 'AC cable derating factor', { min: 0.1, max: 1 }),
+    transportRatesEgpByBand: byBand,
+    travelFareEgpByBand: fares,
     effectiveDate,
     note: typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '',
   };
