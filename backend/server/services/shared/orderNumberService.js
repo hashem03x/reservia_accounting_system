@@ -72,6 +72,7 @@ async function getNextRequisitionCode(session) {
 }
 
 module.exports = {
+  getNextOrderNumber,
   getNextSalesOrderCode,
   getNextPurchaseOrderCode,
   getNextRequisitionCode,

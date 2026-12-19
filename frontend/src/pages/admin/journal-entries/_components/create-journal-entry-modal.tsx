@@ -17,6 +17,9 @@ import resources from "@/utils/constants/resources";
 import { fetchRateForDate } from "@/hooks/useCurrencies";
 import { Currency } from "@/types/currency";
 import { BASE_CURRENCY_CODE, formatRate, inverseRate, isValidRate, toBaseAmount } from "@/utils/helpers/currency-math";
+import useWorkflowForm from "@/components/global/workflow/use-workflow-form";
+import WorkflowFormActions from "@/components/global/workflow/workflow-form-actions";
+import { WorkflowDocument } from "@/types/workflow";
 
 type ProjectOption = { _id: string; projectNumber: string };
 type PartyOption = { number: number; name: string };
@@ -32,15 +35,19 @@ const emptyLine: JournalLineInput = {
   description: "",
 };
 
+// `workflowDocument`: edits an entry that is still in its approval workflow (not recorded yet).
 export default function CreateJournalEntryModal({
   opened,
   close,
   onCreated,
+  workflowDocument = null,
 }: {
   opened: boolean;
   close: () => void;
   onCreated: (entry: JournalEntry) => void;
+  workflowDocument?: WorkflowDocument | null;
 }) {
+  const saved = workflowDocument?.data;
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
 
@@ -53,18 +60,18 @@ export default function CreateJournalEntryModal({
   const canCreateGeneral = useHasPermission(resources.journalEntries, "createGeneral");
   // Project or G&A (General & Administrative) - no preselected value: the user always chooses, and
   // the choice is stored on the entry as `classification` (never inferred from a missing project).
-  const [entryKind, setEntryKind] = useState<"" | "project" | "ga">("");
+  const [entryKind, setEntryKind] = useState<"" | "project" | "ga">(saved?.classification || "");
 
-  const [date, setDate] = useState("");
-  const [description, setDescription] = useState("");
-  const [reference, setReference] = useState("");
-  const [entryProject, setEntryProject] = useState("");
-  const [lines, setLines] = useState<JournalLineInput[]>([{ ...emptyLine }, { ...emptyLine }]);
+  const [date, setDate] = useState<string>(saved?.date ? String(saved.date).slice(0, 10) : "");
+  const [description, setDescription] = useState<string>(saved?.description || "");
+  const [reference, setReference] = useState<string>(saved?.reference || "");
+  const [entryProject, setEntryProject] = useState<string>(saved?.project || "");
+  const [lines, setLines] = useState<JournalLineInput[]>(saved?.lines?.length ? saved.lines.map((l: Partial<JournalLineInput>) => ({ ...emptyLine, ...l })) : [{ ...emptyLine }, { ...emptyLine }]);
   // Transaction currency (Currency Manager). Line amounts are entered in this currency; the backend
   // converts them to EGP with the applied rate (1 EGP = rate units) and stores both.
   const [currencies, setCurrencies] = useState<Currency[]>([]);
-  const [currencyCode, setCurrencyCode] = useState(BASE_CURRENCY_CODE);
-  const [rate, setRate] = useState<number | string>(1);
+  const [currencyCode, setCurrencyCode] = useState<string>(saved?.currency || BASE_CURRENCY_CODE);
+  const [rate, setRate] = useState<number | string>(saved?.exchangeRate ?? 1);
   const [rateNote, setRateNote] = useState<{ effectiveDate: string | null; isFallback: boolean } | null>(null);
   const [rateLoading, setRateLoading] = useState(false);
   // Optional PDFs, uploaded right after the entry is created (they never change the entry).
@@ -118,6 +125,11 @@ export default function CreateJournalEntryModal({
     setRateNote(null);
     if (!isForeign) {
       setRate(1);
+      return;
+    }
+    // A workflow document keeps the rate saved for its own currency and date.
+    if (saved?.exchangeRate && currencyCode === saved.currency && date === (saved.date ? String(saved.date).slice(0, 10) : "")) {
+      setRate(saved.exchangeRate);
       return;
     }
     let cancelled = false;
@@ -195,30 +207,47 @@ export default function CreateJournalEntryModal({
       ? translate("G&A", "عمومية وإدارية")
       : projects.find((p) => p._id === entryProject)?.projectNumber || "";
 
+  const payload = () => ({
+    date: date || undefined,
+    description,
+    reference,
+    classification: entryKind,
+    project: entryKind === "ga" ? undefined : entryProject,
+    currency: currencyCode,
+    exchangeRate: isForeign ? numericRate : undefined,
+    lines: lines.map((l) => ({
+      ...l,
+      subAccount: l.subAccount || undefined,
+      project: entryKind === "ga" ? undefined : entryProject || undefined,
+      partyType: l.partyNumber != null ? l.partyType : undefined,
+      partyNumber: l.partyNumber ?? undefined,
+    })),
+  });
+  const workflow = useWorkflowForm({
+    module: "journalEntry",
+    document: workflowDocument,
+    build: payload,
+    files: attachmentFiles,
+    validate: () =>
+      (!entryKind || (entryKind === "project" && !entryProject) ? translate("Choose a project or G&A.", "اختر مشروعًا أو عمومية وإدارية.") : "") ||
+      (lines.some((l) => !l.account) ? translate("Every line needs an account.", "كل بند يحتاج إلى حساب.") : "") ||
+      (missingHeader ? translate("Enter a description (or a reference).", "أدخل وصفاً (أو مرجعاً).") : "") ||
+      (missingDescription ? translate("Every line needs a description.", "كل بند يحتاج إلى وصف.") : "") ||
+      (missingSubAccount ? translate("Customer and vendor accounts need their Sub Account.", "حسابات العملاء والموردين تحتاج إلى الحساب الفرعي.") : "") ||
+      (!rateValid || rateLoading ? translate("Enter a rate greater than zero", "أدخل سعراً أكبر من صفر") : "") ||
+      (!isBalanced ? translate("The entry is not balanced: total debit must equal total credit.", "القيد غير متوازن: يجب أن يتساوى إجمالي المدين مع إجمالي الدائن.") : ""),
+  });
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (workflow.governed || !workflow.ready) return; // saved with the workflow buttons instead
 
     handleRequest(language, setLoading, setError, async () => {
       const res = await privateRequest({
         language,
         method: "POST",
         url: "journal-entries",
-        data: {
-          date: date || undefined,
-          description,
-          reference,
-          classification: entryKind,
-          project: entryKind === "ga" ? undefined : entryProject,
-          currency: currencyCode,
-          exchangeRate: isForeign ? numericRate : undefined,
-          lines: lines.map((l) => ({
-            ...l,
-            subAccount: l.subAccount || undefined,
-            project: entryKind === "ga" ? undefined : entryProject || undefined,
-            partyType: l.partyNumber != null ? l.partyType : undefined,
-            partyNumber: l.partyNumber ?? undefined,
-          })),
-        },
+        data: payload(),
       });
 
       const failed = await uploadPendingAttachments(uploadAttachment, "journal-entries", res.data._id, attachmentFiles);
@@ -266,7 +295,7 @@ export default function CreateJournalEntryModal({
     <Modal
       opened={opened}
       onClose={handleClose}
-      title={translate("Create Journal Entry (Draft)", "إنشاء قيد يومية (مسودة)")}
+      title={workflowDocument ? translate(`Edit Journal Entry ${workflowDocument.number}`, `تعديل القيد ${workflowDocument.number}`) : translate("Create Journal Entry (Draft)", "إنشاء قيد يومية (مسودة)")}
       size="xl"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -528,11 +557,13 @@ export default function CreateJournalEntryModal({
           </Alert>
         )}
 
-        <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading} />
+        {!workflowDocument && <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading || !!workflow.saving} />}
 
-        <Button type="submit" loading={loading} disabled={!canSubmit} mt="md">
-          {translate("Save as Draft", "حفظ كمسودة")}
-        </Button>
+        <WorkflowFormActions form={workflow} onCancel={handleClose}>
+          <Button type="submit" loading={loading} disabled={!canSubmit || !workflow.ready} mt="md">
+            {translate("Save as Draft", "حفظ كمسودة")}
+          </Button>
+        </WorkflowFormActions>
       </form>
     </Modal>
   );

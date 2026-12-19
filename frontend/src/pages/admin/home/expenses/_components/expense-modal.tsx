@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ExpenseCategorySelect from "@/components/global/expense-category-select";
 import { useLanguage } from "@/context/LanguageContext";
 import { useWarehouses } from "@/context/WarehousesContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import useWarehouseHelpers from "@/hooks/useWarehouseHelpers";
 import handleRequest from "@/utils/helpers/handle-request";
-import { toDateOnly } from "@/utils/helpers/format-date";
+import { fromDateOnly, toDateOnly } from "@/utils/helpers/format-date";
 import { notifySuccess } from "@/utils/helpers/notifiers";
 import { Button, NumberInput, Select, Switch, Textarea, TextInput } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
@@ -19,6 +19,10 @@ import { Vendor } from "@/types/vendor";
 import { Expense } from "@/types/expense";
 import { ChartOfAccountRef } from "@/types/orders";
 import { DEFAULT_VAT_TREATMENT, VatTreatmentValue } from "@/utils/constants/vat-treatment";
+import useWorkflowForm from "@/components/global/workflow/use-workflow-form";
+import WorkflowFormActions from "@/components/global/workflow/workflow-form-actions";
+import AttachmentPicker from "@/components/global/attachments/attachment-picker";
+import { WorkflowDocument } from "@/types/workflow";
 
 // A vendor expense: Dr the chosen expense account (+ VAT) / Cr the vendor. A salary or liability
 // expense credits Salaries Payable / the chosen liability account instead - no vendor at all. Any
@@ -26,35 +30,41 @@ import { DEFAULT_VAT_TREATMENT, VatTreatmentValue } from "@/utils/constants/vat-
 // Withholding Tax (1 Dec 2026, vendor expenses only): the vendor's default rate is pre-filled and can
 // be changed or cleared; WHT = rate x amount before VAT, deducted from what the vendor is owed (it is
 // never an extra expense) - the server posts it to the rate's liability account.
+// `workflowDocument`: edits an expense that is still in its approval workflow (not recorded yet).
 export default function ExpenseModal({
   opened,
   close,
   callback,
+  workflowDocument = null,
 }: {
   opened: boolean;
   close: () => void;
   callback: (expense: Expense) => void;
+  workflowDocument?: WorkflowDocument | null;
 }) {
   const { language, translate, translations } = useLanguage();
   const { data: warehouses } = useWarehouses();
   const { updateWarehouseBalanceById } = useWarehouseHelpers();
 
-  const [expenseType, setExpenseType] = useState<"vendor" | "salary" | "liability">("vendor");
-  const [vendor, setVendor] = useState<Vendor | null>(null);
-  const [expenseAccount, setExpenseAccount] = useState("");
-  const [liabilityAccount, setLiabilityAccount] = useState("");
-  const [category, setCategory] = useState("");
-  const [amount, setAmount] = useState<string | number>("");
-  const [vatPercentage, setVatPercentage] = useState<string | number>(0);
-  const [vatTreatment, setVatTreatment] = useState<VatTreatmentValue>(DEFAULT_VAT_TREATMENT);
-  const [date, setDate] = useState<Date | null>(new Date());
-  const [reference, setReference] = useState("");
-  const [notes, setNotes] = useState("");
-  const [payNow, setPayNow] = useState(false);
-  const [paymentAccount, setPaymentAccount] = useState("");
-  const [warehouseId, setWarehouseId] = useState("");
+  const saved = workflowDocument?.data;
+  const formRef = useRef<HTMLFormElement>(null);
+  const [expenseType, setExpenseType] = useState<"vendor" | "salary" | "liability">(saved?.expenseType || "vendor");
+  const [vendor, setVendor] = useState<Vendor | null>(workflowDocument?.refs.vendor || null);
+  const [expenseAccount, setExpenseAccount] = useState<string>(saved?.expenseAccount || "");
+  const [liabilityAccount, setLiabilityAccount] = useState<string>(saved?.liabilityAccount || "");
+  const [category, setCategory] = useState<string>(saved?.category || "");
+  const [amount, setAmount] = useState<string | number>(saved?.amount ?? "");
+  const [vatPercentage, setVatPercentage] = useState<string | number>(saved?.vatPercentage ?? 0);
+  const [vatTreatment, setVatTreatment] = useState<VatTreatmentValue>(saved?.vatTreatment || DEFAULT_VAT_TREATMENT);
+  const [date, setDate] = useState<Date | null>(saved ? fromDateOnly(saved.date) : new Date());
+  const [reference, setReference] = useState<string>(saved?.reference || "");
+  const [notes, setNotes] = useState<string>(saved?.notes || "");
+  const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
+  const [payNow, setPayNow] = useState(!!saved?.payment);
+  const [paymentAccount, setPaymentAccount] = useState<string>(saved?.payment?.paymentAccount || "");
+  const [warehouseId, setWarehouseId] = useState<string>(saved?.payment?.warehouseId || "");
   const [whtRates, setWhtRates] = useState<{ code: string; ratePct: number; name: string }[]>([]);
-  const [whtCode, setWhtCode] = useState<string | null>(null);
+  const [whtCode, setWhtCode] = useState<string | null>(saved?.withholdingTaxCode || null);
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
   const {
@@ -70,9 +80,15 @@ export default function ExpenseModal({
       .catch(() => setWhtRates([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened]);
-  // The vendor's default WHT rate (Vendor page > Withholding Tax) is the starting value.
+  // The vendor's default WHT rate (Vendor page > Withholding Tax) is the starting value - except on a
+  // workflow document, which keeps what was saved for its own vendor.
   useEffect(() => {
+    if (saved && vendor && vendor._id === saved.vendor) {
+      setWhtCode(saved.withholdingTaxCode || null);
+      return;
+    }
     setWhtCode(vendor && vendor.whtApplicable && vendor.whtTaxCode ? vendor.whtTaxCode : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vendor]);
 
   useEffect(() => {
@@ -90,28 +106,39 @@ export default function ExpenseModal({
   const whtAmount = Math.round(base * whtRate) / 100;
   const payable = Math.round((total - whtAmount) * 100) / 100;
 
+  const payload = () => ({
+    expenseType,
+    vendor: expenseType === "salary" || expenseType === "liability" ? undefined : vendor?._id,
+    expenseAccount,
+    liabilityAccount: expenseType === "liability" ? liabilityAccount : undefined,
+    category: category || undefined,
+    amount,
+    vatPercentage: vat,
+    vatTreatment,
+    ...(expenseType === "vendor" ? (whtCode ? { withholdingTaxCode: whtCode } : { withholdingTaxPercentage: 0 }) : {}),
+    date: date ? toDateOnly(date) : undefined,
+    reference: reference || undefined,
+    notes: notes || undefined,
+    payment: payNow ? { paymentAccount, warehouseId } : undefined,
+  });
+
+  const workflow = useWorkflowForm({
+    module: "expense",
+    document: workflowDocument,
+    build: payload,
+    files: attachmentFiles,
+    validate: () => ((formRef.current && !formRef.current.reportValidity()) || !canSubmit ? translate("Fill in the required fields first.", "أكمل الحقول المطلوبة أولًا.") : ""),
+  });
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (workflow.governed || !workflow.ready) return; // saved with the workflow buttons instead
     handleRequest(language, setLoading, setError, async () => {
       const res = await privateRequest({
         language,
         method: "POST",
         url: "expenses",
-        data: {
-          expenseType,
-          vendor: expenseType === "salary" || expenseType === "liability" ? undefined : vendor?._id,
-          expenseAccount,
-          liabilityAccount: expenseType === "liability" ? liabilityAccount : undefined,
-          category: category || undefined,
-          amount,
-          vatPercentage: vat,
-          vatTreatment,
-          ...(expenseType === "vendor" ? (whtCode ? { withholdingTaxCode: whtCode } : { withholdingTaxPercentage: 0 }) : {}),
-          date: date ? toDateOnly(date) : undefined,
-          reference: reference || undefined,
-          notes: notes || undefined,
-          payment: payNow ? { paymentAccount, warehouseId } : undefined,
-        },
+        data: payload(),
       });
       if (payNow) updateWarehouseBalanceById(warehouseId, payable, "out");
       notifySuccess({ message: translate("Expense created", "تم إنشاء النفقة"), language });
@@ -137,6 +164,7 @@ export default function ExpenseModal({
       setPaymentAccount("");
       setWarehouseId("");
       setWhtCode(null);
+      setAttachmentFiles([]);
       setError("");
     }, 250);
   }
@@ -150,8 +178,8 @@ export default function ExpenseModal({
     (!payNow || (!!paymentAccount && !!warehouseId));
 
   return (
-    <Modal opened={opened} onClose={handleClose} title={translate("Add Expense", "إضافة نفقة")} size="lg">
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+    <Modal opened={opened} onClose={handleClose} title={workflowDocument ? translate(`Edit expense ${workflowDocument.number}`, `تعديل النفقة ${workflowDocument.number}`) : translate("Add Expense", "إضافة نفقة")} size="lg">
+      <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col gap-4">
         {error && <ErrorAlert error={error} />}
 
         <Select
@@ -210,6 +238,7 @@ export default function ExpenseModal({
             decimalScale={2}
             thousandSeparator
             required
+            error={workflow.errorFor("amount")}
           />
           <NumberInput
             label={translate("VAT %", "ضريبة القيمة المضافة %")}
@@ -257,16 +286,18 @@ export default function ExpenseModal({
           </p>
         )}
 
-        <DateInput label={translate("Date", "التاريخ")} value={date} onChange={setDate} required />
+        <DateInput label={translate("Date", "التاريخ")} value={date} onChange={setDate} required error={workflow.errorFor("date")} />
         <TextInput
           label={translate("Reference (optional)", "المرجع (اختياري)")}
           value={reference}
           onChange={(e) => setReference(e.target.value)}
+          error={workflow.errorFor("reference")}
         />
         <Textarea
           label={translate("Notes (optional)", "ملاحظات (اختياري)")}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
+          error={workflow.errorFor("notes")}
           autosize
           minRows={2}
         />
@@ -295,9 +326,12 @@ export default function ExpenseModal({
           </>
         )}
 
-        <Button type="submit" loading={loading} disabled={!canSubmit} mt="md">
-          {translate("Create", "إنشاء")}
-        </Button>
+        {workflow.governed && !workflowDocument && <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={!!workflow.saving} />}
+        <WorkflowFormActions form={workflow} onCancel={handleClose}>
+          <Button type="submit" loading={loading} disabled={!canSubmit || !workflow.ready} mt="md">
+            {translate("Create", "إنشاء")}
+          </Button>
+        </WorkflowFormActions>
       </form>
     </Modal>
   );

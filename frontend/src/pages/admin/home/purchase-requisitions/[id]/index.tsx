@@ -17,6 +17,8 @@ import { Project } from "@/types/project";
 import { Badge, Button, Progress, Select, Table, Textarea } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowPanel from "@/components/global/workflow/workflow-panel";
+import { useDocumentWorkflow, useWorkflowEntry } from "@/components/global/workflow/use-workflow";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import ErrorAlert from "@/components/ui/error-alert";
@@ -88,6 +90,26 @@ export default function PurchaseRequisitionDetail() {
       .catch(() => setInvoices([]));
   }, [id]);
 
+  // An order in a workflow is changed, opened and cancelled only through it (the server refuses the
+  // direct way). A draft made outside the workflow can be sent into it while one is active.
+  const { workflow, setWorkflow, loading: workflowLoading, reload: reloadWorkflow } = useDocumentWorkflow("purchaseOrder", id);
+  const { entry: workflowEntry } = useWorkflowEntry("purchaseOrder");
+  const inWorkflow = workflowLoading || (!!workflow && !["posted", "cancelled"].includes(workflow.status));
+
+  async function handleAdopt() {
+    if (
+      !(await confirmDialog({
+        confirmLabel: translate("Send to workflow", "إرسال إلى سير العمل"),
+        message: translate("Send this draft into the approval workflow? It is then changed and opened only there.", "إرسال هذه المسودة إلى سير عمل الاعتماد؟ سيتم تعديلها وفتحها من خلاله فقط."),
+      }))
+    )
+      return;
+    handleRequest(language, setActionLoading, setActionError, async () => {
+      const res = await privateRequest({ url: "workflow/adopt", method: "POST", data: { module: "purchaseOrder", documentId: id }, language });
+      setWorkflow(res.data);
+    });
+  }
+
   async function handleOpen() {
     if (
       !(await confirmDialog({
@@ -122,9 +144,10 @@ export default function PurchaseRequisitionDetail() {
     );
   if (!requisition) return null;
 
-  const canOpen = canUpdate && requisition.status === "draft";
-  const canCancel = canUpdate && requisition.status !== "cancelled" && requisition.invoicedAmount <= 0;
-  const canEdit = canUpdate && requisition.status === "draft";
+  const canAdopt = canUpdate && !inWorkflow && !workflow && workflowEntry.active && requisition.status === "draft";
+  const canOpen = canUpdate && !inWorkflow && requisition.status === "draft";
+  const canCancel = canUpdate && !inWorkflow && requisition.status !== "cancelled" && requisition.invoicedAmount <= 0;
+  const canEdit = canUpdate && !inWorkflow && requisition.status === "draft";
 
   return (
     <AdminLayoutBox
@@ -133,7 +156,12 @@ export default function PurchaseRequisitionDetail() {
         subTitle: documentNumber("purchaseOrder", requisition.code),
         backLink: `/${paths.admin}/${paths.home}/${paths.purchaseRequisitions}`,
         sideElements: (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            {canAdopt && (
+              <Button variant="light" color="teal" loading={actionLoading} onClick={handleAdopt} data-testid="workflow-adopt">
+                {translate("Send to workflow", "إرسال إلى سير العمل")}
+              </Button>
+            )}
             {canOpen && (
               <Button variant="light" color="blue" loading={actionLoading} onClick={handleOpen}>
                 {translate("Open", "فتح")}
@@ -149,6 +177,15 @@ export default function PurchaseRequisitionDetail() {
       }}
     >
       {actionError && <ErrorAlert error={actionError} />}
+
+      <WorkflowPanel
+        workflow={workflow}
+        onChange={(next) => {
+          setWorkflow(next);
+          load(); // the order itself changed with it (opened, cancelled)
+        }}
+        onReload={reloadWorkflow}
+      />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <InfoCard label={translate("Vendor", "البائع")} value={requisition.vendorId?.name || "-"} />

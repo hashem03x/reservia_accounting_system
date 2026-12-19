@@ -3,6 +3,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { navIcons } from "@/components/icons";
 import useSidebarCollapsed from "@/hooks/useSidebarCollapsed";
 import { layoutTokens } from "@/theme";
+import NotificationBell from "@/components/global/workflow/notification-bell";
 import SidebarNav from "../sidebar-nav";
 import SidebarFooter from "../sidebar-footer";
 import ShellBrand from "../shell-brand";
@@ -13,7 +14,7 @@ import { ShellProps } from "../shell-types";
  * collapsed) and the pinned footer. Sticky to the viewport, so it never scrolls away with the page and
  * the page content takes all the remaining width. Width, header height and colors are design tokens.
  */
-export default function AdminAside({ sections, subtitle, scope, roleLabel, showTour, navTestId }: ShellProps) {
+export default function AdminAside({ sections, subtitle, scope, roleLabel, showTour, showNotifications, navTestId }: ShellProps) {
   const { translations, translate } = useLanguage();
   const { nav } = translations;
   const [collapsed, setCollapsed] = useSidebarCollapsed();
@@ -48,10 +49,16 @@ export default function AdminAside({ sections, subtitle, scope, roleLabel, showT
     >
       <header className={`flex h-header shrink-0 items-center border-b border-line ${collapsed ? "justify-center" : "gap-2.5 pe-3 ps-4"}`}>
         {collapsed ? <ShellBrand subtitle={subtitle} className="sr-only" /> : <ShellBrand subtitle={subtitle} />}
+        {!collapsed && showNotifications && <NotificationBell />}
         {!collapsed && toggle}
       </header>
 
-      {collapsed && <div className="flex shrink-0 justify-center border-b border-line py-2">{toggle}</div>}
+      {collapsed && (
+        <div className="flex shrink-0 flex-col items-center gap-1 border-b border-line py-2">
+          {toggle}
+          {showNotifications && <NotificationBell />}
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain [scrollbar-width:thin]">
         <SidebarNav sections={sections} scope={scope} collapsed={collapsed} testId={navTestId} />

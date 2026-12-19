@@ -28,6 +28,8 @@ import { formatDate } from "@/utils/helpers/date-formaters";
 import { Badge, Button, Select, Table, TextInput, Tooltip } from "@mantine/core";
 import { solidIcons } from "@/components/icons";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowNotice from "@/components/global/workflow/workflow-notice";
+import { useWorkflowEntry } from "@/components/global/workflow/use-workflow";
 import { DataTableContainer } from "@/components/ui/data-table";
 import { ClickableRow } from "@/components/ui/clickable-row";
 import LoadingSection from "@/components/ui/sections/loading";
@@ -179,6 +181,8 @@ export default function SalesOrders() {
   ]);
 
   const [scannerOpened, { open: openScanner, close: closeScanner }] = useDisclosure();
+  // While a workflow is active the server refuses file imports, so the button is not offered.
+  const { entry: workflow } = useWorkflowEntry("salesOrder");
   const [importOpened, { open: openImport, close: closeImport }] = useDisclosure();
 
   return (
@@ -199,9 +203,11 @@ export default function SalesOrders() {
             )}
 
             <DownloadSampleButton url="import/sales-invoices/sample" filename="reservia-sales-invoices-template.csv" />
-            <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
-              {translate("Import CSV", "استيراد CSV")}
-            </Button>
+            {!workflow.active && (
+              <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
+                {translate("Import CSV", "استيراد CSV")}
+              </Button>
+            )}
 
             {canICreateSalesOrders && (
               <Link to={`${paths.new}`}>
@@ -214,6 +220,7 @@ export default function SalesOrders() {
         ),
       }}
     >
+      <WorkflowNotice module="salesOrder" hasImport />
       {/* Search and filter */}
       <div className="rounded-xl bg-gray-100/50 px-4 py-3">
         <div className="mb-2 flex items-center justify-between border-b border-gray-200 pb-1">

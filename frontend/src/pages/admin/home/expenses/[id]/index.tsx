@@ -18,6 +18,8 @@ import actions from "@/utils/constants/actions";
 import { Badge, Button, NumberInput, Select, Table, Textarea, TextInput } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowPanel from "@/components/global/workflow/workflow-panel";
+import { useDocumentWorkflow } from "@/components/global/workflow/use-workflow";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import ErrorAlert from "@/components/ui/error-alert";
@@ -66,6 +68,9 @@ export default function ExpenseDetail() {
     load();
   }, [id]);
 
+  // An expense that was posted through its workflow is locked (the server refuses the edit as well).
+  const { workflow, setWorkflow, loading: workflowLoading, reload: reloadWorkflow } = useDocumentWorkflow("expense", id);
+
   const [paymentOpened, { open: openPayment, close: closePayment }] = useDisclosure();
   const [editOpened, { open: openEdit, close: closeEdit }] = useDisclosure();
 
@@ -98,7 +103,7 @@ export default function ExpenseDetail() {
         backLink: `/${paths.admin}/${paths.home}/${paths.expenses}`,
         sideElements: (expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability") && (
           <div className="flex flex-wrap gap-2">
-            {canUpdate && (
+            {canUpdate && !workflowLoading && !workflow && (
               <Button variant="light" onClick={openEdit}>
                 {translate("Edit", "تعديل")}
               </Button>
@@ -112,6 +117,7 @@ export default function ExpenseDetail() {
         ),
       }}
     >
+      <WorkflowPanel workflow={workflow} onChange={setWorkflow} onReload={reloadWorkflow} />
       <div className="grid grid-cols-1 gap-x-8 gap-y-2 md:grid-cols-2">
         <InfoItem
           label={translate("Status", "الحالة")}

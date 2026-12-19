@@ -72,6 +72,9 @@ const OWNERS = {
   'hr-employees': { ownerType: 'HrEmployee', model: 'HrEmployee', resource: null, allowImages: true, allowOffice: true },
   'hr-forms': { ownerType: 'HrForm', model: 'HrForm', resource: null, allowImages: true, allowOffice: true },
   'hr-training': { ownerType: 'HrTraining', model: 'HrTraining', resource: null, allowImages: true, allowOffice: true },
+  // Files attached while a document is still in its workflow (routes/workflow/workflowRoute.js checks
+  // the stage's own permissions). PDF only: they move to the posted record, whose owners take PDFs.
+  'workflow-instances': { ownerType: 'WorkflowInstance', model: 'WorkflowInstance', resource: null, allowImages: false },
   'hr-candidates': { ownerType: 'HrCandidate', model: 'HrCandidate', resource: null, allowImages: true, allowOffice: true },
 };
 const OWNER_BY_TYPE = Object.fromEntries(Object.values(OWNERS).map(o => [o.ownerType, o]));

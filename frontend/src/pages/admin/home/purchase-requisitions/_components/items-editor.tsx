@@ -28,6 +28,10 @@ export function editableItemsOf(items: RequisitionItem[], translate: (en: string
   }));
 }
 
+/** How a product reads on a line: its name and model. */
+export const productLabelOf = (product: { title?: { en?: string; ar?: string }; model?: string }, translate: (en: string, ar: string) => string) =>
+  [translate(product.title?.en || "", product.title?.ar || ""), product.model].filter(Boolean).join(" - ");
+
 /** A line is ready to save: a product (or an unchanged legacy line), a quantity and a unit price. */
 export const itemIsComplete = (item: EditableRequisitionItem) =>
   (!!item.product || !!item.legacy) && Number(item.quantity) > 0 && item.unitPrice !== "" && Number(item.unitPrice) >= 0;
@@ -73,11 +77,10 @@ export default function RequisitionItemsEditor({
     try {
       const response = await productRequest({ url: `products/code/${barcode}`, language });
       const product = response.data;
-      const name = translate(product.title.en, product.title.ar);
       const unitPrice = getPurchaseUnitPrice(product);
       updateItem(index, {
         product: product._id,
-        productLabel: [name, product.model].filter(Boolean).join(" - "),
+        productLabel: productLabelOf(product, translate),
         legacy: false,
         // Keep any notes already typed; a legacy line's old description becomes its notes.
         ...(unitPrice !== null ? { unitPrice } : {}),

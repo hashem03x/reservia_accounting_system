@@ -18,6 +18,7 @@ import actions from "@/utils/constants/actions";
 import { Badge, Button, Select, Table, TextInput } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowNotice from "@/components/global/workflow/workflow-notice";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import EmptySection from "@/components/ui/sections/empty";
@@ -217,6 +218,7 @@ export default function JournalEntries() {
         ),
       }}
     >
+      <WorkflowNotice module="journalEntry" />
       <div className="flex items-center justify-between gap-2">
         {hasActiveFilters && (
           <Button

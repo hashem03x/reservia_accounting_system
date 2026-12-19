@@ -6,6 +6,8 @@ const { createPO, getAllPO, updatePO, getPO, deletePO, getPOByCode, getProjectAl
 const { checkUserPermissions } = require('../../middleware/hasPermission');
 const { Resources, Actions } = require('../../utils/appConstant');
 
+const { blockDirectCreate } = require('../../services/workflow/workflowGuard');
+
 const router = Router();
 
 router.use(authController.protect);
@@ -14,7 +16,7 @@ router.use('/returns', require('./poReturnRoute'));
 
 router
   .route('/')
-  .post(checkUserPermissions({ resource: Resources.purchaseOrders, action: Actions.create }), createPurchaseOrderValidate, createPO)
+  .post(checkUserPermissions({ resource: Resources.purchaseOrders, action: Actions.create }), blockDirectCreate('purchaseInvoice'), createPurchaseOrderValidate, createPO)
   .get(checkUserPermissions({ resource: Resources.purchaseOrders, action: Actions.read }), getAllPO);
 
 router

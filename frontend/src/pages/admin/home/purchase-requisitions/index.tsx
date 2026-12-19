@@ -16,6 +16,8 @@ import { useDisclosure } from "@mantine/hooks";
 import { Badge, Button, Select, Table } from "@mantine/core";
 import { solidIcons } from "@/components/icons";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowNotice from "@/components/global/workflow/workflow-notice";
+import { useWorkflowEntry } from "@/components/global/workflow/use-workflow";
 import ImportWizardModal from "@/components/global/csv-import/import-wizard-modal";
 import DownloadSampleButton from "@/components/global/csv-import/download-sample-button";
 import LoadingSection from "@/components/ui/sections/loading";
@@ -83,6 +85,8 @@ export default function PurchaseRequisitions() {
     return cancelRequest;
   }, [activePage, statusFilter]);
 
+  // While a workflow is active the server refuses file imports, so the button is not offered.
+  const { entry: workflow } = useWorkflowEntry("purchaseOrder");
   const [importOpened, { open: openImport, close: closeImport }] = useDisclosure(false);
 
   return (
@@ -92,9 +96,11 @@ export default function PurchaseRequisitions() {
         sideElements: canCreate && (
           <div className="flex items-center gap-2">
             <DownloadSampleButton url="import/purchase-orders/sample" filename="reservia-purchase-orders-template.csv" />
-            <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
-              {translate("Import CSV", "استيراد CSV")}
-            </Button>
+            {!workflow.active && (
+              <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
+                {translate("Import CSV", "استيراد CSV")}
+              </Button>
+            )}
             <Button color="cyan" variant="light" onClick={() => navigate(paths.new)}>
               {translate("New Purchase Order", "أمر شراء جديد")}
             </Button>
@@ -102,6 +108,7 @@ export default function PurchaseRequisitions() {
         ),
       }}
     >
+      <WorkflowNotice module="purchaseOrder" hasImport />
       <div className="mb-4 flex flex-wrap gap-2">
         <Select
           placeholder={translate("Filter by status", "تصفية حسب الحالة")}

@@ -7,6 +7,8 @@ const { createExpenseValidator, addExpensePaymentValidator, updateExpenseValidat
 const { checkUserPermissions } = require('../middleware/hasPermission');
 const { Resources, Actions } = require('../utils/appConstant');
 
+const { blockDirectCreate, guardExpenseEdit } = require('../services/workflow/workflowGuard');
+
 const router = express.Router();
 
 // Protect all routes after this middleware
@@ -19,12 +21,12 @@ router.get('/liability-account-options', checkUserPermissions({ resource: Resour
 router
   .route('/')
   .get(checkUserPermissions({ resource: Resources.expenses, action: Actions.read }), expenseController.getExpenses)
-  .post(checkUserPermissions({ resource: Resources.expenses, action: Actions.create }), createExpenseValidator, expenseController.createExpense);
+  .post(checkUserPermissions({ resource: Resources.expenses, action: Actions.create }), blockDirectCreate('expense'), createExpenseValidator, expenseController.createExpense);
 
 router
   .route('/:id')
   .get(checkUserPermissions({ resource: Resources.expenses, action: Actions.read }), expenseController.getExpenseById)
-  .patch(checkUserPermissions({ resource: Resources.expenses, action: Actions.update }), updateExpenseValidator, expenseController.updateExpense);
+  .patch(checkUserPermissions({ resource: Resources.expenses, action: Actions.update }), guardExpenseEdit, updateExpenseValidator, expenseController.updateExpense);
 
 router.post('/:id/payments', checkUserPermissions({ resource: Resources.expenses, action: Actions.create }), addExpensePaymentValidator, expenseController.addExpensePayment);
 

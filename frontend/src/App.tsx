@@ -108,6 +108,11 @@ const AP_Backup = lazy(() => import("@/pages/admin/backup"));
 const AP_AccountingPeriods = lazy(() => import("@/pages/admin/accounting-periods"));
 const AP_ExpenseCategories = lazy(() => import("@/pages/admin/expense-categories"));
 const AP_CompanySettings = lazy(() => import("@/pages/admin/company-settings"));
+const AP_Workflow = lazy(() => import("@/pages/admin/workflow"));
+const AP_WorkflowDocument = lazy(() => import("@/pages/admin/workflow/document"));
+const AP_EditWorkflowDocument = lazy(() => import("@/pages/admin/workflow/document/edit"));
+const AP_WorkflowManagement = lazy(() => import("@/pages/admin/workflow-management"));
+const AP_WorkflowVersion = lazy(() => import("@/pages/admin/workflow-management/version"));
 const AP_Accounts = lazy(() => import("@/pages/admin/accounts"));
 const AP_AccountParentGroups = lazy(() => import("@/pages/admin/account-parent-groups"));
 const AP_JournalEntries = lazy(() => import("@/pages/admin/journal-entries"));
@@ -339,6 +344,10 @@ export default function App() {
                     <Route path={paths.projects} element={<AP_Projects />} />
                     <Route path={paths.projects + "/:id"} element={<AP_Project />} />
                   </Route>
+                  {/* Workflow: every ERP user sees their own work; each document checks its own access on the server. */}
+                  <Route path={paths.workflow} element={<AP_Workflow />} />
+                  <Route path={`${paths.workflow}/${paths.workflowDocuments}/:id`} element={<AP_WorkflowDocument />} />
+                  <Route path={`${paths.workflow}/${paths.workflowDocuments}/:id/edit`} element={<AP_EditWorkflowDocument />} />
                   {/* Sector management is admin-only (the API allows only admins to change sectors). */}
                   <Route element={<RoleGuard allowedRoles={[roles.admin.value]} />}>
                     <Route path={paths.sectors} element={<AP_Sectors />} />
@@ -350,6 +359,8 @@ export default function App() {
                     <Route path={paths.expenseCategories} element={<AP_ExpenseCategories />} />
                     {/* ERP company controls: VAT default, price variance warning, negative project stock. */}
                     <Route path={paths.companySettings} element={<AP_CompanySettings />} />
+                    <Route path={paths.workflowManagement} element={<AP_WorkflowManagement />} />
+                    <Route path={`${paths.workflowManagement}/:id`} element={<AP_WorkflowVersion />} />
                   </Route>
                   <Route element={<ResourceGuard resource={resources.accounts} action={actions.read} />}>
                     <Route path={paths.accounts} element={<AP_Accounts />} />

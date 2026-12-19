@@ -9,7 +9,7 @@ export default function AdminLayout() {
   const sections = useAdminNavigation();
   return (
     <TourProvider>
-      <AppShell sections={sections} subtitle={translations.adminPanel} scope="erp" showTour />
+      <AppShell sections={sections} subtitle={translations.adminPanel} scope="erp" showTour showNotifications />
     </TourProvider>
   );
 }

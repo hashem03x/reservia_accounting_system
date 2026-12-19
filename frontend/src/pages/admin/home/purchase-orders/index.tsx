@@ -18,6 +18,8 @@ import { formatDate } from "@/utils/helpers/date-formaters";
 import { Button, Table } from "@mantine/core";
 import { solidIcons } from "@/components/icons";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowNotice from "@/components/global/workflow/workflow-notice";
+import { useWorkflowEntry } from "@/components/global/workflow/use-workflow";
 import { DataTableContainer } from "@/components/ui/data-table";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
@@ -95,6 +97,8 @@ export default function PurchaseOrders() {
   const canICreatePurchaseOrders = useHasPermission(resources.purchaseOrders, actions.create);
 
   const [scannerOpened, { open: openScanner, close: closeScanner }] = useDisclosure();
+  // While a workflow is active the server refuses file imports, so the button is not offered.
+  const { entry: workflow } = useWorkflowEntry("purchaseInvoice");
   const [importOpened, { open: openImport, close: closeImport }] = useDisclosure();
 
   return (
@@ -113,9 +117,11 @@ export default function PurchaseOrders() {
             </>
 
             <DownloadSampleButton url="import/purchase-invoices/sample" filename="reservia-purchase-invoices-template.csv" />
-            <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
-              {translate("Import CSV", "استيراد CSV")}
-            </Button>
+            {!workflow.active && (
+              <Button onClick={openImport} variant="light" color="grape" leftSection={<solidIcons.ArrowUp />}>
+                {translate("Import CSV", "استيراد CSV")}
+              </Button>
+            )}
 
             {canICreatePurchaseOrders && (
               <Link to={`${paths.new}`}>
@@ -128,6 +134,7 @@ export default function PurchaseOrders() {
         ),
       }}
     >
+      <WorkflowNotice module="purchaseInvoice" hasImport />
       {/* Content */}
       {loading ? (
         <LoadingSection message={translate("Loading orders...", "جاري تحميل الطلبات...")} />

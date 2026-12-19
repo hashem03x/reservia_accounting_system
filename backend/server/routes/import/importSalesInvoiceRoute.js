@@ -6,6 +6,8 @@ const { checkUserPermissions } = require('../../middleware/hasPermission');
 const authController = require('../../controller/user/authController');
 const { Resources, Actions } = require('../../utils/appConstant');
 
+const { blockDirectCreate } = require('../../services/workflow/workflowGuard');
+
 const router = Router();
 
 router.use(authController.protect);
@@ -17,6 +19,6 @@ router.get('/sample', checkUserPermissions({ resource: Resources.salesOrders, ac
 // Format guide of every column (utils/csvImport/formatGuide.js) - JSON, or ?format=csv to download.
 router.get('/format-guide', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.read }), formatGuideHandler(require('../../utils/validators/import/salesInvoiceImportSchema'), 'reservia-sales-invoices-format-guide.csv'));
 router.post('/preview', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.create }), uploadTempFile('file'), previewSalesInvoices);
-router.post('/commit', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.create }), uploadTempFile('file'), commitSalesInvoices);
+router.post('/commit', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.create }), blockDirectCreate('salesOrder'), uploadTempFile('file'), commitSalesInvoices);
 
 module.exports = router;

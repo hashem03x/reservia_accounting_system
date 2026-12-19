@@ -21,6 +21,8 @@ const {
 } = require('../../controller/accounting/journalEntryController');
 const { createJournalEntryValidators, updateJournalEntryValidators, reverseJournalEntryValidators } = require('../../utils/validators/journalEntryValidators');
 
+const { blockDirectCreate, guardJournalEntry } = require('../../services/workflow/workflowGuard');
+
 router.use(authController.protect);
 
 // Registered before '/:id' so "general-ledger" is never matched as an :id param (same convention
@@ -36,14 +38,14 @@ router.get('/advanced-payment/:advancedPaymentId', checkUserPermissions({ resour
 router
   .route('/')
   .get(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.read }), createJournalEntryFilterObject, getJournalEntries)
-  .post(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.create }), createJournalEntryValidators, createJournalEntry);
+  .post(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.create }), blockDirectCreate('journalEntry'), createJournalEntryValidators, createJournalEntry);
 
 router
   .route('/:id')
   .get(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.read }), getJournalEntry)
-  .patch(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.update }), updateJournalEntryValidators, updateJournalEntry);
+  .patch(checkUserPermissions({ resource: Resources.journalEntries, action: Actions.update }), guardJournalEntry('edit'), updateJournalEntryValidators, updateJournalEntry);
 
-router.post('/:id/post', checkUserPermissions({ resource: Resources.journalEntries, action: Actions.update }), postJournalEntry);
+router.post('/:id/post', checkUserPermissions({ resource: Resources.journalEntries, action: Actions.update }), guardJournalEntry('post'), postJournalEntry);
 router.post('/:id/reverse', checkUserPermissions({ resource: Resources.journalEntries, action: Actions.update }), reverseJournalEntryValidators, reverseJournalEntry);
 
 module.exports = router;

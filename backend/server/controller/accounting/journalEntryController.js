@@ -6,7 +6,7 @@ const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const Project = require('../../models/project/projectModel');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
-const { getNextJournalEntryNumber } = require('../../services/accounting/journalEntryNumberService');
+const { createManualJournalEntry, postManualJournalEntry } = require('../../services/accounting/manualJournalEntryService');
 const { getGeneralLedgerLines, resolveSubAccountsForEntries } = require('../../services/accounting/generalLedgerService');
 const { applyEntryProjectToLines } = require('../../services/accounting/journalEntryProjectService');
 const { mirrorReverseEntry } = require('../../services/accounting/journalReversalCore');
@@ -16,46 +16,7 @@ const { resolveEntryCurrency } = require('../../services/accounting/currencyServ
 const { applyCurrencyToLines, storedLinesAsInput } = require('../../services/accounting/journalEntryCurrencyService');
 
 const createJournalEntry = asyncHandler(async (req, res) => {
-  // `project` is guaranteed either present-and-valid, or absent-and-the-user-is-authorized for a
-  // "General" entry (journalEntries:createGeneral) by createJournalEntryValidators (RULE 2) by the
-  // time this handler runs - never silently defaulted to null here.
-  const { date, description, reference, project, classification, lines, currency, exchangeRate } = req.body;
-
-  // Transaction currency + applied rate, resolved and validated server-side (an omitted rate gets
-  // the currency's rate effective on the entry date). Line amounts in the request are in that
-  // currency and are converted to EGP here - see journalEntryCurrencyService.js.
-  const entryCurrency = await resolveEntryCurrency({ currency, exchangeRate, date: date || new Date() });
-  const convertedLines = applyCurrencyToLines(lines || [], entryCurrency);
-
-  const entryNumber = await getNextJournalEntryNumber();
-  // Manual journal entries always start as a draft - posting is a separate, explicit action
-  // (POST /:id/post). Any `status` sent in the body is ignored. The balance check (RULE 1) is
-  // enforced unconditionally for every status by the model's own pre('save') hook - drafts are not
-  // exempt.
-  const entry = new JournalEntry({
-    entryNumber,
-    date,
-    description,
-    reference,
-    project,
-    // Explicit Project / G&A choice (validated by createJournalEntryValidators#classificationRule);
-    // a request with a project and no classification is a Project entry.
-    classification: classification || (project ? 'project' : null),
-    // Every line gets the entry's Project and that Project's real Project Number (a client-typed
-    // projectNumber is never trusted) - see journalEntryProjectService.js.
-    lines: await applyEntryProjectToLines({ project, lines: convertedLines }),
-    currency: entryCurrency.code,
-    currencyUnitsPerBase: entryCurrency.unitsPerBase,
-    source: 'manual',
-    status: 'draft',
-    createdBy: req.user._id,
-  });
-  // Journal Entry Project / General selection: the validator already verified the user holds
-  // journalEntries:createGeneral when `project` is absent - signal that to the model's own
-  // backstop (journalEntryModel.js) via $locals, never persisted, never settable from the request
-  // body itself.
-  if (!project) entry.$locals.generalEntryAuthorized = true;
-  await entry.save();
+  const entry = await createManualJournalEntry(req.body, { userId: req.user._id });
 
   logAccountingEvent('JOURNAL_ENTRY_CREATED', { journalEntryId: entry._id, entryNumber: entry.entryNumber, requestId: req.id });
 
@@ -406,24 +367,8 @@ const updateJournalEntry = asyncHandler(async (req, res, next) => {
   res.status(200).json(apiResponse('Journal entry updated successfully', true, entry));
 });
 
-const postJournalEntry = asyncHandler(async (req, res, next) => {
-  const entry = await JournalEntry.findById(req.params.id);
-  if (!entry) return next(new ApiError('No journal entry found with that id', 404));
-
-  if (entry.status !== 'draft') {
-    return next(new ApiError('Only draft journal entries can be posted.', 400));
-  }
-  if (entry.lines.length < 2) {
-    return next(new ApiError('A journal entry must have at least two lines to be posted.', 400));
-  }
-  if (Math.round(entry.totalDebit * 100) !== Math.round(entry.totalCredit * 100)) {
-    return next(new ApiError('Journal entry cannot be posted because total debit does not equal total credit.', 400));
-  }
-
-  entry.status = 'posted';
-  entry.postedBy = req.user._id;
-  entry.postedAt = new Date();
-  await entry.save();
+const postJournalEntry = asyncHandler(async (req, res) => {
+  const entry = await postManualJournalEntry(req.params.id, { userId: req.user._id });
 
   logAccountingEvent('JOURNAL_ENTRY_POSTED', { journalEntryId: entry._id, entryNumber: entry.entryNumber, requestId: req.id });
 

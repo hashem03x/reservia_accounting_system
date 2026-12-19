@@ -4,7 +4,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import { Customer } from "@/types/customer";
-import { Button, Combobox, MantineProvider, TextInput, useCombobox } from "@mantine/core";
+import { Button, Combobox, MantineThemeProvider, TextInput, useCombobox } from "@mantine/core";
 import { solidIcons } from "@/components/icons";
 
 export default function CustomerSearch({
@@ -113,7 +113,7 @@ export default function CustomerSearch({
           />
 
           {customer && (
-            <MantineProvider theme={{ activeClassName: "" }}>
+            <MantineThemeProvider theme={{ activeClassName: "" }}>
               <Button
                 px="sm"
                 size={size}
@@ -128,7 +128,7 @@ export default function CustomerSearch({
               >
                 <solidIcons.NoSymbol size={18} />
               </Button>
-            </MantineProvider>
+            </MantineThemeProvider>
           )}
         </div>
       </Combobox.Target>

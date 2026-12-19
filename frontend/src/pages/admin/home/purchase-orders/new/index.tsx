@@ -25,6 +25,10 @@ import AttachmentPicker from "@/components/global/attachments/attachment-picker"
 import useAttachmentUpload, { uploadPendingAttachments } from "@/components/global/attachments/use-attachment-upload";
 import { notifyError } from "@/utils/helpers/notifiers";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
+import useWorkflowForm from "@/components/global/workflow/use-workflow-form";
+import WorkflowFormActions from "@/components/global/workflow/workflow-form-actions";
+import { WorkflowDocument } from "@/types/workflow";
+import { orderItemsFrom } from "@/components/global/workflow/order-items";
 
 const emptyOrderItem: OrderItemInput = {
   productCode: "",
@@ -32,10 +36,14 @@ const emptyOrderItem: OrderItemInput = {
   ...noProductDetails,
 };
 
-export default function NewPurchaseOrder() {
+// `workflowDocument`: edits an invoice that is still in its approval workflow (not recorded yet).
+export default function NewPurchaseOrder({ workflowDocument = null }: { workflowDocument?: WorkflowDocument | null }) {
   const { language, translate, translations } = useLanguage();
 
-  const title = translate("New Purchase Invoice", "فاتورة مشتريات جديدة");
+  const savedDraft = workflowDocument?.data;
+  const title = workflowDocument
+    ? translate(`Edit Purchase Invoice ${workflowDocument.number}`, `تعديل فاتورة المشتريات ${workflowDocument.number}`)
+    : translate("New Purchase Invoice", "فاتورة مشتريات جديدة");
 
   useDocumentTitle(`${title} | ${translations.adminPanel}`);
 
@@ -44,17 +52,17 @@ export default function NewPurchaseOrder() {
   const { data: warehouses } = useWarehouses();
   const defatulWarehouseId = warehouses.find((warehouse) => warehouse.isDefault)?._id || warehouses[0]?._id || "";
 
-  const [requisition, setRequisition] = useState<Requisition | null>(null);
-  const [vendor, setVendor] = useState<Vendor | null>(null);
-  const [warehouseId, setWarehouseId] = useState<string>(defatulWarehouseId);
+  const [requisition, setRequisition] = useState<Requisition | null>(workflowDocument?.refs.requisition || null);
+  const [vendor, setVendor] = useState<Vendor | null>(workflowDocument?.refs.vendor || null);
+  const [warehouseId, setWarehouseId] = useState<string>(savedDraft?.warehouseId || defatulWarehouseId);
   const [items, setItems] = useState<OrderItemInput[]>([emptyOrderItem]);
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState<string>(savedDraft?.project || "");
   // The selected Purchase Order's lines: what each item may still be invoiced for, at what price.
   const [poLines, setPoLines] = useState<PurchaseOrderLines | null>(null);
   const linesRequest = usePrivateRequest();
 
   // ERP CHG-06: VAT starts from the company rate; 0% needs a reason.
-  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, vatTreatment, setVatTreatment, reasonMissing, vatPayload } = useInvoiceVat();
+  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, vatTreatment, setVatTreatment, reasonMissing, vatPayload } = useInvoiceVat(savedDraft);
 
   // Selecting a Purchase Order sets and locks its vendor and project (docs section "Link Purchase
   // Invoices to Purchase Orders") - the backend rejects a mismatch, so the UI never offers one.
@@ -64,8 +72,11 @@ export default function NewPurchaseOrder() {
   // Feature 4: the Purchase Order's own VAT estimate (requisitionModel.js#vatPercentage) is just as
   // much a "starting point" as the vendor/project - it pre-fills the invoice's real VAT fields,
   // same as it already pre-fills from the company rate, but stays fully editable afterward.
+  // A workflow document keeps what was saved for its own Purchase Order.
   useEffect(() => {
-    setItems([emptyOrderItem]);
+    const own = !!savedDraft && !!requisition && requisition._id === savedDraft.requisition;
+    const rows = own && workflowDocument ? orderItemsFrom(workflowDocument) : [];
+    setItems(rows.length ? rows : [emptyOrderItem]);
     setPoLines(null);
     if (!requisition) {
       setVendor(null);
@@ -74,15 +85,15 @@ export default function NewPurchaseOrder() {
     }
     setVendor((requisition.vendorId as unknown as Vendor) || null);
     setProject(requisition.project?._id || "");
-    setVatPercentage(requisition.vatPercentage ?? 0);
-    setVatExemptReason(requisition.vatExemptReason || "");
+    setVatPercentage((own ? savedDraft.vatPercentage : requisition.vatPercentage) ?? 0);
+    setVatExemptReason((own ? savedDraft.vatExemptReason : requisition.vatExemptReason) || "");
     const hasUnmatchableLines = (requisition.items || []).some((item) => !item.product);
     linesRequest({ url: `requisitions/${requisition._id}/remaining-quantities`, language })
       .then((res) => setPoLines({ lines: res.data || [], hasUnmatchableLines }))
       .catch((err) => notifyError({ language, message: (err as { message?: string })?.message || translate("Could not load the Purchase Order lines.", "تعذر تحميل بنود أمر الشراء.") }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requisition]);
-  const [withholdingTaxPercentage, setWithholdingTaxPercentage] = useState<string | number>(0);
+  const [withholdingTaxPercentage, setWithholdingTaxPercentage] = useState<string | number>(savedDraft?.withholdingTaxPercentage ?? 0);
   // Optional PDFs, uploaded right after the order is created.
   const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
   const uploadAttachment = useAttachmentUpload();
@@ -109,6 +120,31 @@ export default function NewPurchaseOrder() {
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
 
+  const enteredItems = items.filter((item) => item.productData);
+  const payload = () => ({
+    warehouseId,
+    vendorId: vendor?._id,
+    requisition: requisition?._id,
+    project: project || undefined,
+    ...vatPayload(),
+    vatTreatment,
+    withholdingTaxPercentage: Number(withholdingTaxPercentage) || 0,
+    items: enteredItems.map((item) => ({
+      productId: item.productData?._id,
+      unitPrice: item.unitPrice,
+      itemDiscount: item.itemDiscount,
+      starterQuantity: item.starterQuantity,
+    })),
+  });
+  /** What keeps the invoice from being saved, or "". */
+  const problem = () =>
+    (!requisition ? translate("A Purchase Order is required to create a Purchase Invoice.", "يجب اختيار أمر شراء لإنشاء فاتورة مشتريات.") : "") ||
+    validation({ vendor, warehouse: warehouseId, items: enteredItems, poLines }, language) ||
+    (reasonMissing ? translate("VAT is 0%: give the reason this invoice carries no VAT.", "الضريبة 0%: اذكر سبب عدم وجود ضريبة على هذه الفاتورة.") : "") ||
+    (!project ? translate("A project is required to create a Purchase Invoice.", "يجب اختيار مشروع لإنشاء فاتورة مشتريات.") : "");
+
+  const workflow = useWorkflowForm({ module: "purchaseInvoice", document: workflowDocument, build: payload, validate: problem, files: attachmentFiles });
+
   // ERP CHG-05: a second click while the first save is still running is ignored - the ref is set
   // synchronously, before React re-renders the button as loading.
   const inFlight = useRef(false);
@@ -125,27 +161,9 @@ export default function NewPurchaseOrder() {
 
   function saveOrder() {
     return handleRequest(language, setLoading, setError, async () => {
-      const filteredItems = items.filter((item) => item.productData);
-
-      if (!requisition) {
-        setError(translate("A Purchase Order is required to create a Purchase Invoice.", "يجب اختيار أمر شراء لإنشاء فاتورة مشتريات."));
-        return;
-      }
-
-      const validationError = validation({ vendor, warehouse: warehouseId, items: filteredItems, poLines }, language);
-
-      if (validationError) {
-        setError(validationError);
-        return;
-      }
-
-      if (reasonMissing) {
-        setError(translate("VAT is 0%: give the reason this invoice carries no VAT.", "الضريبة 0%: اذكر سبب عدم وجود ضريبة على هذه الفاتورة."));
-        return;
-      }
-
-      if (!project) {
-        setError(translate("A project is required to create a Purchase Invoice.", "يجب اختيار مشروع لإنشاء فاتورة مشتريات."));
+      const refusal = problem();
+      if (refusal) {
+        setError(refusal);
         return;
       }
 
@@ -153,21 +171,7 @@ export default function NewPurchaseOrder() {
         language,
         method: "POST",
         url: `purchaseorder`,
-        data: {
-          warehouseId,
-          vendorId: vendor?._id,
-          requisition: requisition._id,
-          project: project || undefined,
-          ...vatPayload(),
-          vatTreatment,
-          withholdingTaxPercentage: Number(withholdingTaxPercentage) || 0,
-          items: filteredItems.map((item) => ({
-            productId: item.productData?._id,
-            unitPrice: item.unitPrice,
-            itemDiscount: item.itemDiscount,
-            starterQuantity: item.starterQuantity,
-          })),
-        },
+        data: payload(),
       });
 
       // The order is saved; a file that fails to upload is reported and can be attached from its page.
@@ -190,14 +194,14 @@ export default function NewPurchaseOrder() {
         title,
         backLink: true,
         border: true,
-        sideElements: (
+        sideElements: !workflow.governed && (
           <Button
             onClick={handleSaveOrder}
             size="md"
             px="xl"
             radius="md"
             loading={loading}
-            disabled={!requisition || !project}
+            disabled={!requisition || !project || !workflow.ready}
           >
             {translate("Save", "حفظ")}
           </Button>
@@ -290,7 +294,8 @@ export default function NewPurchaseOrder() {
 
       <hr />
 
-      <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading} />
+      {!workflowDocument && <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading || !!workflow.saving} />}
+      <WorkflowFormActions form={workflow} />
     </AdminLayoutBox>
   );
 }

@@ -9,7 +9,7 @@ import { outlineIcons, solidIcons } from "@/components/icons";
 import ErrorAlert from "@/components/ui/error-alert";
 import Modal from "@/components/ui/modal";
 import { Attachment, AttachmentLimits, AttachmentOwnerKey } from "@/types/attachment";
-import useAttachmentUpload, { checkPdf, DEFAULT_LIMITS, formatBytes } from "./use-attachment-upload";
+import useAttachmentUpload, { attachmentsUrl, attachmentUrl, checkPdf, DEFAULT_LIMITS, formatBytes } from "./use-attachment-upload";
 import PdfPreviewModal from "./pdf-preview-modal";
 
 type Pending = { key: string; file: File; progress: number; error?: string };
@@ -47,7 +47,7 @@ export default function AttachmentsPanel({
   const load = useCallback(
     () =>
       handleRequest(language, setLoading, setError, async () => {
-        const res = await privateRequest({ url: `attachments/${ownerKey}/${ownerId}`, language });
+        const res = await privateRequest({ url: attachmentsUrl(ownerKey, ownerId), language });
         setRows(res.data || []);
         if (res.limits) setLimits(res.limits);
       }),
@@ -97,7 +97,7 @@ export default function AttachmentsPanel({
     setDownloading(a._id);
     setError("");
     try {
-      await privateRequest({ url: `attachments/${a._id}/download`, download: true, filename: a.originalName, language });
+      await privateRequest({ url: `${attachmentUrl(ownerKey, ownerId, a._id)}/download`, download: true, filename: a.originalName, language });
     } catch (err) {
       setError((err as Error)?.message || translate("The download failed.", "فشل التنزيل."));
     } finally {
@@ -110,7 +110,7 @@ export default function AttachmentsPanel({
     setDeleting(true);
     setDeleteError("");
     try {
-      await privateRequest({ url: `attachments/${toDelete._id}`, method: "DELETE", language });
+      await privateRequest({ url: attachmentUrl(ownerKey, ownerId, toDelete._id), method: "DELETE", language });
       setRows((r) => r.filter((x) => x._id !== toDelete._id));
       setToDelete(null);
       notifySuccess({ language, message: translate("Attachment removed.", "تم حذف المرفق.") });
@@ -241,7 +241,7 @@ export default function AttachmentsPanel({
       )}
 
       <PdfPreviewModal
-        url={preview ? `attachments/${preview._id}/download` : null}
+        url={preview ? `${attachmentUrl(ownerKey, ownerId, preview._id)}/download` : null}
         title={preview?.originalName || ""}
         onClose={() => setPreview(null)}
       />

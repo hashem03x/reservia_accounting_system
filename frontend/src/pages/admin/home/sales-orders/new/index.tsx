@@ -23,6 +23,10 @@ import { calculateOrderTotals } from "@/utils/helpers/order-totals";
 import AttachmentPicker from "@/components/global/attachments/attachment-picker";
 import useAttachmentUpload, { uploadPendingAttachments } from "@/components/global/attachments/use-attachment-upload";
 import { notifyError } from "@/utils/helpers/notifiers";
+import useWorkflowForm from "@/components/global/workflow/use-workflow-form";
+import WorkflowFormActions from "@/components/global/workflow/workflow-form-actions";
+import { WorkflowDocument } from "@/types/workflow";
+import { orderItemsFrom } from "@/components/global/workflow/order-items";
 
 const emptyOrderItem: OrderItemInput = {
   productCode: "",
@@ -30,10 +34,14 @@ const emptyOrderItem: OrderItemInput = {
   ...noProductDetails,
 };
 
-export default function NewSalesOrder() {
+// `workflowDocument`: edits an invoice that is still in its approval workflow (not recorded yet).
+export default function NewSalesOrder({ workflowDocument = null }: { workflowDocument?: WorkflowDocument | null }) {
   const { language, translate, translations } = useLanguage();
 
-  const title = translate("New Sales Invoice", "فاتورة مبيعات جديدة");
+  const savedDraft = workflowDocument?.data;
+  const title = workflowDocument
+    ? translate(`Edit Sales Invoice ${workflowDocument.number}`, `تعديل فاتورة المبيعات ${workflowDocument.number}`)
+    : translate("New Sales Invoice", "فاتورة مبيعات جديدة");
 
   useDocumentTitle(`${title} | ${translations.adminPanel}`);
 
@@ -42,13 +50,16 @@ export default function NewSalesOrder() {
   const { data: warehouses } = useWarehouses();
   const defatulWarehouseId = warehouses.find((warehouse) => warehouse.isDefault)?._id || warehouses[0]?._id || "";
 
-  const [customer, setCustomer] = useState<Customer | null>(null);
-  const [warehouseId, setWarehouseId] = useState<string>(defatulWarehouseId);
-  const [items, setItems] = useState<OrderItemInput[]>([emptyOrderItem]);
-  const [project, setProject] = useState("");
+  const [customer, setCustomer] = useState<Customer | null>(workflowDocument?.refs.customer || null);
+  const [warehouseId, setWarehouseId] = useState<string>(savedDraft?.warehouse || defatulWarehouseId);
+  const [items, setItems] = useState<OrderItemInput[]>(() => {
+    const rows = workflowDocument ? orderItemsFrom(workflowDocument) : [];
+    return rows.length ? rows : [emptyOrderItem];
+  });
+  const [project, setProject] = useState<string>(savedDraft?.project || "");
   // ERP CHG-06: VAT starts from the company rate; 0% needs a reason.
-  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, reasonMissing, vatPayload, defaultVat } = useInvoiceVat();
-  const [withholdingTaxPercentage, setWithholdingTaxPercentage] = useState<string | number>(0);
+  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, reasonMissing, vatPayload, defaultVat } = useInvoiceVat(savedDraft);
+  const [withholdingTaxPercentage, setWithholdingTaxPercentage] = useState<string | number>(savedDraft?.withholdingTaxPercentage ?? 0);
   // Optional PDFs, uploaded right after the order is created.
   const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
   const uploadAttachment = useAttachmentUpload();
@@ -72,7 +83,8 @@ export default function NewSalesOrder() {
     setData: setCustomerProjects,
   } = useDataHandler<Project[]>({ initialData: [] });
   useEffect(() => {
-    setProject("");
+    // Its own saved customer keeps its saved project; any other customer starts without one.
+    setProject(savedDraft && customer && customer._id === savedDraft.customer ? savedDraft.project || "" : "");
     if (!customer) {
       setCustomerProjects([]);
       return;
@@ -80,7 +92,32 @@ export default function NewSalesOrder() {
     fetchProjectsRequest({ url: "projects", params: { customer: customer._id, limit: 100 }, language })
       .then((res) => setCustomerProjects(res.data))
       .catch(() => setCustomerProjects([]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customer?._id]);
+
+  const enteredItems = items.filter((item) => item.productData);
+  const payload = () => ({
+    isPrepaid: false,
+    warehouse: warehouseId,
+    project: project || undefined,
+    customer: customer?._id,
+    items: enteredItems.map((item) => ({
+      product: item.productData?._id,
+      unitPrice: item.unitPrice,
+      itemDiscount: item.itemDiscount,
+      starterQuantity: item.starterQuantity,
+    })),
+    // Always explicit numbers; 0% goes with its reason (ERP CHG-06).
+    ...vatPayload(),
+    withholdingTaxPercentage: Number(withholdingTaxPercentage) || 0,
+  });
+  /** What keeps the invoice from being saved, or "". */
+  const problem = () =>
+    validation({ customer, warehouse: warehouseId, items: enteredItems }, language) ||
+    (reasonMissing ? translate("VAT is 0%: give the reason this invoice carries no VAT.", "الضريبة 0%: اذكر سبب عدم وجود ضريبة على هذه الفاتورة.") : "") ||
+    (!project ? translate("A project is required to create a Sales Invoice.", "يجب اختيار مشروع لإنشاء فاتورة مبيعات.") : "");
+
+  const workflow = useWorkflowForm({ module: "salesOrder", document: workflowDocument, build: payload, validate: problem, files: attachmentFiles });
 
   // ERP CHG-05: a second click while the first save is still running is ignored - the ref is set
   // synchronously, before React re-renders the button as loading.
@@ -98,22 +135,9 @@ export default function NewSalesOrder() {
 
   function saveOrder() {
     return handleRequest(language, setLoading, setError, async () => {
-      const filteredItems = items.filter((item) => item.productData);
-
-      const validationError = validation({ customer, warehouse: warehouseId, items: filteredItems }, language);
-
-      if (validationError) {
-        setError(validationError);
-        return;
-      }
-
-      if (reasonMissing) {
-        setError(translate("VAT is 0%: give the reason this invoice carries no VAT.", "الضريبة 0%: اذكر سبب عدم وجود ضريبة على هذه الفاتورة."));
-        return;
-      }
-
-      if (!project) {
-        setError(translate("A project is required to create a Sales Invoice.", "يجب اختيار مشروع لإنشاء فاتورة مبيعات."));
+      const refusal = problem();
+      if (refusal) {
+        setError(refusal);
         return;
       }
 
@@ -121,21 +145,7 @@ export default function NewSalesOrder() {
         language,
         method: "POST",
         url: `sale-orders`,
-        data: {
-          isPrepaid: false,
-          warehouse: warehouseId,
-          project: project || undefined,
-          customer: customer?._id,
-          items: filteredItems.map((item) => ({
-            product: item.productData?._id,
-            unitPrice: item.unitPrice,
-            itemDiscount: item.itemDiscount,
-            starterQuantity: item.starterQuantity,
-          })),
-          // Always explicit numbers; 0% goes with its reason (ERP CHG-06).
-          ...vatPayload(),
-          withholdingTaxPercentage: Number(withholdingTaxPercentage) || 0,
-        },
+        data: payload(),
       });
 
       // The order is saved; a file that fails to upload is reported and can be attached from its page.
@@ -158,14 +168,14 @@ export default function NewSalesOrder() {
         title,
         backLink: true,
         border: true,
-        sideElements: (
+        sideElements: !workflow.governed && (
           <Button
             onClick={handleSaveOrder}
             size="md"
             px="xl"
             radius="md"
             loading={loading}
-            disabled={!project}
+            disabled={!project || !workflow.ready}
           >
             {translate("Save", "حفظ")}
           </Button>
@@ -274,7 +284,8 @@ export default function NewSalesOrder() {
 
       <hr />
 
-      <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading} />
+      {!workflowDocument && <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={loading || !!workflow.saving} />}
+      <WorkflowFormActions form={workflow} />
     </AdminLayoutBox>
   );
 }

@@ -16,27 +16,52 @@ import VendorSearch from "@/components/global/vendor-search";
 import PaymentTermsEditor from "@/components/global/payment-terms-editor";
 import OrderTaxSection from "@/components/global/order-tax-section";
 import { DocumentPaymentTerms, toPaymentTermsPayload, validateDocumentPaymentTerms } from "@/utils/helpers/document-payment-terms";
-import RequisitionItemsEditor, { EditableRequisitionItem, emptyRequisitionItem, itemIsComplete, itemPayload } from "../_components/items-editor";
+import RequisitionItemsEditor, { EditableRequisitionItem, emptyRequisitionItem, itemIsComplete, itemPayload, productLabelOf } from "../_components/items-editor";
+import useWorkflowForm from "@/components/global/workflow/use-workflow-form";
+import WorkflowFormActions from "@/components/global/workflow/workflow-form-actions";
+import { WorkflowDocument } from "@/types/workflow";
+import AttachmentPicker from "@/components/global/attachments/attachment-picker";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
-export default function NewPurchaseRequisition() {
+// `workflowDocument`: edits an order that is still in its approval workflow.
+export default function NewPurchaseRequisition({ workflowDocument = null }: { workflowDocument?: WorkflowDocument | null }) {
   const { language, translate, translations } = useLanguage();
   const navigate = useNavigate();
 
-  const title = translate("New Purchase Order", "أمر شراء جديد");
+  const savedDraft = workflowDocument?.data;
+  const title = workflowDocument
+    ? translate(`Edit Purchase Order ${workflowDocument.documentNumber || workflowDocument.number}`, `تعديل أمر الشراء ${workflowDocument.documentNumber || workflowDocument.number}`)
+    : translate("New Purchase Order", "أمر شراء جديد");
   useDocumentTitle(`${title} | ${translations.adminPanel}`);
 
-  const [vendor, setVendor] = useState<Vendor | null>(null);
-  const [project, setProject] = useState("");
-  const [issueDate, setIssueDate] = useState(today());
-  const [items, setItems] = useState<EditableRequisitionItem[]>([emptyRequisitionItem()]);
+  const [vendor, setVendor] = useState<Vendor | null>(workflowDocument?.refs.vendor || null);
+  const [project, setProject] = useState<string>(savedDraft?.project || "");
+  const [issueDate, setIssueDate] = useState<string>(savedDraft?.issueDate ? String(savedDraft.issueDate).slice(0, 10) : today());
+  const [items, setItems] = useState<EditableRequisitionItem[]>(() => {
+    const lines = (savedDraft?.items || []) as Partial<EditableRequisitionItem>[];
+    if (!lines.length) return [emptyRequisitionItem()];
+    return lines.map((line) => {
+      const product = line.product ? workflowDocument?.refs.products?.[String(line.product)] : null;
+      return {
+        product: product ? String(line.product) : null,
+        productLabel: product ? productLabelOf(product, translate) : undefined,
+        // A line the real draft holds without a product is a legacy one, kept as it is.
+        legacy: !line.product && !!workflowDocument?.documentId,
+        description: line.description || "",
+        quantity: line.quantity ?? 1,
+        unit: line.unit || "",
+        unitPrice: line.unitPrice ?? "",
+      };
+    });
+  });
   // null = the vendor's default terms are applied on save (backend termsFromVendorConfig).
-  const [paymentTerms, setPaymentTerms] = useState<DocumentPaymentTerms | null>(null);
-  const [notes, setNotes] = useState("");
+  const [paymentTerms, setPaymentTerms] = useState<DocumentPaymentTerms | null>(savedDraft?.paymentTerms || null);
+  const [notes, setNotes] = useState<string>(savedDraft?.notes || "");
+  const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
   // Feature 4: an ESTIMATE only (requisitionModel.js#vatPercentage) - pre-fills the real Purchase
   // Invoice's own VAT fields when one is later raised against this Purchase Order, nothing more.
-  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, reasonMissing, vatPayload } = useInvoiceVat();
+  const { vatPercentage, setVatPercentage, vatExemptReason, setVatExemptReason, reasonMissing, vatPayload } = useInvoiceVat(savedDraft);
   const [withholdingTaxPercentage, setWithholdingTaxPercentage] = useState<string | number>(0);
 
   const {
@@ -56,6 +81,29 @@ export default function NewPurchaseRequisition() {
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
 
+  const payload = () => ({
+    vendorId: vendor?._id,
+    project,
+    issueDate,
+    items: items.map(itemPayload),
+    ...(paymentTerms ? { paymentTerms: toPaymentTermsPayload(paymentTerms) } : {}),
+    notes: notes || undefined,
+    ...vatPayload(),
+  });
+  const workflow = useWorkflowForm({
+    module: "purchaseOrder",
+    document: workflowDocument,
+    build: payload,
+    files: attachmentFiles,
+    validate: () =>
+      (!vendor ? translate("Please select a vendor.", "يرجى اختيار بائع.") : "") ||
+      (!project ? translate("Please select a project.", "يرجى اختيار مشروع.") : "") ||
+      (!issueDate ? translate("Please enter the issue date.", "يرجى إدخال تاريخ الإصدار.") : "") ||
+      (!items.length || !items.every(itemIsComplete) ? translate("Every line needs a product, a quantity and a unit price.", "كل بند يحتاج إلى منتج وكمية وسعر وحدة.") : "") ||
+      termsError ||
+      (reasonMissing ? translate("VAT is 0%: give the reason.", "الضريبة 0%: اذكر السبب.") : ""),
+  });
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!canSubmit) return;
@@ -64,15 +112,7 @@ export default function NewPurchaseRequisition() {
         language,
         method: "POST",
         url: "requisitions",
-        data: {
-          vendorId: vendor?._id,
-          project,
-          issueDate,
-          items: items.map(itemPayload),
-          ...(paymentTerms ? { paymentTerms: toPaymentTermsPayload(paymentTerms) } : {}),
-          notes: notes || undefined,
-          ...vatPayload(),
-        },
+        data: payload(),
       });
       navigate(`/${paths.admin}/${paths.home}/${paths.purchaseRequisitions}/${response.data._id}`);
     });
@@ -84,8 +124,8 @@ export default function NewPurchaseRequisition() {
         title,
         backLink: true,
         border: true,
-        sideElements: (
-          <Button onClick={handleSubmit} size="md" px="xl" radius="md" loading={loading} disabled={!canSubmit}>
+        sideElements: !workflow.governed && (
+          <Button onClick={handleSubmit} size="md" px="xl" radius="md" loading={loading} disabled={!canSubmit || !workflow.ready}>
             {translate("Save", "حفظ")}
           </Button>
         ),
@@ -177,7 +217,15 @@ export default function NewPurchaseRequisition() {
 
       <hr />
 
-      <Textarea label={translate("Notes", "ملاحظات")} value={notes} onChange={(e) => setNotes(e.target.value)} autosize minRows={2} />
+      <Textarea label={translate("Notes", "ملاحظات")} value={notes} onChange={(e) => setNotes(e.target.value)} autosize minRows={2} error={workflow.errorFor("notes")} />
+
+      {workflow.governed && !workflowDocument && (
+        <>
+          <hr />
+          <AttachmentPicker files={attachmentFiles} onChange={setAttachmentFiles} disabled={!!workflow.saving} />
+        </>
+      )}
+      <WorkflowFormActions form={workflow} />
     </AdminLayoutBox>
   );
 }

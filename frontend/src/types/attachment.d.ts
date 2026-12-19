@@ -1,10 +1,10 @@
 // A PDF attached to a purchase order, sales order or journal entry
 // (backend: services/files/attachmentService.js, routes /attachments).
-export type AttachmentOwnerKey = "purchase-orders" | "sales-orders" | "journal-entries";
+export type AttachmentOwnerKey = "purchase-orders" | "sales-orders" | "journal-entries" | "workflow-instances";
 
 export interface Attachment {
   _id: string;
-  ownerType: "PurchaseOrder" | "SalesOrder" | "JournalEntry";
+  ownerType: "PurchaseOrder" | "SalesOrder" | "JournalEntry" | "WorkflowInstance";
   owner: string;
   originalName: string;
   contentType: string;

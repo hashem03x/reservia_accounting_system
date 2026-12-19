@@ -19,6 +19,7 @@ import { Badge, Button, Table, TextInput } from "@mantine/core";
 import ExpenseCategorySelect from "@/components/global/expense-category-select";
 import { solidIcons } from "@/components/icons";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import WorkflowNotice from "@/components/global/workflow/workflow-notice";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import EmptySection from "@/components/ui/sections/empty";
@@ -113,6 +114,7 @@ export default function Expenses() {
         ),
       }}
     >
+      <WorkflowNotice module="expense" />
       {canIReadExpenses && (
         <div
           className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-gray-100 p-3 dark:border-line sm:grid-cols-3"

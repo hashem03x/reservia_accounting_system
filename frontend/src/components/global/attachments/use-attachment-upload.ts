@@ -14,6 +14,15 @@ import { Attachment, AttachmentLimits, AttachmentOwnerKey } from "@/types/attach
 // that first response arrives.
 export const DEFAULT_LIMITS: AttachmentLimits = { maxBytes: 10 * 1024 * 1024, maxFiles: 20 };
 
+// A document still in its approval workflow has no record of its own yet: its files belong to the
+// workflow (which decides who may open them) and move to the record when it is posted.
+/** API path of a record's attachments (list / upload). */
+export const attachmentsUrl = (ownerKey: AttachmentOwnerKey, ownerId: string) =>
+  ownerKey === "workflow-instances" ? `workflow/instances/${ownerId}/attachments` : `attachments/${ownerKey}/${ownerId}`;
+/** API path of one attachment (delete; + /download). */
+export const attachmentUrl = (ownerKey: AttachmentOwnerKey, ownerId: string, attachmentId: string) =>
+  ownerKey === "workflow-instances" ? `${attachmentsUrl(ownerKey, ownerId)}/${attachmentId}` : `attachments/${attachmentId}`;
+
 const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
@@ -88,7 +97,7 @@ export default function useAttachmentUpload() {
     onProgress?: (fraction: number) => void,
   ): Promise<Attachment[]> {
     if (!user) throw new Error(translate("Sign in again to upload.", "سجّل الدخول مرة أخرى للرفع."));
-    const url = `${import.meta.env.VITE_API_URL}/attachments/${ownerKey}/${ownerId}`;
+    const url = `${import.meta.env.VITE_API_URL}/${attachmentsUrl(ownerKey, ownerId)}`;
     let result: Sent;
     try {
       result = await send(url, file, user.accessToken, language, onProgress);

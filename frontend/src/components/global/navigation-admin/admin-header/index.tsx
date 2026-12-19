@@ -1,6 +1,7 @@
 import { useDisclosure } from "@mantine/hooks";
 import { useLanguage } from "@/context/LanguageContext";
 import { navIcons } from "@/components/icons";
+import NotificationBell from "@/components/global/workflow/notification-bell";
 import ShellBrand from "../shell-brand";
 import { ShellProps } from "../shell-types";
 import MobileDrawer from "./components/mobile-drawer";
@@ -16,6 +17,8 @@ export default function AdminHeader(props: ShellProps) {
         <ShellBrand subtitle={props.subtitle} />
       </span>
 
+      <span className="flex items-center gap-1">
+        {props.showNotifications && <NotificationBell />}
       <button
         type="button"
         onClick={open}
@@ -25,6 +28,7 @@ export default function AdminHeader(props: ShellProps) {
       >
         <navIcons.Menu size={22} aria-hidden />
       </button>
+      </span>
 
       <MobileDrawer opened={opened} close={close} {...props} />
     </header>

@@ -10,14 +10,16 @@ import { VatTreatmentValue } from "@/utils/constants/vat-treatment";
  * Also carries the VAT Accounting Treatment (utils/vatTreatment.js) - purchase-side only (Purchase
  * Invoices, Expenses, Fixed Assets). A Sales Order never reads `vatTreatment`/`vatPayload`'s lack
  * of it; its own "No VAT" is expressed entirely through `vatPercentage`/`vatExemptReason` above.
+ *
+ * `initial`: an invoice that is being edited starts from its own saved values instead.
  */
-export default function useInvoiceVat() {
+export default function useInvoiceVat(initial?: { vatPercentage?: number; vatExemptReason?: string; vatTreatment?: VatTreatmentValue } | null) {
   const { settings, loaded } = useCompanySettings();
-  const [vatPercentage, setVatPercentageState] = useState<string | number>(settings.vatDefaultPct);
-  const [vatExemptReason, setVatExemptReason] = useState("");
-  const [vatTreatment, setVatTreatmentState] = useState<VatTreatmentValue>(settings.vatTreatmentDefault);
-  const touched = useRef(false);
-  const treatmentTouched = useRef(false);
+  const [vatPercentage, setVatPercentageState] = useState<string | number>(initial?.vatPercentage ?? settings.vatDefaultPct);
+  const [vatExemptReason, setVatExemptReason] = useState(initial?.vatExemptReason || "");
+  const [vatTreatment, setVatTreatmentState] = useState<VatTreatmentValue>(initial?.vatTreatment || settings.vatTreatmentDefault);
+  const touched = useRef(!!initial);
+  const treatmentTouched = useRef(!!initial?.vatTreatment);
 
   // The company rate arrives after the first render; apply it unless the user already chose a rate.
   useEffect(() => {

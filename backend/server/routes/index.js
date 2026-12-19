@@ -133,6 +133,10 @@ const mountRoutes = app => {
   app.use('/api/v1/reports', require('./reportsRoute'));
   app.use('/api/v1/accounting-reports', require('./accountingReportsRoute'));
 
+  // Configurable multi-stage workflows and internal notifications (services/workflow)
+  app.use('/api/v1/workflow', require('./workflow/workflowRoute'));
+  app.use('/api/v1/notifications', require('./notificationRoute'));
+
   // Database health route
   app.use('/api/v1/bahrain-db-health', bahrianDatabaseHealthRoute);
 

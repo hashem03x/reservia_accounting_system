@@ -27,6 +27,7 @@ type ItemDef = {
   Icon: IconType;
   resource?: LocalizedLabel<Resource>;
   adminOnly?: boolean;
+  testId?: string;
 };
 
 const admin = (...segments: string[]) => `/${[paths.admin, ...segments].join("/")}`;
@@ -45,6 +46,7 @@ export function useAdminNavigation(): NavSection[] {
         title: nav.overview,
         items: [
           { key: "dashboard", to: admin(paths.home), label: nav.dashboard, Icon: navIcons.Dashboard },
+          { key: "workflow", to: admin(paths.workflow), label: translate("Workflow", "سير العمل"), Icon: navIcons.Workflow, testId: "nav-workflow" },
           {
             key: "analytics",
             to: admin(paths.analytics),
@@ -295,6 +297,14 @@ export function useAdminNavigation(): NavSection[] {
             Icon: navIcons.AccountingPeriods,
             adminOnly: true,
           },
+          {
+            key: "workflowManagement",
+            to: admin(paths.workflowManagement),
+            label: translate("Workflow Management", "إدارة سير العمل"),
+            Icon: navIcons.WorkflowManagement,
+            adminOnly: true,
+            testId: "nav-workflow-management",
+          },
         ],
       },
     ];
@@ -305,7 +315,7 @@ export function useAdminNavigation(): NavSection[] {
       .map((s) => ({
         key: s.key,
         title: s.title,
-        items: s.items.filter(canSee).map(({ key, to, label, Icon }) => ({ key, to, label, Icon })),
+        items: s.items.filter(canSee).map(({ key, to, label, Icon, testId }) => ({ key, to, label, Icon, testId })),
       }))
       .filter((s) => s.items.length > 0);
   }, [nav, pages, user, translate]);

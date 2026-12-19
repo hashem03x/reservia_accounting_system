@@ -11,6 +11,7 @@ const { optionCapacity, liveKey } = require('../../services/commercial/revisionO
 const revisionOptions = require('../../services/commercial/revisionOptions');
 const boqExport = require('../../services/commercial/boqExportService');
 const { setFileHeaders } = require('../../utils/contentDisposition');
+const { submitToWorkflow } = require('../../services/workflow/workflowIntegration');
 const {
   shapeRevisionForRole, assertEngineeringInputWriteAllowed, assertPricingWriteAllowed,
   isPolicyLeverOverride, assertOverrideReasonGiven, PROJECT_TAB_MATRIX, widestLevel, canView,
@@ -123,6 +124,8 @@ exports.getBoqLineProcurementStatus = asyncHandler(async (req, res) => {
 });
 exports.createPr = asyncHandler(async (req, res) => {
   const requisition = await createPrService.createPrFromBoqLine(req.params.id, decodeURIComponent(req.params.component), { supplierId: req.body?.supplierId, quantity: req.body?.quantity }, { role: req.commercialRole, roles: req.commercialRoles });
+  // With an approval workflow active for Purchase Orders, this draft enters it like any other.
+  await submitToWorkflow(requisition._id, req.user);
   const data = requisition.toJSON();
   res.status(201).json(apiResponse('Purchase Order created', true, canSeeCosts(req.commercialRoles) ? data : redactMoney(data)));
 });

@@ -59,6 +59,10 @@ const paths = {
   accountingPeriods: "accounting-periods",
   expenseCategories: "expense-categories",
   companySettings: "company-settings",
+  // Multi-stage approval workflows: the role-based dashboard + documents, and the admin settings.
+  workflow: "workflow",
+  workflowDocuments: "documents",
+  workflowManagement: "workflow-management",
   incomeStatement: "income-statement",
   balanceSheet: "balance-sheet",
   cashFlowForecast: "cash-flow-forecast",

@@ -15,6 +15,8 @@ export type ShellProps = {
   roleLabel?: string;
   /** The guided tour exists for the ERP only. */
   showTour?: boolean;
+  /** The notification bell (internal notifications exist for the ERP's workflows only). */
+  showNotifications?: boolean;
   /** data-testid on the <nav> (browser tests). */
   navTestId?: string;
 };

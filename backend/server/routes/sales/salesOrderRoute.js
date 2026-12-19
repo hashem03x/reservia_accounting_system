@@ -18,6 +18,7 @@ const {
 } = require('../../controller/sales/salesOrderController');
 
 const { createCashierSalesOrderValidator } = require('../../utils/validators/salesValidator');
+const { blockDirectCreate } = require('../../services/workflow/workflowGuard');
 
 router.use(authController.protect);
 
@@ -35,7 +36,7 @@ router.get(
 );
 
 // Create sales order
-router.post('/', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.create }), createCashierSalesOrderValidator, createCashierSalesOrder);
+router.post('/', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.create }), blockDirectCreate('salesOrder'), createCashierSalesOrderValidator, createCashierSalesOrder);
 
 // Get all sales orders
 router.get('/', checkUserPermissions({ resource: Resources.salesOrders, action: Actions.read }), getAllSalesOrders);

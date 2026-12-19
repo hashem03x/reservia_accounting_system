@@ -11,6 +11,7 @@ import resources from "@/utils/constants/resources";
 import actions from "@/utils/constants/actions";
 import { Badge, Button, Table, Tooltip } from "@mantine/core";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
+import { DocumentWorkflowPanel } from "@/components/global/workflow/workflow-panel";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
 import ErrorAlert from "@/components/ui/error-alert";
@@ -167,6 +168,8 @@ export default function JournalEntryDetail() {
       }}
     >
       {actionError && <ErrorAlert error={actionError} />}
+
+      <DocumentWorkflowPanel module="journalEntry" documentId={entry._id} />
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
         <InfoCard label={translate("Date", "التاريخ")} value={formatDate(entry.date, language)} />
