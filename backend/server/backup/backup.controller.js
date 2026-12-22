@@ -39,6 +39,11 @@ const getBackups = asyncHandler(async (req, res) => {
     });
 });
 
+// GET /admin/backup/health - retention tiers kept, off-site copy status, next scheduled run.
+const getHealth = asyncHandler(async (req, res) => {
+  res.status(200).json({ success: true, data: await service.getHealth() });
+});
+
 // GET /admin/backup/backups/:id/download - streams the file (authenticated, admin-only).
 const downloadBackup = asyncHandler(async (req, res) => {
   const { stream, fileName, sizeBytes } = await service.openDownload(req.params.id);
@@ -154,6 +159,7 @@ const downloadBackupFile = (req, res) => {
 module.exports = {
   runNow,
   getBackups,
+  getHealth,
   downloadBackup,
   verifyBackup,
   deleteBackup,

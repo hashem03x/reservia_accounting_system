@@ -53,6 +53,16 @@ const backupSchema = new Schema(
       problems: [{ type: String }],
       files: { type: Number, default: null },
     },
+    // An optional off-site copy (server/backup/backup.offsite.js - any S3-compatible bucket: AWS
+    // S3, Cloudflare R2, Backblaze B2). `not_configured` on every backup taken while
+    // BACKUP_OFFSITE_* is unset; absent entirely on backups taken before this feature existed.
+    offsite: {
+      status: { type: String, enum: ['not_configured', 'uploaded', 'verified', 'verify_failed', 'failed'], default: undefined },
+      destination: { type: String, default: null },
+      error: { type: String, default: null },
+      uploadedAt: { type: Date, default: null },
+      verifiedAt: { type: Date, default: null },
+    },
     error: { type: String, default: null },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     startedAt: { type: Date, default: Date.now },

@@ -16,6 +16,7 @@ router.use(authController.allowedTo('admin'));
 
 router.post('/run', c.runNow); // a manual full backup (written, then verified)
 router.get('/backups', c.getBackups); // history + last successful backup
+router.get('/health', c.getHealth); // retention tiers kept, off-site copy status, next scheduled run
 router.get('/backups/:id/download', c.downloadBackup);
 router.post('/backups/:id/verify', c.verifyBackup);
 router.delete('/backups/:id', c.deleteBackup); // { confirm: "DELETE" }

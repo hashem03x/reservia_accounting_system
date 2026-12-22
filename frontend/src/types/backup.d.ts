@@ -31,6 +31,15 @@ export interface BackupRecord {
   };
   fileFailures?: { source: string; key: string; name?: string; refs: string[]; error: string }[];
   verification?: { ok: boolean | null; checkedAt: string | null; problems: string[]; files?: number | null };
+  // The optional off-site copy (server/backup/backup.offsite.js - AWS S3 / Cloudflare R2 /
+  // Backblaze B2). Absent entirely on backups taken before this existed.
+  offsite?: {
+    status: "not_configured" | "uploaded" | "verified" | "verify_failed" | "failed";
+    destination?: string | null;
+    error?: string | null;
+    uploadedAt?: string | null;
+    verifiedAt?: string | null;
+  };
   error?: string | null;
   createdBy?: { _id: string; name: string } | null;
   startedAt: string;
@@ -68,4 +77,20 @@ export interface BackupOverview {
   lastFullAt?: string | null;
   storage: "gridfs" | "filesystem";
   settings: { backupTime: string; timezone: string; maxFiles: number };
+}
+
+// GET /admin/backup/health (server/backup/backup.retention.js + backup.offsite.js).
+export interface BackupHealth {
+  retention: {
+    policy: { dailyDays: number; weeklyWeeks: number; monthlyMonths: number };
+    kept: { daily: number; weekly: number; monthly: number };
+    totalKept: number;
+    totalScheduled: number;
+  };
+  offsite: { configured: boolean; bucket?: string; endpoint?: string };
+  lastOffsite: BackupRecord["offsite"] | null;
+  lastScheduledAt: string | null;
+  lastScheduledVerification: { ok: boolean | null; checkedAt: string | null; problems: string[]; files?: number | null } | null;
+  nextScheduledRun: string;
+  cronMode: "vercel" | "node-cron";
 }

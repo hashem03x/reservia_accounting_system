@@ -252,6 +252,40 @@ test('a large collection is streamed (never loaded whole) and round-trips; reten
   assert.ok(await Backup.exists({ _id: first._id, status: 'completed' }), 'manual backups are never pruned');
 });
 
+// Opus review (22 Dec 2026, finding 1): applyTieredRetention and pruneScheduled used to run back to
+// back in runBackup() with no knowledge of each other, so pruneScheduled's own "keep newest
+// maxFiles" cap (default 10) deleted every weekly/monthly keeper the retention pass had just
+// decided to protect on the very next line - the headline 30-day/12-week/12-month policy was
+// completely inert in production. This test exercises the actual composed sequence runBackup()
+// uses, not the two functions in isolation (which is exactly what let the bug through the first
+// time), and would have failed before the fix.
+test('tiered retention survives the SAME maxFiles prune runBackup() runs right after it - the composed sequence, not the two functions in isolation', async () => {
+  await Backup.deleteMany({ kind: 'scheduled' });
+  const retention = require('../../backup/backup.retention');
+  const now = new Date();
+  const dayMs = 24 * 60 * 60 * 1000;
+  // One backup per retention tier: a recent daily, one 45 days old (weekly tier), one 200 days old
+  // (monthly tier) - all real documents the service's own createBackup writes, back-dated after
+  // creation (createBackup always stamps "now"; the policy only cares about createdAt's age).
+  const ages = [1, 45, 200];
+  const ids = [];
+  for (const daysAgo of ages) {
+    // eslint-disable-next-line no-await-in-loop
+    const b = await service.createBackup({ kind: 'scheduled' });
+    // eslint-disable-next-line no-await-in-loop
+    await Backup.updateOne({ _id: b._id }, { $set: { createdAt: new Date(now.getTime() - daysAgo * dayMs) } });
+    ids.push(String(b._id));
+  }
+  // maxFiles = 1 (far smaller than the 3 the policy wants to keep) - the exact production default
+  // shape (default maxFiles is 10, always smaller than full GFS depth of ~54) that triggered the bug.
+  await retention.applyTieredRetention(now);
+  const keepers = await retention.currentKeeperIds(now);
+  assert.equal(keepers.size, 3, 'retention itself should want to keep one backup per tier');
+  await service.pruneScheduled(1, keepers);
+  const remaining = await Backup.find({ kind: 'scheduled', status: 'completed' }).select('_id').lean();
+  assert.deepEqual(remaining.map(r => String(r._id)).sort(), ids.sort(), 'every retention-protected backup must survive the maxFiles prune that runs right after it');
+});
+
 test('only administrators reach the backup routes; the cron endpoint needs CRON_SECRET', async () => {
   const router = require('../../backup/backup.routes');
   const authController = require('../../controller/user/authController');

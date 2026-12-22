@@ -13,7 +13,7 @@ import EmptySection from "@/components/ui/sections/empty";
 import ErrorAlert from "@/components/ui/error-alert";
 import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/components/ui/data-table";
 import { outlineIcons } from "@/components/icons";
-import { BackupOverview, BackupRecord, BackupScope, RestoreRecord } from "@/types/backup";
+import { BackupHealth, BackupOverview, BackupRecord, BackupScope, RestoreRecord } from "@/types/backup";
 import ConfirmTextModal from "./_components/confirm-text-modal";
 
 const formatSize = (bytes: number) =>
@@ -35,18 +35,21 @@ export default function BackupRestore() {
 
   const [overview, setOverview] = useState<BackupOverview | null>(null);
   const [restores, setRestores] = useState<RestoreRecord[]>([]);
+  const [health, setHealth] = useState<BackupHealth | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   function load() {
     handleRequest(language, setLoading, setError, async () => {
-      const [res, restoresRes] = await Promise.all([
+      const [res, restoresRes, healthRes] = await Promise.all([
         privateRequest({ url: "admin/backup/backups", language }),
         privateRequest({ url: "admin/backup/restores", language }),
+        privateRequest({ url: "admin/backup/health", language }),
       ]);
       setOverview(res.data);
       setRestores(restoresRes.data || []);
+      setHealth(healthRes.data || null);
     });
   }
   useEffect(() => {
@@ -108,6 +111,22 @@ export default function BackupRestore() {
           {translate(en, ar)}
         </Badge>
       </Tooltip>
+    );
+  };
+
+  const offsiteBadge = (status: NonNullable<BackupRecord["offsite"]>["status"]) => {
+    const map: Record<string, [string, string, string]> = {
+      verified: ["teal", "Off-site: verified", "خارجي: تم التحقق"],
+      uploaded: ["blue", "Off-site: uploaded", "خارجي: تم الرفع"],
+      verify_failed: ["orange", "Off-site: verify failed", "خارجي: فشل التحقق"],
+      failed: ["red", "Off-site: failed", "خارجي: فشل"],
+      not_configured: ["gray", "Off-site: not set up", "خارجي: غير مُعد"],
+    };
+    const [color, en, ar] = map[status] || ["gray", "-", "-"];
+    return (
+      <Badge color={color} variant="light" className="min-w-max">
+        {translate(en, ar)}
+      </Badge>
     );
   };
 
@@ -440,6 +459,77 @@ export default function BackupRestore() {
         </div>
       </div>
 
+      {health && (
+        <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-4">
+          <div className="rounded-lg border border-gray-100 p-3">
+            <p className="text-xs text-gray-500">{translate("Next scheduled run", "موعد التشغيل القادم")}</p>
+            <p className="mt-1 font-semibold">{formatDateAndTime(health.nextScheduledRun, language)}</p>
+            {health.cronMode === "vercel" && (
+              <Tooltip
+                label={translate(
+                  "On Vercel the real trigger is the fixed schedule in vercel.json's crons entry, not this setting directly - keep them in sync by hand after changing the time above, and redeploy.",
+                  "على Vercel يكون المُشغّل الفعلي هو الجدول الثابت في crons الخاص بـ vercel.json، وليس هذا الإعداد مباشرة - حافظ على تطابقهما يدوياً بعد تغيير الوقت أعلاه، ثم أعد النشر.",
+                )}
+                multiline
+                w={280}
+              >
+                <p className="mt-0.5 text-xs text-yellow-600 underline decoration-dotted">
+                  {translate("Running on Vercel Cron - verify vercel.json matches", "يعمل عبر Vercel Cron - تحقق من تطابق vercel.json")}
+                </p>
+              </Tooltip>
+            )}
+          </div>
+          <div className="rounded-lg border border-gray-100 p-3">
+            <p className="text-xs text-gray-500">{translate("Off-site copy", "النسخة الخارجية")}</p>
+            <div className="mt-1">
+              {health.offsite.configured ? (
+                <Tooltip label={health.lastOffsite?.destination || health.lastOffsite?.error || ""} disabled={!health.lastOffsite?.destination && !health.lastOffsite?.error}>
+                  <span>{offsiteBadge(health.lastOffsite?.status || "not_configured")}</span>
+                </Tooltip>
+              ) : (
+                <Tooltip
+                  label={translate(
+                    "Set BACKUP_OFFSITE_BUCKET, _ACCESS_KEY_ID and _SECRET_ACCESS_KEY (AWS S3, Cloudflare R2 or Backblaze B2) to enable.",
+                    "اضبط BACKUP_OFFSITE_BUCKET و_ACCESS_KEY_ID و_SECRET_ACCESS_KEY (AWS S3 أو Cloudflare R2 أو Backblaze B2) للتفعيل.",
+                  )}
+                  multiline
+                  w={280}
+                >
+                  <span>{offsiteBadge("not_configured")}</span>
+                </Tooltip>
+              )}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-100 p-3">
+            <p className="text-xs text-gray-500">
+              {translate(
+                `Retention kept (daily ${health.retention.policy.dailyDays}d / weekly ${health.retention.policy.weeklyWeeks}w / monthly ${health.retention.policy.monthlyMonths}mo)`,
+                `المحتفظ به (يومي ${health.retention.policy.dailyDays} يوم / أسبوعي ${health.retention.policy.weeklyWeeks} أسبوع / شهري ${health.retention.policy.monthlyMonths} شهر)`,
+              )}
+            </p>
+            <p className="mt-1 font-semibold">
+              {translate(
+                `${health.retention.kept.daily} daily · ${health.retention.kept.weekly} weekly · ${health.retention.kept.monthly} monthly`,
+                `${health.retention.kept.daily} يومية · ${health.retention.kept.weekly} أسبوعية · ${health.retention.kept.monthly} شهرية`,
+              )}
+            </p>
+          </div>
+          <div className="rounded-lg border border-gray-100 p-3">
+            <p className="text-xs text-gray-500">{translate("Last integrity spot-check", "آخر فحص سلامة دوري")}</p>
+            <p className="mt-1 font-semibold">
+              {health.lastScheduledVerification?.ok === true
+                ? translate("Healthy", "سليم")
+                : health.lastScheduledVerification?.ok === false
+                  ? translate("Problems found", "تم العثور على مشكلات")
+                  : translate("Not checked yet", "لم يُفحص بعد")}
+            </p>
+            {health.lastScheduledAt && (
+              <p className="mt-0.5 text-xs text-gray-500">{formatDateAndTime(health.lastScheduledAt, language)}</p>
+            )}
+          </div>
+        </div>
+      )}
+
       {uploadProgress !== null && (
         <div className="mb-4 flex flex-col gap-1">
           <span className="text-sm text-gray-600">
@@ -505,6 +595,7 @@ export default function BackupRestore() {
                 <Table.Th>{translate("Contents", "المحتوى")}</Table.Th>
                 <Table.Th>{translate("Status", "الحالة")}</Table.Th>
                 <Table.Th>{translate("Verified", "التحقق")}</Table.Th>
+                <Table.Th>{translate("Off-site", "خارجي")}</Table.Th>
                 <Table.Th className="text-end">{translate("Records", "السجلات")}</Table.Th>
                 <Table.Th className="text-end">{translate("Files", "الملفات")}</Table.Th>
                 <Table.Th className="text-end">{translate("Data / files", "البيانات / الملفات")}</Table.Th>
@@ -547,6 +638,15 @@ export default function BackupRestore() {
                           <Badge color="red" variant="dot" className="min-w-max">
                             {translate("Problems", "مشكلات")}
                           </Badge>
+                        </Tooltip>
+                      ) : (
+                        "-"
+                      )}
+                    </Table.Td>
+                    <Table.Td className="whitespace-nowrap">
+                      {b.offsite ? (
+                        <Tooltip label={b.offsite.destination || b.offsite.error || ""} disabled={!b.offsite.destination && !b.offsite.error}>
+                          <span>{offsiteBadge(b.offsite.status)}</span>
                         </Tooltip>
                       ) : (
                         "-"

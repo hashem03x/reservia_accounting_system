@@ -16,6 +16,8 @@ const { notifyFailure } = require('./backup.notifier');
 const store = require('./backup.store');
 const { writeBackup, verifyBackup, scopeOf, FileBackupError } = require('./backup.format');
 const { filesFor, cloudinaryRefs, localPath, uploadsDir, GRIDFS_BUCKET, FILE_COLLECTIONS } = require('./backup.files');
+const offsite = require('./backup.offsite');
+const { applyTieredRetention, currentKeeperIds, selectSpotCheckCandidate, retentionSummary } = require('./backup.retention');
 
 // Full system backups and restores of Reservia: every business collection of the database (users and
 // permissions, chart of accounts, journal entries and numbering counters, customers, vendors,
@@ -94,6 +96,73 @@ async function verifyStored(record) {
 }
 
 /**
+ * Best-effort off-site copy of a backup that just completed (createBackup / completeUpload) - a
+ * no-op unless BACKUP_OFFSITE_* is configured (backup.offsite.js). Never throws and never undoes
+ * or fails the backup itself; a problem is recorded on `offsite` and alerted through the same
+ * failure notifier as everything else in this file.
+ */
+async function copyOffsite(record) {
+  // Checked BEFORE opening a read stream - store.openRead(record) is a real GridFS download
+  // stream / fs file descriptor; evaluating it as an argument regardless of whether offsite is
+  // configured would leak one on every single backup for no reason.
+  if (!offsite.isConfigured()) {
+    await Backup.updateOne({ _id: record._id }, { $set: { offsite: { status: 'not_configured' } } });
+    return;
+  }
+  const result = await offsite.upload({ fileName: record.fileName, stream: store.openRead(record), sizeBytes: record.sizeBytes, sha256: record.sha256 }).catch(err => ({
+    ok: false,
+    error: String(err.message || err).slice(0, 500),
+  }));
+  if (result.skipped) {
+    await Backup.updateOne({ _id: record._id }, { $set: { offsite: { status: 'not_configured' } } });
+    return;
+  }
+  if (!result.ok) {
+    await Backup.updateOne({ _id: record._id }, { $set: { offsite: { status: 'failed', error: result.error } } });
+    await notifyFailure(new Error(`Off-site copy of backup "${record.fileName}" failed: ${result.error}`));
+    return;
+  }
+  const check = await offsite.verify({ fileName: record.fileName, sizeBytes: record.sizeBytes }).catch(err => ({ ok: false, error: String(err.message || err).slice(0, 500) }));
+  if (check.ok) {
+    await Backup.updateOne(
+      { _id: record._id },
+      { $set: { offsite: { status: 'verified', destination: result.destination, uploadedAt: new Date(), verifiedAt: new Date() } } }
+    );
+  } else {
+    await Backup.updateOne(
+      { _id: record._id },
+      { $set: { offsite: { status: 'verify_failed', destination: result.destination, error: check.error, uploadedAt: new Date() } } }
+    );
+    await notifyFailure(new Error(`Off-site copy of backup "${record.fileName}" could not be verified: ${check.error || 'size mismatch'}`));
+  }
+}
+
+/**
+ * Re-verifies one older RETAINED scheduled backup (weekly/monthly tier - see backup.retention.js)
+ * per scheduled run - a spot-check that the long-tail of backups kept for GFS retention is still
+ * readable, not only the one just taken. A failed check is alerted through the same notifier as a
+ * failed backup; it never fails or blocks the scheduled run that triggered it.
+ */
+async function spotCheckRetained() {
+  const candidates = await Backup.find({ kind: 'scheduled', status: 'completed' })
+    .select('_id createdAt verification')
+    .lean();
+  const target = selectSpotCheckCandidate(candidates, new Date());
+  if (!target) return null;
+  const record = await Backup.findById(target._id).lean();
+  if (!record) return null;
+  let result;
+  try {
+    result = await verifyStored(record);
+  } catch (err) {
+    await notifyFailure(new Error(`Scheduled integrity spot-check could not read backup "${record.fileName}" (${record._id}): ${err.message || err}`));
+    return { id: record._id, fileName: record.fileName, ok: false, problems: [String(err.message || err)] };
+  }
+  if (!result.ok) await notifyFailure(new Error(`Scheduled integrity spot-check failed for backup "${record.fileName}" (${record._id}): ${result.problems.join('; ')}`));
+  return { id: record._id, fileName: record.fileName, ok: result.ok, problems: result.problems };
+}
+
+/**
  * Creates a backup. `kind`: manual | scheduled | pre-restore. `scope`: full (database + every stored
  * file) | database. Resolves with the completed, verified record; a failed backup is recorded as
  * failed (with the files that could not be read), its partial file removed, and rejected.
@@ -123,7 +192,8 @@ async function createBackup({ kind = 'manual', scope = 'full', userId = null, sk
     record.verification = { ok: true, checkedAt: new Date(), problems: [], files: verification.files.count };
     await record.save();
     console.log(`[Backup] ${kind} ${scope} backup completed (${record.fileName}, ${manifest.totalDocuments} documents, ${record.files.count} files, ${sizeBytes} bytes).`);
-    return record.toObject();
+    await copyOffsite(record);
+    return (await Backup.findById(record._id).lean()) || record.toObject();
   } catch (err) {
     // GridFS: abort removes the chunks already written; a file stream is closed and deleted below.
     if (!target.stream.writableFinished) {
@@ -166,21 +236,38 @@ async function createBackup({ kind = 'manual', scope = 'full', userId = null, sk
 async function runBackup() {
   try {
     const record = await createBackup({ kind: 'scheduled', scope: 'full' });
-    await pruneScheduled(getSettings().maxFiles);
+    await applyTieredRetention(); // additive GFS thinning (daily 30d / weekly 12w / monthly 12mo)
+    // Opus review (22 Dec 2026, finding 1): pruneScheduled used to run right after this with no
+    // knowledge of what the line above had just decided to keep, and would delete every
+    // weekly/monthly keeper on the very next line (all of them are, by construction, older than the
+    // newest `maxFiles` dailies) - the GFS policy was completely inert in production. Passing the
+    // current keeper ids makes `maxFiles` an additional ceiling, never a way to undercut this policy.
+    await pruneScheduled(getSettings().maxFiles, await currentKeeperIds());
+    await spotCheckRetained(); // integrity re-check of one older retained backup - alerts, never throws for a bad file
     return record;
   } catch (err) {
     await notifyFailure(err);
     if (err.statusCode !== 422) throw err;
     const fallback = await createBackup({ kind: 'scheduled', scope: 'database', skipIdleCheck: true });
-    await pruneScheduled(getSettings().maxFiles);
+    await applyTieredRetention();
+    await pruneScheduled(getSettings().maxFiles, await currentKeeperIds());
+    await spotCheckRetained();
     return { ...fallback, fallbackFrom: err.message };
   }
 }
 
-/** Keeps the newest `keep` scheduled backups; older scheduled files are deleted (manual ones never). */
-async function pruneScheduled(keep) {
+/**
+ * Keeps the newest `keep` scheduled backups; older scheduled files are deleted (manual ones never).
+ * `protectedIds` (Opus review, 22 Dec 2026, finding 1): ids `backup.retention.js`'s tiered GFS
+ * policy has decided to keep for the long term - these are NEVER deleted here regardless of `keep`,
+ * so this cap can only ever ADD restriction on top of that policy's own decisions, never remove one
+ * of them. Omitting it (every pre-existing caller/test) reproduces the exact old "keep newest N"
+ * behavior unchanged.
+ */
+async function pruneScheduled(keep, protectedIds = new Set()) {
   const max = Math.max(1, Number(keep) || 10);
-  const old = await Backup.find({ kind: 'scheduled', status: 'completed' }).sort({ createdAt: -1 }).skip(max).lean();
+  const all = await Backup.find({ kind: 'scheduled', status: 'completed' }).sort({ createdAt: -1 }).lean();
+  const old = all.slice(max).filter(record => !protectedIds.has(String(record._id)));
   for (const record of old) {
     // eslint-disable-next-line no-await-in-loop
     await store.remove(record);
@@ -188,6 +275,59 @@ async function pruneScheduled(keep) {
     await Backup.updateOne({ _id: record._id }, { $set: { status: 'deleted', deletedAt: new Date() } });
   }
   return old.length;
+}
+
+/**
+ * A wall-clock "HH:mm" in `timezone`, converted to the matching UTC instant, by re-deriving that
+ * zone's offset AT the guessed instant (correct across DST without a date library).
+ */
+function zonedTimeToUtc(year, month, day, hour, minute, timezone) {
+  const guess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
+  const fmt = new Intl.DateTimeFormat('en-US', { timeZone: timezone, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const p = Object.fromEntries(fmt.formatToParts(guess).map(x => [x.type, x.value]));
+  const asIfUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour) % 24, Number(p.minute), Number(p.second));
+  return new Date(guess.getTime() + (guess.getTime() - asIfUtc));
+}
+
+/**
+ * The next time the daily backup is due, per the in-app schedule (Admin -> Backup & Restore ->
+ * backupTime/timezone - backup.settings.js). This is what the LOCAL node-cron scheduler
+ * (backup.scheduler.js) actually follows. On Vercel there is no live scheduler process at all -
+ * the real trigger is the static UTC schedule in `backend/vercel.json`'s `crons` entry, which does
+ * NOT automatically track this setting (Vercel Cron schedules are fixed at deploy time). The
+ * caller should show both: this value, and - when `process.env.VERCEL` - a note that the actual
+ * Vercel Cron schedule must be kept in sync by hand.
+ */
+function nextScheduledRun(now = new Date()) {
+  const { backupTime, timezone } = getSettings();
+  const [hh, mm] = String(backupTime || '02:00')
+    .split(':')
+    .map(Number);
+  const dateFmt = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const todayParts = Object.fromEntries(dateFmt.formatToParts(now).map(x => [x.type, x.value]));
+  let candidate = zonedTimeToUtc(Number(todayParts.year), Number(todayParts.month), Number(todayParts.day), hh, mm, timezone);
+  if (candidate.getTime() <= now.getTime()) {
+    const tomorrowParts = Object.fromEntries(dateFmt.formatToParts(new Date(now.getTime() + 24 * 60 * 60 * 1000)).map(x => [x.type, x.value]));
+    candidate = zonedTimeToUtc(Number(tomorrowParts.year), Number(tomorrowParts.month), Number(tomorrowParts.day), hh, mm, timezone);
+  }
+  return candidate;
+}
+
+/** Admin -> Backup & Restore overview extras: retention tiers kept, off-site status, next run. */
+async function getHealth() {
+  const [retention, lastScheduled] = await Promise.all([
+    retentionSummary(),
+    Backup.findOne({ kind: 'scheduled', status: 'completed' }).sort({ createdAt: -1 }).select('completedAt offsite verification').lean(),
+  ]);
+  return {
+    retention,
+    offsite: offsite.describe(),
+    lastOffsite: lastScheduled?.offsite || null,
+    lastScheduledAt: lastScheduled?.completedAt || null,
+    lastScheduledVerification: lastScheduled?.verification || null,
+    nextScheduledRun: nextScheduledRun(),
+    cronMode: process.env.VERCEL ? 'vercel' : 'node-cron',
+  };
 }
 
 // Records written before files were included have no scope / format version 2: database only.
@@ -304,7 +444,9 @@ async function completeUpload(uploadId, userId) {
     }
     await record.save();
     if (!result.ok) await store.remove(record);
-    return { backup: withScope(record.toObject()), verification: result };
+    else await copyOffsite(record);
+    const saved = result.ok ? (await Backup.findById(record._id).lean()) || record.toObject() : record.toObject();
+    return { backup: withScope(saved), verification: result };
   } finally {
     await chunks().deleteMany({ upload: id });
     await uploads().deleteOne({ _id: id });
@@ -708,4 +850,7 @@ module.exports = {
   completeUpload,
   restoreBackup,
   CHUNK_MAX_BYTES,
+  getHealth,
+  spotCheckRetained,
+  nextScheduledRun,
 };

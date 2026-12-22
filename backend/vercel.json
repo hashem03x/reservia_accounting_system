@@ -20,5 +20,11 @@
       "src": "/(.*)",
       "dest": "api/index.js"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/admin/backup/cron",
+      "schedule": "0 0 * * *"
+    }
   ]
 }
