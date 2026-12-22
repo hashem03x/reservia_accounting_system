@@ -171,6 +171,10 @@ const mountRoutes = app => {
   app.use('/api/v1/crm/reports', require('./crm/reportRoute'));
   app.use('/api/v1/crm/team', require('./crm/teamRoute'));
   app.use('/api/v1/crm/attachments', require('./crm/leadAttachmentRoute').byId);
+  // Contacts tab (Developer Request, 22 Dec 2026) - a distinct entity from CrmLead (see
+  // models/crm/contactModel.js's own header comment); "linked leads/deals" are derived at read time
+  // by phone match, never a schema change to leadModel.js/leadService.js.
+  app.use('/api/v1/crm/contacts', require('./crm/contactRoute'));
 
   // Reservia Commercial - engineering estimation, BOQ, pricing and quotation workflow
   // (services/commercial/*). Calculation logic is Excel-sourced (On_Grid.xlsx/Off_Grid.xlsx/

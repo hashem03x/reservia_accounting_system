@@ -76,6 +76,9 @@ const paths = {
   dashboard: "dashboard",
   pipeline: "pipeline",
   leads: "leads",
+  // Contacts tab (Developer Request, 22 Dec 2026) - a spreadsheet-style list of every Reservia
+  // contact, distinct from Leads (see frontend/src/types/crm.ts CrmContact's own header comment).
+  contacts: "contacts",
   performance: "performance",
   integrations: "integrations",
   website: "website",

@@ -146,6 +146,17 @@ exports.createLead = asyncHandler(async (req, res) => {
   const canSetOwner = ASSIGNERS.includes(req.crmRole);
   const input = canSetOwner ? req.body : { ...req.body, owner: undefined };
   const { lead, created } = await leadService.intakeLead(input, { userId: req.user._id });
+  // Contacts tab (Developer Request, 22 Dec 2026, section 4: "Contacts from the website form and
+  // other lead sources appear here automatically") - the manual "New Lead" form is the other of the
+  // two call sites for this best-effort hook (the other is leadIntakeService.js#processIntake,
+  // covering every automated/CSV channel); never inside leadService.js#intakeLead itself.
+  try {
+    // eslint-disable-next-line global-require
+    const { autoCreateContactFromLead } = require('../../services/crm/contactAutoCreateService');
+    await autoCreateContactFromLead(lead, { userId: req.user._id });
+  } catch (err) {
+    console.error(`[CRM] auto-create-contact failed for lead ${lead?.refCode || lead?._id}: ${err.message}`);
+  }
   res.status(created ? 201 : 200).json(apiResponse(created ? 'Lead created successfully' : 'A lead for this phone number already exists - merged.', true, lead));
 });
 

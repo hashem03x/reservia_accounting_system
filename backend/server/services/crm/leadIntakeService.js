@@ -4,10 +4,12 @@ const crypto = require('crypto');
 const ApiError = require('../../utils/apiError');
 const Activity = require('../../models/crm/activityModel');
 const IntakeEvent = require('../../models/crm/intakeEventModel');
+const Lead = require('../../models/crm/leadModel');
 const leadService = require('./leadService');
 const { INTEGRATION_CHANNELS, SOURCES } = require('../../utils/crm/constants');
 const { normalizeSource } = require('../../utils/crm/sourceNormalization');
 const { parseSubmissionTimestamp } = require('../../utils/crm/businessDate');
+const { autoCreateContactFromLead } = require('./contactAutoCreateService');
 
 // Reservia CRM - the unified lead-intake service (Change Request 2, item 6: "All incoming leads must
 // pass through the same centralized lead creation service"). Every external door - the website
@@ -79,11 +81,13 @@ async function processIntake({ channel, externalId = null, lead: input, note = '
     let leadId = event?.lead || null;
     let refCode = null;
     let created = event?.leadCreated || false;
+    let leadForContact = null;
     if (!leadId) {
       const result = await leadService.intakeLead(input, { autoAssign: true, ...options });
       leadId = result.lead._id;
       refCode = result.lead.refCode;
       created = result.created;
+      leadForContact = result.lead;
       if (event) await IntakeEvent.updateOne({ _id: event._id }, { $set: { lead: leadId, leadCreated: created } });
     }
     if (note && !event?.noteRecorded) {
@@ -92,6 +96,20 @@ async function processIntake({ channel, externalId = null, lead: input, note = '
     }
     if (event) await IntakeEvent.updateOne({ _id: event._id }, { $set: { status: 'processed', processedAt: new Date(), lastError: null } });
     console.info(`[CRM intake] channel=${channel} ${created ? 'created' : 'merged'} lead=${leadId}${externalId ? ' (idempotent)' : ''}`);
+
+    // Contacts tab (Developer Request, 22 Dec 2026, section 4: "Contacts from the website form and
+    // other lead sources appear here automatically") - best-effort (the hook itself never throws,
+    // see contactAutoCreateService.js's own header), awaited so callers/tests see a deterministic
+    // result, but never allowed to fail THIS response: any surprise rejection is swallowed here too.
+    // Never inside services/crm/leadService.js#intakeLead itself - this is one of exactly two call
+    // sites (the other is controller/crm/leadController.js#createLead, the manual "New Lead" form).
+    try {
+      if (!leadForContact) leadForContact = await Lead.findById(leadId).lean();
+      if (leadForContact) await autoCreateContactFromLead(leadForContact, { userId: options.userId || null });
+    } catch (err) {
+      console.error(`[CRM intake] auto-create-contact failed for lead ${leadId}: ${err.message}`);
+    }
+
     return { leadId, refCode, created, replay: false };
   } catch (err) {
     if (event) await IntakeEvent.updateOne({ _id: event._id }, { $set: { status: 'failed', lastError: safeError(err) } }).catch(() => {});

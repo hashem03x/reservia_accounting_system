@@ -525,3 +525,109 @@ export type CrmIntakeEvent = {
   createdAt: string;
   processedAt: string | null;
 };
+
+// ===================== Contacts tab (Developer Request, 22 Dec 2026) =====================
+// Mirrors backend/server/models/crm/contactModel.js / companyModel.js / contactCategoryModel.js
+// exactly. A Contact is a distinct entity from CrmLead (a Lead is one sales enquiry keyed by phone
+// number; a Contact is a person - client, supplier, dealer/well driller, partner, consultant,
+// government contact, media, ...). "Linked leads and deals" are derived server-side at READ time by
+// phone match - see CrmContactDetail below - never stored on the Contact itself.
+
+export type CrmCompany = { _id: string; name: string; website?: string | null };
+
+// backend utils/crm/contactConstants.js CONTACT_LEAD_SOURCES - deliberately its OWN list, not
+// CRM_SOURCES (see that file's header comment for why).
+export const CRM_CONTACT_LEAD_SOURCES = ["Website", "WhatsApp", "Meta", "TikTok", "LinkedIn", "Referral", "Event", "Other"] as const;
+export type CrmContactLeadSource = (typeof CRM_CONTACT_LEAD_SOURCES)[number];
+
+// The category list is a small, ADMIN-EDITABLE database collection (CrmContactCategory), not a
+// hard-coded union - fetched from GET /crm/contacts/categories, never hardcoded here beyond the
+// request's own 9 seeded defaults' shape.
+export type CrmContactCategory = {
+  _id: string;
+  key: string;
+  labelEn: string;
+  labelAr: string | null;
+  order: number;
+  active: boolean;
+  system: boolean;
+};
+
+export type CrmContact = {
+  _id: string;
+  nameEn: string | null;
+  nameAr: string | null;
+  jobTitle: string | null;
+  company: CrmCompany | null;
+  companyName: string | null;
+  category: string | null;
+  mobileE164: string | null;
+  officePhone: string | null;
+  email: string | null;
+  website: string | null;
+  linkedin: string | null;
+  city: string | null;
+  governorate: string | null;
+  region: string | null;
+  leadSource: CrmContactLeadSource | null;
+  owner: { _id: string; name: string; email?: string } | null;
+  tags: string[];
+  notes: string | null;
+  sourceLead: string | null;
+  autoCreated: boolean;
+  createdBy: { _id: string; name: string } | null;
+  updatedBy: { _id: string; name: string } | null;
+  createdAt: string;
+  updatedAt: string;
+  archived: boolean;
+  archivedAt: string | null;
+  archivedBy: { _id: string; name: string } | null;
+  archiveReason: string | null;
+};
+
+export type CrmContactLinkedLead = { _id: string; refCode: string; name: string | null; phoneE164: string; stage: CrmStage; valueEgp: number | null; archived: boolean; createdAt: string };
+export type CrmContactLinkedDeal = { _id: string; projectCode: string; name: string; dealNumber: string | null; category: string; outcome: string | null; estimatedKwp: number | null };
+export type CrmContactDetail = { contact: CrmContact; linkedLeads: CrmContactLinkedLead[]; linkedDeals: CrmContactLinkedDeal[] };
+
+// ---------------------------------- Import (Developer Request section 3) ----------------------------------
+
+export type CrmContactImportDuplicateResolution = "skip" | "merge" | "update";
+
+export type CrmContactImportParseResult = {
+  headers: string[];
+  totalRows: number;
+  sampleRows: Record<string, string>[];
+  suggestedMapping: Record<string, string | null>;
+};
+
+export type CrmContactImportPreviewRow = { row: number; data: Record<string, string>; errors: { column?: string | null; value?: unknown; message: string }[]; duplicate: { name: string; source: "existing" | "row" } | null };
+export type CrmContactImportPreviewResult = {
+  headers: string[];
+  totalRows: number;
+  validCount: number;
+  invalidCount: number;
+  duplicateCount: number;
+  previewRows: CrmContactImportPreviewRow[];
+  errors: { row: number; errors: { column?: string | null; message: string }[] }[];
+};
+
+export type CrmContactImportCommitResult = {
+  created: { row: number; id: string }[];
+  updated: { row: number; id: string }[];
+  skipped: { row: number; message: string }[];
+  failed: { row: number; errors: { column?: string | null; message: string }[] }[];
+  totalRows: number;
+};
+
+export type CrmContactImportLog = {
+  _id: string;
+  fileName: string | null;
+  totalRows: number;
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  duplicateResolution: CrmContactImportDuplicateResolution;
+  importedBy: { _id: string; name: string } | null;
+  createdAt: string;
+};

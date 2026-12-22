@@ -6,6 +6,7 @@ const importPurchaseOrderRoute = require('./importPurchaseOrderRoute');
 const importPurchaseInvoiceRoute = require('./importPurchaseInvoiceRoute');
 const importSalesInvoiceRoute = require('./importSalesInvoiceRoute');
 const importCrmLeadRoute = require('./importCrmLeadRoute');
+const importCrmContactRoute = require('./importCrmContactRoute');
 
 const router = Router();
 
@@ -16,5 +17,6 @@ router.use('/purchase-orders', importPurchaseOrderRoute);
 router.use('/purchase-invoices', importPurchaseInvoiceRoute);
 router.use('/sales-invoices', importSalesInvoiceRoute);
 router.use('/crm-leads', importCrmLeadRoute);
+router.use('/crm-contacts', importCrmContactRoute);
 
 module.exports = router;

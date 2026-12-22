@@ -17,6 +17,8 @@ const NAV_ITEMS: { key: string; to: string; label: { en: string; ar: string }; I
   { key: "crm-dashboard", to: `/${paths.crm}/${paths.dashboard}`, label: { en: "Dashboard", ar: "لوحة التحكم" }, Icon: outlineIcons.Squares, roles: ["md", "admin", "bdm", "marketing", "commercial_director", "sales", "sales_viewer"] },
   { key: "crm-pipeline", to: `/${paths.crm}/${paths.pipeline}`, label: { en: "Pipeline", ar: "المسار" }, Icon: outlineIcons.ChartBar },
   { key: "crm-leads", to: `/${paths.crm}/${paths.leads}`, label: { en: "Leads", ar: "العملاء المحتملون" }, Icon: outlineIcons.Users },
+  // Contacts tab (Developer Request, 22 Dec 2026) - every active CRM role may see it, same as Leads.
+  { key: "crm-contacts", to: `/${paths.crm}/${paths.contacts}`, label: { en: "Contacts", ar: "جهات الاتصال" }, Icon: outlineIcons.Users },
   { key: "crm-performance", to: `/${paths.crm}/${paths.performance}`, label: { en: "Performance", ar: "الأداء" }, Icon: outlineIcons.ChartBar, roles: ["md", "admin", "bdm", "marketing", "commercial_director"] },
   { key: "crm-integrations", to: `/${paths.crm}/${paths.integrations}`, label: { en: "Integrations", ar: "التكاملات" }, Icon: outlineIcons.Globe, roles: ["md", "admin"] },
 ];
