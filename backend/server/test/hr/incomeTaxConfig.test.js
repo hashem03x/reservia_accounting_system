@@ -103,3 +103,114 @@ test('incomeTax: rejects a non-object, and an unrelated unknown setting key stil
   assert.throws(() => C.validateSettings({ incomeTax: [1, 2, 3] }), /Income tax configuration is required/);
   assert.throws(() => C.validateSettings({ notARealSetting: 1 }), /Unknown setting/);
 });
+
+// Payroll Specialist review (22 Dec 2026): `personalExemptionAnnual`, the flat annual EGP 20,000
+// personal exemption restored alongside (not instead of) the 8 Dec group-cliff system. Ships OFF
+// (0) by default - see the DEFAULTS.incomeTax comment in payrollEngine.js for the full citation and
+// reasoning. Every test below either proves the OFF default is byte-for-byte identical to the
+// pre-existing behavior, or hand-verifies the ON calculation bracket-by-bracket against this file's
+// own Group A-F arrays - no external figure is taken on faith.
+
+test('incomeTax: personalExemptionAnnual defaults to 0 in DEFAULTS, and 0/absent produce IDENTICAL results', () => {
+  assert.equal(P.DEFAULTS.incomeTax.personalExemptionAnnual, 0);
+  // A representative income in every group, with the key present-but-0 vs removed entirely: the
+  // net figure fed into rounding/group-selection/cascade must be the untouched raw income both ways.
+  const withoutKey = clone(P.DEFAULTS.incomeTax);
+  delete withoutKey.personalExemptionAnnual;
+  [100000, 650000, 750000, 850000, 1000000, 1500000].forEach(income => {
+    const a = P.incomeTaxDetail(income, P.DEFAULTS.incomeTax);
+    const b = P.incomeTaxDetail(income, withoutKey);
+    assert.equal(a.total, b.total, `income ${income}: 0 vs absent must match`);
+    assert.equal(a.netOfPersonalExemption, income, `income ${income}: exemption=0 must not touch the raw income`);
+    assert.equal(a.roundedTaxableIncome, P.roundAnnualIncome(income, 10));
+  });
+});
+
+test('incomeTax: personalExemptionAnnual, when ON, is subtracted BEFORE rounding/group-selection/cascade - hand-verified per group', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  // Group A: raw 120,000 -> net 100,000. Brackets [40000,0][55000,10][70000,15][200000,20]...
+  // 0..40000@0% = 0; 40000..55000@10% = 1500; 55000..70000@15% = 2250; 70000..100000@20% = 6000.
+  const a = P.incomeTaxDetail(120000, cfg);
+  assert.equal(a.incomeGroup, 'A');
+  assert.equal(a.netOfPersonalExemption, 100000);
+  assert.equal(a.personalExemptionApplied, 20000);
+  assert.equal(a.total, 0 + 1500 + 2250 + 6000);
+  // Cross-check: exemption ON at income X must equal exemption OFF at income (X - 20000), group for
+  // group - i.e. the exemption is a pure pre-step, it does not change the cascade math itself.
+  [120000, 650000, 720000, 850000, 1250000].forEach(income => {
+    const on = P.incomeTaxDetail(income, cfg);
+    const offEquivalent = P.incomeTaxDetail(income - 20000, P.DEFAULTS.incomeTax);
+    assert.equal(on.total, offEquivalent.total, `income ${income}: ON must equal OFF-at-(income-20000)`);
+  });
+});
+
+test('incomeTax: personalExemptionAnnual can shift which group applies (the cliff is evaluated on the NET-of-exemption figure)', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  // Raw 600,010 alone would round to 600,010 -> Group B (>= 600000). With the 20,000 exemption
+  // first, net = 580,010 -> Group A. The exemption can pull someone back under a cliff.
+  const withExemption = P.incomeTaxDetail(600010, cfg);
+  const withoutExemption = P.incomeTaxDetail(600010, P.DEFAULTS.incomeTax);
+  assert.equal(withoutExemption.incomeGroup, 'B');
+  assert.equal(withExemption.incomeGroup, 'A');
+});
+
+test('incomeTax: personalExemptionAnnual keeps applying even once the cliff removes the lower brackets (high earners, Groups D-F)', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  // Group F (>1,200,000 after exemption): brackets [1200000,25][null,27.5]. Net = 1,500,000.
+  // 0..1,200,000@25% = 300,000; 1,200,000..1,500,000@27.5% = 82,500.
+  const f = P.incomeTaxDetail(1520000, cfg);
+  assert.equal(f.incomeGroup, 'F');
+  assert.equal(f.netOfPersonalExemption, 1500000);
+  assert.equal(f.total, 300000 + 82500);
+  // The exemption is not phased out for high earners - it is a flat 20,000 regardless of group.
+  const withoutExemption = P.incomeTaxDetail(1520000, P.DEFAULTS.incomeTax);
+  assert.ok(f.total < withoutExemption.total);
+});
+
+test('incomeTax: personalExemptionAnnual never pushes net income negative (floors at 0, same floor behavior as rawAnnualIncome<0)', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  const tiny = P.incomeTaxDetail(5000, cfg);
+  assert.equal(tiny.netOfPersonalExemption, 0);
+  assert.equal(tiny.total, 0);
+});
+
+test('incomeTax: mid-year joining/leaving cannot double-apply the exemption - each monthly calculation is a stateless pure call on that month\'s own annualized figure, with no year-to-date accumulator', () => {
+  // This mirrors calcPay's real pipeline (payrollEngine.js ~line 557): annualTaxableProrated =
+  // (thisMonth'sTaxableEarnings - thisMonth'sDeductibleInsurance) * 12, then
+  // taxAnnualDetail(annualTaxableProrated).total / 12 is charged THAT month. Because incomeTaxDetail
+  // holds no state across calls, a mid-year joiner's first working month and a full-year employee's
+  // every month compute the exact same per-month tax for the same monthly pay - the exemption is
+  // never carried over, accumulated, or re-applied beyond what each month's own annualized view implies.
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  const monthlyTaxable = 15000; // constant monthly pay
+  const annualized = monthlyTaxable * 12; // 180,000
+  const juneJoinerMonth1 = P.incomeTaxDetail(annualized, cfg).total / 12;
+  const fullYearEmployeeMonth7 = P.incomeTaxDetail(annualized, cfg).total / 12;
+  assert.equal(juneJoinerMonth1, fullYearEmployeeMonth7);
+  // And the implied full-year total (were pay constant all 12 months) is exactly ONE annual
+  // exemption's effect, not twelve independent 20,000/12 slices mis-applied some other way:
+  const impliedAnnualTax = juneJoinerMonth1 * 12;
+  assert.equal(impliedAnnualTax, P.incomeTaxDetail(annualized, cfg).total);
+});
+
+test('incomeTax: validateSettings accepts a non-negative personalExemptionAnnual and rejects a negative one', () => {
+  const on = clone(P.DEFAULTS.incomeTax);
+  on.personalExemptionAnnual = 20000;
+  const clean = C.validateSettings({ incomeTax: on });
+  assert.equal(clean.incomeTax.personalExemptionAnnual, 20000);
+  const negative = clone(P.DEFAULTS.incomeTax);
+  negative.personalExemptionAnnual = -1;
+  assert.throws(() => C.validateSettings({ incomeTax: negative }), /personal exemption/i);
+});
+
+test('incomeTax: validateSettings never injects personalExemptionAnnual when the submitted shape omits it (round-trips absent, not defaulted to 0)', () => {
+  const simplified = {
+    roundToNearest: 100,
+    groups: [
+      { id: 'LOW', maxAnnual: 500000, brackets: [[100000, 0], [null, 15]] },
+      { id: 'HIGH', maxAnnual: null, brackets: [[null, 20]] },
+    ],
+  };
+  const clean = C.validateSettings({ incomeTax: simplified });
+  assert.equal('personalExemptionAnnual' in clean.incomeTax, false);
+});

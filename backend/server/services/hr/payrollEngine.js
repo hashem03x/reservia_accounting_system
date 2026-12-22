@@ -103,8 +103,40 @@ const DEFAULTS = Object.freeze({
   // Boundary convention (confirmed by the business, 8 Dec 2026): an income exactly ON a group's
   // `maxAnnual` belongs to the NEXT (upper) group, not this one - selectIncomeGroup uses a strict
   // `<` comparison for exactly this reason.
+  //
+  // CORRECTION, Payroll Specialist review (22 Dec 2026): the 8 Dec reasoning above does not survive
+  // independent verification. The Egyptian Tax Authority's own published guidance (eta.gov.eg/ar/
+  // node/1382, "كيف يتم احتساب ضريبة المرتبات والأجور حالياً"), confirmed by several independent
+  // professional sources (Andersen Egypt, a-h-g.net, ab-accountants.com), states the annual
+  // personal exemption (EGP 20,000 under Law 7/2024, up from 15,000) is deducted from gross annual
+  // income BEFORE the bracket table is applied - a step that is DISTINCT from, and additional to,
+  // Group A's own 0-40,000 zero-rate band (so roughly the first EGP 60,000/yr is tax-free for a
+  // Group-A earner, not 40,000). This is a different mechanism from the group-cliff system: the
+  // cliffs (which group's bracket array applies, selected by 600k/700k/800k/900k/1.2M thresholds)
+  // ARE correctly modelled by the six self-contained group arrays below and were NOT the problem -
+  // worked examples hand-verified against this file's own Group A-F bracket arrays (see
+  // test/hr/incomeTaxConfig.test.js "personalExemptionAnnual" section) reconcile with the general
+  // shape professional sources describe: the exemption is subtracted FIRST, the group thresholds
+  // are evaluated on that already-exempted net figure, and the exemption keeps applying even once
+  // the cliff has eliminated the lower brackets. The 8 Dec change should
+  // not have removed the flat exemption - it should have kept it ALONGSIDE the (correct) group
+  // selection. `personalExemptionAnnual` below restores it, but ONLY as an opt-in: existing/
+  // historical payroll must never change figures retroactively, and this has not been confirmed in
+  // the official Gazette text itself (only secondary/professional sources), so it ships OFF (0) and
+  // must be turned on deliberately by MD/HR/Finance in Settings once an accountant signs off.
   incomeTax: {
     roundToNearest: 10,
+    // Flat annual personal exemption (EGP), subtracted from the raw annual taxable income BEFORE
+    // rounding, group selection and the bracket cascade (see incomeTaxDetail below) - the same
+    // point in the pipeline for every group, so it keeps applying even for an income high enough to
+    // lose Group A's own 0% band under the cliff rule, exactly as the researched sources describe.
+    // 0 = OFF (default): every existing stored Settings document and every closed/historical
+    // payroll month lacks this key entirely, so `cfg.personalExemptionAnnual` reads as 0/undefined
+    // and the calculation is BYTE-FOR-BYTE identical to before this key existed. A positive value
+    // only takes effect once an accountant explicitly sets it in Settings for a future month -
+    // following the same "0 = off until Finance sets a rate" convention already used by
+    // `martyrsFundPct` in this same file.
+    personalExemptionAnnual: 0,
     groups: [
       { id: 'A', maxAnnual: 600000, brackets: [[40000, 0], [55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [null, 25]] },
       { id: 'B', maxAnnual: 700000, brackets: [[55000, 10], [70000, 15], [200000, 20], [400000, 22.5], [null, 25]] },
@@ -227,15 +259,32 @@ function selectIncomeGroup(roundedAnnualIncome, groups) {
   }
   return groups[groups.length - 1];
 }
-/** The whole pipeline for one raw annual income: round -> select group -> cascade. Used by both
- * the engine's own taxAnnualDetail (below) and the Settings tax-preview endpoint, so preview and
- * the real payroll calculation can never disagree. */
+/** The whole pipeline for one raw annual income: [exempt] -> round -> select group -> cascade.
+ * Used by both the engine's own taxAnnualDetail (below) and the Settings tax-preview endpoint, so
+ * preview and the real payroll calculation can never disagree.
+ *
+ * Payroll Specialist review (22 Dec 2026): the only new step is the personal-exemption subtraction
+ * - round/select/cascade are untouched (still the exact same pure functions, same call order).
+ * `cfg.personalExemptionAnnual` defaults to 0 (see DEFAULTS.incomeTax above), and when it is 0 or
+ * absent `netOfExemption` is `rawAnnualIncome` ITSELF (not `Math.max(0, rawAnnualIncome - 0)`,
+ * which would also clamp a negative input to zero and change behavior nobody asked to change) -
+ * so every existing Settings document and every historical payroll month computes exactly the same
+ * number as before this key existed. Only a positive, explicitly-configured exemption changes
+ * anything, and then it is subtracted once, before rounding/group-selection/cascade, so it applies
+ * identically regardless of which group the (now smaller) net income lands in - including a group
+ * whose cliff has eliminated the lower brackets, matching the researched sources (see the
+ * DEFAULTS.incomeTax comment above for citations). Floored at 0: income cannot go tax-negative. */
 function incomeTaxDetail(rawAnnualIncome, incomeTaxCfg) {
   const cfg = incomeTaxCfg || DEFAULTS.incomeTax;
-  const rounded = roundAnnualIncome(rawAnnualIncome, cfg.roundToNearest);
+  const exemption = typeof cfg.personalExemptionAnnual === 'number' && cfg.personalExemptionAnnual > 0 ? cfg.personalExemptionAnnual : 0;
+  const netOfExemption = exemption > 0 ? Math.max(0, (rawAnnualIncome || 0) - exemption) : rawAnnualIncome;
+  const rounded = roundAnnualIncome(netOfExemption, cfg.roundToNearest);
   const group = selectIncomeGroup(rounded, cfg.groups);
   const detail = cascadeTax(rounded, group.brackets);
-  return { taxableIncome: rawAnnualIncome, roundedTaxableIncome: rounded, incomeGroup: group.id, brackets: detail.brackets, total: detail.total };
+  return {
+    taxableIncome: rawAnnualIncome, personalExemptionApplied: exemption, netOfPersonalExemption: netOfExemption,
+    roundedTaxableIncome: rounded, incomeGroup: group.id, brackets: detail.brackets, total: detail.total,
+  };
 }
 
 /**

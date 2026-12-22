@@ -145,6 +145,23 @@ function validateSettings(patch) {
         if (prevMax == null) throw new ApiError('Only the last income tax group may have no upper limit.', 400);
         if (out[k].groups[i].maxAnnual != null && out[k].groups[i].maxAnnual <= prevMax) throw new ApiError('Income tax group thresholds must increase.', 400);
       }
+      // Payroll Specialist review (22 Dec 2026): the flat annual personal exemption is OPTIONAL in
+      // this validated shape - deliberately NOT defaulted to 0 here the way every other numeric
+      // setting is, because doing so would inject a new key into every config that validates (in
+      // particular P.DEFAULTS.incomeTax's own round-trip, and the "structurally valid but DIFFERENT
+      // shape" test in incomeTaxConfig.test.js, which proves a hypothetical future law's config can
+      // have a totally different shape and must come back byte-for-byte unchanged - a shape with no
+      // such key at all). Present (including 0, the shipped default): validated as a non-negative
+      // EGP amount and carried through. Absent: left absent, so the engine's own fallback (0/off)
+      // in incomeTaxDetail is what applies, and a config saved before this key existed round-trips
+      // with no new key appearing.
+      // Opus review (22 Dec 2026, finding 10): max was 1e7 (EGP 10,000,000) - wide enough that a
+      // fat-finger of 200000 for 20000 would silently zero income tax for every employee under
+      // ~EGP 240k/yr. The real exemption is a flat, law-set figure in the tens of thousands; 100000
+      // is a generous ceiling for a future law change while still catching an extra zero or two.
+      if (v.personalExemptionAnnual !== undefined && v.personalExemptionAnnual !== null && v.personalExemptionAnnual !== '') {
+        out[k].personalExemptionAnnual = num(v.personalExemptionAnnual, 'Income tax personal exemption', { min: 0, max: 100000, optional: false });
+      }
     } else if (k === 'cities') {
       if (!Array.isArray(v)) throw new ApiError('Cities must be a list.', 400);
       out[k] = v.map(c => ({ n: String(c.n || '').trim().slice(0, 80), z: String(c.z || '').trim().slice(0, 80) })).filter(c => c.n);
