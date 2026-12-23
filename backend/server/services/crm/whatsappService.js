@@ -7,6 +7,7 @@ const leadService = require('./leadService');
 const WaRefCode = require('../../models/crm/waRefCodeModel');
 const Activity = require('../../models/crm/activityModel');
 const { parseSubmissionTimestamp } = require('../../utils/crm/businessDate');
+const { autoCreateContactFromLead } = require('./contactAutoCreateService');
 
 // Change Request 1, Feature 1: "WhatsApp message with a recognized Ref code -> Source associated
 // with that code." The code the website appends to every wa.me prefilled message
@@ -194,6 +195,16 @@ async function handleInboundMessage(message, contactName) {
   if (created && refCode) {
     await Activity.create({ lead: lead._id, type: 'system', body: `WhatsApp Ref code ${refCode} -> source ${attribution.source}.` });
   }
+  // Contacts tab wiring bug fix: this handler calls leadService.intakeLead DIRECTLY (it needs the
+  // created lead itself to record the inbound message against, and skipRepeatNote isn't a
+  // leadIntakeService#processIntake option), so it never went through processIntake - the ONLY
+  // other place that calls this hook besides the manual "New Lead" form
+  // (controller/crm/leadController.js#createLead). Every WhatsApp-originated lead was silently
+  // never getting a Contacts-tab companion record, despite the Developer Request's "Contacts from
+  // the website form and other lead sources appear here automatically" and this very file's own
+  // (now corrected) wiring comment. Best-effort and self-contained - autoCreateContactFromLead
+  // swallows its own errors, so this can never turn a successful WhatsApp message into a failure.
+  await autoCreateContactFromLead(lead);
   return { leadId: lead._id, activityId: activity._id, created };
 }
 

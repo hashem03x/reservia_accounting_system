@@ -24,7 +24,7 @@ const DB_URI = process.env.TEST_DB_URI;
 const RUN = !!DB_URI;
 const maybeTest = RUN ? test : test.skip;
 
-let Contact, Lead, autoCreateContactFromLead, contactSourceForLead, leadIntakeService;
+let Contact, Lead, autoCreateContactFromLead, contactSourceForLead, leadIntakeService, whatsappService;
 
 before(async () => {
   if (!RUN) return;
@@ -42,6 +42,7 @@ before(async () => {
   Contact = require('../../models/crm/contactModel');
   Lead = require('../../models/crm/leadModel');
   leadIntakeService = require('../../services/crm/leadIntakeService');
+  whatsappService = require('../../services/crm/whatsappService');
   ({ autoCreateContactFromLead } = require('../../services/crm/contactAutoCreateService'));
   ({ contactSourceForLead } = require('../../utils/crm/contactConstants'));
   await Contact.init();
@@ -147,6 +148,52 @@ maybeTest('END-TO-END: a real leadIntakeService.processIntake() call on a repeat
   assert.equal(contact.leadSource, 'Website');
 });
 
+// WhatsApp wiring bug fix (23 Dec 2026): services/crm/whatsappService.js#handleInboundMessage
+// calls services/crm/leadService.js#intakeLead DIRECTLY (it needs the created lead's _id to
+// record the inbound message against, and skipRepeatNote isn't a processIntake option) - it never
+// went through leadIntakeService.js#processIntake, which is the ONLY place besides
+// leadController.js#createLead that called autoCreateContactFromLead. Every WhatsApp-originated
+// lead therefore NEVER got a Contacts-tab companion record. Same merge/no-transaction trick as the
+// website END-TO-END test above: pre-seed an existing lead so the inbound message takes
+// leadService.js#mergeRepeatEnquiry (no session), which runs fine on a non-replica-set Mongo.
+maybeTest('END-TO-END (bug fix): a real WhatsApp inbound message auto-creates a Contact through whatsappService.js\'s own call to the hook', async () => {
+  const existingLead = await Lead.create({
+    refCode: 'RSV-2026-0200',
+    name: null,
+    phoneE164: '+201091234568',
+    channel: 'whatsapp',
+    source: 'WhatsApp Direct',
+    ampDeviceId: 'test-device-id-e2e-whatsapp-0001',
+    replyDueAt: new Date(),
+  });
+  assert.equal(await Contact.countDocuments({}), 0, 'no contact yet - the lead above was seeded directly, bypassing intake');
+
+  // Realistic WhatsApp Cloud API webhook payload shape (Meta's documented "messages" field).
+  const payload = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ wa_id: '201091234568', profile: { name: 'Samir Ahmed' } }],
+              messages: [{ from: '201091234568', id: 'wamid.E2E-TEST-0001', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'Hi, I need a quote' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const results = await whatsappService.processWebhookPayload(payload);
+  assert.equal(results.length, 1);
+  assert.equal(String(results[0].leadId), String(existingLead._id), 'merged into the existing lead, not a new one');
+
+  const contact = await Contact.findOne({ mobileE164: '+201091234568' });
+  assert.ok(contact, 'whatsappService.js#handleInboundMessage must call the real auto-create-contact hook (this failed before the 23 Dec 2026 fix)');
+  assert.equal(contact.autoCreated, true);
+  assert.equal(contact.leadSource, 'WhatsApp');
+  assert.equal(String(contact.sourceLead), String(existingLead._id));
+});
+
 test('contactSourceForLead: maps each Lead channel/source onto the Contact\'s OWN leadSource vocabulary', () => {
   assert.equal(contactSourceForLeadSafe('whatsapp'), 'WhatsApp');
   assert.equal(contactSourceForLeadSafe('web_form'), 'Website');
@@ -182,4 +229,10 @@ test('wiring: leadController.js#createLead calls the auto-create-contact hook af
   const controllerSrc = fs.readFileSync(path.join(__dirname, '../../controller/crm/leadController.js'), 'utf8');
   assert.match(controllerSrc, /contactAutoCreateService/);
   assert.match(controllerSrc, /autoCreateContactFromLead\(/);
+});
+
+test('wiring: whatsappService.js#handleInboundMessage calls the auto-create-contact hook directly (it bypasses processIntake)', () => {
+  const whatsappSrc = fs.readFileSync(path.join(__dirname, '../../services/crm/whatsappService.js'), 'utf8');
+  assert.match(whatsappSrc, /require\(['"].\/contactAutoCreateService['"]\)/);
+  assert.match(whatsappSrc, /autoCreateContactFromLead\(/);
 });

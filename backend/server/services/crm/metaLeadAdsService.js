@@ -99,6 +99,32 @@ const FIELD_ALIASES = {
   lastName: ['last_name'],
 };
 
+// Meta Lead Ads bug fix (phone-formatting complaint): Meta's `phone_number` field sometimes
+// auto-fills from the lead's Facebook/Instagram profile number in LOCAL format (leading 0 kept)
+// while Graph ALSO glues Egypt's calling code "20" straight onto that untouched local string -
+// e.g. the real mobile "01012345678" arrives here as "+2001012345678", not the correct
+// "+201012345678". This is a documented class of Meta Lead Ads bug across country codes (the same
+// "country code + retained leading zero" collision is reported for German numbers too: a local
+// "0049 151 ..." entry round-trips as "+49 49 151 ...").
+//
+// After digit-stripping, a correctly formatted Egyptian number can NEVER have its 3rd digit be
+// '0' (mobile numbers start 1[0125] after "20"; landlines start 2 after "20") - so "200" as the
+// first three digits is an unambiguous signature of this glued-leading-zero bug, never a
+// legitimate number, and safe to unwrap here. Deliberately NOT fixed inside
+// utils/crm/phone.js#normalizeEgyptianPhone - that function's two accepted shapes are pinned by
+// the Developer Brief ("rules that must not change") and shared by every intake channel; this
+// quirk is specific to what Meta's Graph API sends, so it is unwound here, before the value ever
+// reaches the shared normalizer.
+const META_GLUED_LEADING_ZERO = /^(?:00)?200(1[0125]\d{8}|2\d{8})$/;
+function fixMetaPhoneQuirk(raw) {
+  if (!raw) return raw;
+  const digits = String(raw)
+    .replace(/[٠-٩]/g, c => String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)))
+    .replace(/[^\d]/g, '');
+  const glued = digits.match(META_GLUED_LEADING_ZERO);
+  return glued ? glued[1] : raw;
+}
+
 /** Turns Graph `field_data` into typed contact fields + leftover answers for a note. */
 function mapFieldData(fieldData) {
   const values = {};
@@ -115,7 +141,7 @@ function mapFieldData(fieldData) {
     }
     return null;
   };
-  const phone = take(FIELD_ALIASES.phone);
+  const phone = fixMetaPhoneQuirk(take(FIELD_ALIASES.phone));
   const email = take(FIELD_ALIASES.email);
   let name = take(FIELD_ALIASES.fullName);
   const first = take(FIELD_ALIASES.firstName);
@@ -215,4 +241,4 @@ async function reprocessLead(leadgenId, { fetchImpl, credentials } = {}) {
   return { leadgenId, ...(await processIntake({ channel: 'meta', ...args })) };
 }
 
-module.exports = { reprocessLead, isConfigured, verifySubscription, verifySignature, extractLeadgenChanges, fetchLead, mapFieldData, toIntake, processWebhookPayload };
+module.exports = { reprocessLead, isConfigured, verifySubscription, verifySignature, extractLeadgenChanges, fetchLead, mapFieldData, toIntake, processWebhookPayload, fixMetaPhoneQuirk };

@@ -4,12 +4,17 @@ const Contact = require('../../models/crm/contactModel');
 const { contactSourceForLead } = require('../../utils/crm/contactConstants');
 
 // Reservia CRM Contacts tab (Developer Request section 4: "Contacts from the website form and
-// other lead sources appear here automatically"). A best-effort, try/caught hook - called ONLY from
-// services/crm/leadIntakeService.js#processIntake (covers website/WhatsApp/Meta/TikTok/Google Ads/
-// CSV intake - every automated and CSV lead-intake door) and controller/crm/leadController.js#createLead
-// (the manual "New Lead" form) - deliberately NEVER from inside services/crm/leadService.js#intakeLead
-// itself, so the heavily-tested Lead intake/merge/dedupe logic gains not one single new line, and a
-// future bug in Contacts can never break lead intake.
+// other lead sources appear here automatically"). A best-effort, try/caught hook - called from
+// THREE places: services/crm/leadIntakeService.js#processIntake (website/Meta/TikTok/Google Ads/
+// CSV intake - every automated/CSV door that goes through the unified intake),
+// controller/crm/leadController.js#createLead (the manual "New Lead" form), and
+// services/crm/whatsappService.js#handleInboundMessage (WhatsApp inbound messages call
+// services/crm/leadService.js#intakeLead DIRECTLY, not processIntake, so it needs its own call -
+// a wiring gap found and fixed 23 Dec 2026: every WhatsApp-originated lead previously never got a
+// Contacts companion record despite this file's own, then-incorrect claim that processIntake
+// covered it). Deliberately NEVER from inside services/crm/leadService.js#intakeLead itself, so
+// the heavily-tested Lead intake/merge/dedupe logic gains not one single new line, and a future
+// bug in Contacts can never break lead intake.
 //
 // Idempotent and duplicate-safe: matches an existing contact by mobile (then email) FIRST - a lead
 // that merges into an existing lead (a repeat enquiry) calls this again on every repeat, and it must

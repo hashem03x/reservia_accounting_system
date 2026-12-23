@@ -242,6 +242,61 @@ test('item 9: a Graph lead becomes a Meta Ads intake with campaign, ad set, ad, 
   assert.equal(args.lead.submittedAt.toISOString(), '2026-11-15T09:30:00.000Z');
 });
 
+// Phone-formatting bug fix (Meta Lead Ads): Meta's Graph API sometimes auto-fills the
+// `phone_number` field from the lead's Facebook/Instagram profile number in LOCAL format (leading
+// 0 kept) while ALSO gluing Egypt's calling code "20" straight onto that untouched local string -
+// e.g. the real mobile "01012345678" (or a landline "0223456789") round-trips through Graph as
+// "+2001012345678" / "+200223456789" instead of the correct "+201012345678" / "+20223456789".
+// Before the fix, `normalizeEgyptianPhone` (utils/crm/phone.js) rejected this shape outright
+// (stripping just the "20" leaves an 11/10-digit remainder starting with 0, matching neither of
+// its two accepted shapes), so the lead silently went through the "no phone number in the form"
+// path - indistinguishable from a form with no phone question at all, even though Meta DID send a
+// real, recoverable phone number.
+const { normalizeEgyptianPhone } = require('../../utils/crm/phone');
+
+test('item 9 phone-formatting fix: a mobile number glued to a duplicated "20" + leading zero (the Meta auto-fill bug) still maps to the correct E.164 number', () => {
+  assert.equal(metaLeadAds.fixMetaPhoneQuirk('+2001012345678'), '1012345678');
+  assert.equal(normalizeEgyptianPhone(metaLeadAds.fixMetaPhoneQuirk('+2001012345678')), '+201012345678');
+  // Before this fix: normalizeEgyptianPhone('+2001012345678') === null (the bug this closes).
+  assert.equal(normalizeEgyptianPhone('+2001012345678'), null, 'sanity check: the raw Meta value is unparseable on its own - the extraction step must fix it');
+});
+
+test('item 9 phone-formatting fix: a landline glued the same way is also recovered, and a genuinely valid international number is left untouched', () => {
+  assert.equal(normalizeEgyptianPhone(metaLeadAds.fixMetaPhoneQuirk('+200223456789')), '+20223456789');
+  // A correctly formatted number (no bug) must never be altered by the fix.
+  assert.equal(metaLeadAds.fixMetaPhoneQuirk('+201012345678'), '+201012345678');
+  assert.equal(metaLeadAds.fixMetaPhoneQuirk('01012345678'), '01012345678');
+  assert.equal(metaLeadAds.fixMetaPhoneQuirk(null), null);
+});
+
+test('item 9 phone-formatting fix: mapFieldData and toIntake recover a real, mappable phone from the buggy raw Meta value end to end', () => {
+  const mapped = metaLeadAds.mapFieldData([{ name: 'full_name', values: ['Mona'] }, { name: 'phone_number', values: ['+2001011112222'] }]);
+  assert.equal(mapped.phone, '1011112222');
+  assert.equal(normalizeEgyptianPhone(mapped.phone), '+201011112222');
+
+  // Realistic Graph API lead-fetch response shape (GET /{leadgen_id}?fields=...), per Meta's
+  // documented Lead Ads webhook: https://developers.facebook.com/docs/marketing-api/guides/lead-ads
+  const args = metaLeadAds.toIntake(
+    {
+      id: '9099',
+      created_time: '2026-12-01T08:00:00+0000',
+      form_id: '777',
+      platform: 'fb',
+      field_data: [
+        { name: 'full_name', values: ['Omar Hassan'] },
+        { name: 'phone_number', values: ['+2001011112222'] },
+        { name: 'email', values: ['omar@example.com'] },
+      ],
+    },
+    { leadgen_id: '9099' }
+  );
+  // This is exactly the check processWebhookPayload/reprocessLead run before calling the unified
+  // intake (metaLeadAdsService.js: "if (!args.lead.phone) ... skipped") - proving the lead is no
+  // longer dropped as phone-less, and that the value handed to the shared normalizer is valid.
+  assert.ok(args.lead.phone, 'the lead must carry a usable phone value, not be skipped as phone-less');
+  assert.equal(normalizeEgyptianPhone(args.lead.phone), '+201011112222');
+});
+
 test('item 9: Meta webhook signatures - valid accepted, tampered/missing rejected, nothing accepted without an app secret', () => {
   const body = Buffer.from(JSON.stringify({ object: 'page', entry: [] }));
   const prev = process.env.META_APP_SECRET;
