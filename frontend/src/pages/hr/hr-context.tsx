@@ -36,10 +36,23 @@ export type PayRow = {
   taxTrace: TaxTrace; taxProratedDetail: TaxDetail; taxFullMonthEquivalentDetail: TaxDetail;
 };
 export type TaxBracketLine = { from: number; to: number | null; rate: number; taxableAmount: number; tax: number };
-export type TaxDetail = { taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number };
+export type TaxDetail = {
+  taxableIncome: number;
+  roundedTaxableIncome: number;
+  incomeGroup: string;
+  brackets: TaxBracketLine[];
+  total: number;
+  // HR follow-up (23 Dec 2026): present only once a personal exemption is configured (0/absent otherwise).
+  personalExemptionApplied?: number;
+  netOfPersonalExemption?: number;
+  thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
+};
 export type TaxTrace = {
   method: "prorated" | "fullMonthEquivalent"; periodTaxableEarnings: number; annualTaxableIncome: number; roundedAnnualIncome: number; incomeGroup: string;
   brackets: TaxBracketLine[]; annualTax: number; monthlyTax: number; periodFraction: number; periodTax: number;
+  personalExemptionApplied?: number;
+  netOfPersonalExemption?: number;
+  thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
 };
 export type Visit = { _id: string; employee: string; date: string; city: string; site: string; purpose: string; status: string; days: number; nights: number; transport?: number; accom?: number; meals?: number; mealsProvided?: boolean; ref?: string; notes?: string; report?: string; zone: string; gc: boolean; pay?: { allow: number; pd: number; reimb: number; total: number }; example?: boolean };
 export type Expense = { _id: string; employee: string; date: string; type: string; amount: number; payMonth: string; ref?: string; desc?: string; receipt: boolean; receiptOverride?: boolean; status: string; by?: string; note?: string; example?: boolean };

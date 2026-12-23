@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
-import { canDecideHr, canEdit, DN, fmt, Form, mLabel, r1, sum, TaxBracketLine, useHr, canActOn } from "./hr-context";
+import { canDecideHr, canEdit, DN, fmt, Form, mLabel, r1, sum, TaxDetail, useHr, canActOn } from "./hr-context";
 import { ArmedButton, Chk, Empty, Inp, Kpi, Modal, MonthBar, Panel, Pill, Sel, SL, slText, SL_ICON, statusPill, TaxBreakdownTable, Top, Txt, useFormVals, useModal } from "./ui";
 import { probationSoon, useEmp, usePendingCount } from "./views-people";
 import RecordFiles from "./record-files";
@@ -1021,7 +1021,12 @@ export function Policy() {
 }
 
 /* ===================== Settings ===================== */
-type IncomeTaxCfg = { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[] };
+type IncomeTaxCfg = {
+  roundToNearest: number;
+  groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[];
+  personalExemptionAnnual?: number;
+  thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
+};
 export function Settings() {
   const { state, month, call, toast } = useHr();
   const { translate } = useLanguage();
@@ -1030,7 +1035,7 @@ export function Settings() {
   const [eff, setEff] = useState(month);
   const [note, setNote] = useState("");
   const [sampleIncome, setSampleIncome] = useState<number | "">(500000);
-  const [preview, setPreview] = useState<{ taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number } | null>(null);
+  const [preview, setPreview] = useState<TaxDetail | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   if (!state || !c) return null;
   const edit = canEdit(state.role);
@@ -1059,7 +1064,7 @@ export function Settings() {
     setPreviewBusy(true);
     try {
       const r = await call("POST", "settings/tax-preview", { incomeTax, income: +sampleIncome });
-      const results = r.data as { taxableIncome: number; roundedTaxableIncome: number; incomeGroup: string; brackets: TaxBracketLine[]; total: number }[];
+      const results = r.data as TaxDetail[];
       setPreview(results[0]);
     } catch {
       setPreview(null);
@@ -1201,6 +1206,49 @@ export function Settings() {
           </div>
         </Panel>
         <Panel
+          title={translate("Personal income tax exemption", "الإعفاء الشخصي من ضريبة الدخل")}
+          small={translate("Law 91/2005 as amended by Law 7/2024 - deducted from annual taxable income BEFORE the income group and brackets are applied", "القانون 91 لسنة 2005 المعدَّل بالقانون 7 لسنة 2024 - يُخصم من الدخل السنوي الخاضع للضريبة قبل تطبيق فئة الدخل وشرائحها")}
+        >
+          <div className="grid2">
+            <label>
+              {translate("Personal exemption (EGP/year)", "الإعفاء الشخصي (جنيه/سنة)")}
+              <input
+                type="number"
+                step="1"
+                min="0"
+                value={incomeTax.personalExemptionAnnual ?? 0}
+                disabled={!edit}
+                onChange={(e) => setIncomeTax({ ...incomeTax, personalExemptionAnnual: e.target.value === "" ? 0 : +e.target.value })}
+                data-testid="set-incomeTax-personalExemptionAnnual"
+              />
+              <span className="hint">
+                {translate(
+                  "0 = disabled (today's behavior, unchanged). Default under Law 7/2024 is 20,000. A CLOSED month is always frozen and cannot be affected by this. An APPROVED-but-not-yet-closed month is NOT frozen - it is still recalculated live from current Settings until Close, so changing this (or any setting) before closing an approved month can alter its figures. Close promptly after approval, or confirm with Finance before changing this while any month sits in Approved status.",
+                  "0 = معطَّل (السلوك الحالي دون تغيير). الافتراضي بموجب القانون 7 لسنة 2024 هو 20,000. الشهر المُقفل دائمًا مجمَّد ولا يتأثر بهذا. أما الشهر «المعتمد» وغير المُقفل بعد فهو غير مجمَّد - يُعاد حسابه مباشرة من الإعدادات الحالية حتى الإقفال، فتغيير هذا الإعداد (أو أي إعداد آخر) قبل إقفال شهر معتمد قد يغيّر أرقامه. أقفل الشهر فور اعتماده، أو راجع المالية قبل تغيير هذا أثناء وجود أي شهر في حالة الاعتماد."
+                )}
+              </span>
+            </label>
+            <label>
+              {translate("Income-group threshold test", "اختبار حد فئة الدخل")}
+              <select
+                value={incomeTax.thresholdTestBasis ?? "AFTER_EXEMPTION"}
+                disabled={!edit}
+                onChange={(e) => setIncomeTax({ ...incomeTax, thresholdTestBasis: e.target.value as IncomeTaxCfg["thresholdTestBasis"] })}
+                data-testid="set-incomeTax-thresholdTestBasis"
+              >
+                <option value="AFTER_EXEMPTION">{translate("After exemption (default - unchanged behavior)", "بعد الإعفاء (الافتراضي - دون تغيير)")}</option>
+                <option value="BEFORE_EXEMPTION">{translate("Before exemption", "قبل الإعفاء")}</option>
+              </select>
+              <span className="hint">
+                {translate(
+                  "Whether the 600,000 / 700,000 / 800,000 / 900,000 / 1,200,000 income-group thresholds are tested against income before or after the exemption is subtracted. Not yet confirmed by the accountant against the Official Gazette text - leave on the default until confirmed.",
+                  "هل تُختبر حدود فئات الدخل 600,000 / 700,000 / 800,000 / 900,000 / 1,200,000 مقابل الدخل قبل أو بعد خصم الإعفاء. لم يؤكدها المحاسب بعد مقابل نص الجريدة الرسمية - اترك الإعداد الافتراضي حتى التأكيد."
+                )}
+              </span>
+            </label>
+          </div>
+        </Panel>
+        <Panel
           title={translate("Income tax groups and brackets (Law 7 of 2024)", "فئات وشرائح ضريبة الدخل (القانون 7 لسنة 2024)")}
           small={translate("Which group applies is decided by total annual income; each group has its own independent progressive brackets", "تُحدَّد الفئة المطبَّقة حسب إجمالي الدخل السنوي؛ ولكل فئة شرائحها التصاعدية المستقلة")}
         >
@@ -1283,7 +1331,15 @@ export function Settings() {
           </div>
           {preview && (
             <div style={{ marginTop: 12 }}>
-              <TaxBreakdownTable brackets={preview.brackets} total={preview.total} roundedAnnualIncome={preview.roundedTaxableIncome} incomeGroup={preview.incomeGroup} />
+              <TaxBreakdownTable
+                brackets={preview.brackets}
+                total={preview.total}
+                roundedAnnualIncome={preview.roundedTaxableIncome}
+                incomeGroup={preview.incomeGroup}
+                annualTaxableIncome={preview.taxableIncome}
+                personalExemptionApplied={preview.personalExemptionApplied}
+                netOfPersonalExemption={preview.netOfPersonalExemption}
+              />
             </div>
           )}
         </Panel>

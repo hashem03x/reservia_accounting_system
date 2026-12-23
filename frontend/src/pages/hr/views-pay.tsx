@@ -339,7 +339,15 @@ export function PayDrawer({ id }: { id: string }) {
           separate re-derivation. */}
       <details className="sect">
         <summary>Income tax breakdown ({r.taxTrace.incomeGroup}, annual {fmt(r.taxTrace.annualTax)} EGP)</summary>
-        <TaxBreakdownTable brackets={r.taxTrace.brackets} total={r.taxTrace.annualTax} roundedAnnualIncome={r.taxTrace.roundedAnnualIncome} incomeGroup={r.taxTrace.incomeGroup} />
+        <TaxBreakdownTable
+          brackets={r.taxTrace.brackets}
+          total={r.taxTrace.annualTax}
+          roundedAnnualIncome={r.taxTrace.roundedAnnualIncome}
+          incomeGroup={r.taxTrace.incomeGroup}
+          annualTaxableIncome={r.taxTrace.annualTaxableIncome}
+          personalExemptionApplied={r.taxTrace.personalExemptionApplied}
+          netOfPersonalExemption={r.taxTrace.netOfPersonalExemption}
+        />
       </details>
       {open && (
         <div className="sect">

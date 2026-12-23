@@ -74,10 +74,53 @@ export function Panel({ title, small, children }: { title?: ReactNode; small?: R
  * single shared view rather than three separate renderings (pay drawer, Settings preview, and any
  * future consumer).
  */
-export function TaxBreakdownTable({ brackets, total, roundedAnnualIncome, incomeGroup }: { brackets: TaxBracketLine[]; total: number; roundedAnnualIncome?: number; incomeGroup?: string }) {
+export function TaxBreakdownTable({
+  brackets,
+  total,
+  roundedAnnualIncome,
+  incomeGroup,
+  annualTaxableIncome,
+  personalExemptionApplied,
+  netOfPersonalExemption,
+}: {
+  brackets: TaxBracketLine[];
+  total: number;
+  roundedAnnualIncome?: number;
+  incomeGroup?: string;
+  annualTaxableIncome?: number;
+  personalExemptionApplied?: number;
+  netOfPersonalExemption?: number;
+}) {
   const { translate } = useLanguage();
   return (
     <div className="tablewrap">
+      {/* HR follow-up (23 Dec 2026): "the payslip must display the exemption transparently" -
+          gross/taxable basis, exemption, and net-after-exemption as their own explicit line, not
+          folded silently into the rounded figure below. Only rendered once an exemption is actually
+          configured (personalExemptionApplied > 0) so months before this setting existed, or with
+          it left off, show exactly what they always showed. */}
+      {!!personalExemptionApplied && (
+        <table className="mini" style={{ marginBottom: 10 }}>
+          <tbody>
+            <tr>
+              <td>{translate("Annual taxable income (before exemption)", "الدخل السنوي الخاضع للضريبة (قبل الإعفاء)")}</td>
+              <td className="mono">{fmt(annualTaxableIncome)}</td>
+            </tr>
+            <tr>
+              <td>{translate("Annual personal exemption", "الإعفاء الشخصي السنوي")}</td>
+              <td className="mono">-{fmt(personalExemptionApplied)}</td>
+            </tr>
+            <tr>
+              <td>
+                <strong>{translate("Annual taxable income (after exemption)", "الدخل السنوي الخاضع للضريبة (بعد الإعفاء)")}</strong>
+              </td>
+              <td className="mono">
+                <strong>{fmt(netOfPersonalExemption)}</strong>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      )}
       {(incomeGroup || roundedAnnualIncome != null) && (
         <div className="sub" style={{ marginBottom: 6 }}>
           {incomeGroup && translate(`Income tax group ${incomeGroup}. `, `فئة ضريبة الدخل ${incomeGroup}. `)}

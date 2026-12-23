@@ -94,9 +94,11 @@ test('None: no employee, employer or owner insurance; employer cost = gross; a l
   }
 });
 
-test('owner, partial month: insurance prorated with the days employed', () => {
+test('owner, partial month: insurance prorated with the days employed, 30-day convention', () => {
+  // HR follow-up (23 Dec 2026): proration is days-employed / 30 (capped), not / actual calendar
+  // days in the month - December has 31, so 16 days employed is 16/30, not the old 16/31.
   const r = pay([{ ...FATTAH, insCategory: 'owner', hire: '2026-12-16' }])['EMP-01'];
-  const f = 16 / 31;
+  const f = 16 / 30;
   close(r.fixed, 40000 * f, 'prorated gross');
   close(r.insOwner, 10000 * f, 'prorated owner insurance');
   assert.equal(r.insEr, 0);

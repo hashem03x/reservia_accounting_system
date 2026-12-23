@@ -273,17 +273,29 @@ function selectIncomeGroup(roundedAnnualIncome, groups) {
  * anything, and then it is subtracted once, before rounding/group-selection/cascade, so it applies
  * identically regardless of which group the (now smaller) net income lands in - including a group
  * whose cliff has eliminated the lower brackets, matching the researched sources (see the
- * DEFAULTS.incomeTax comment above for citations). Floored at 0: income cannot go tax-negative. */
+ * DEFAULTS.incomeTax comment above for citations). Floored at 0: income cannot go tax-negative.
+ *
+ * `thresholdTestBasis` (HR follow-up, 23 Dec 2026): the one point the 22 Dec review flagged as
+ * genuinely unsettled by secondary sources - whether the 600k/700k/800k/900k/1.2M group cliffs are
+ * meant to be evaluated on income BEFORE or AFTER the exemption is subtracted. Rather than silently
+ * picking one, it's an explicit, auditable setting: 'AFTER_EXEMPTION' (default - preserves exactly
+ * what this file already did before this setting existed: group selection on the same rounded,
+ * already-exempted figure the cascade itself taxes) or 'BEFORE_EXEMPTION' (group selection on the
+ * raw rounded income, cascade still taxes the net-of-exemption figure - only WHICH bracket array
+ * applies changes, never the amount the brackets are applied to). Absent/anything else defaults to
+ * 'AFTER_EXEMPTION', so every settings document saved before this key existed is unaffected. */
 function incomeTaxDetail(rawAnnualIncome, incomeTaxCfg) {
   const cfg = incomeTaxCfg || DEFAULTS.incomeTax;
   const exemption = typeof cfg.personalExemptionAnnual === 'number' && cfg.personalExemptionAnnual > 0 ? cfg.personalExemptionAnnual : 0;
   const netOfExemption = exemption > 0 ? Math.max(0, (rawAnnualIncome || 0) - exemption) : rawAnnualIncome;
   const rounded = roundAnnualIncome(netOfExemption, cfg.roundToNearest);
-  const group = selectIncomeGroup(rounded, cfg.groups);
+  const thresholdTestBasis = cfg.thresholdTestBasis === 'BEFORE_EXEMPTION' ? 'BEFORE_EXEMPTION' : 'AFTER_EXEMPTION';
+  const roundedForGroupTest = thresholdTestBasis === 'BEFORE_EXEMPTION' ? roundAnnualIncome(rawAnnualIncome || 0, cfg.roundToNearest) : rounded;
+  const group = selectIncomeGroup(roundedForGroupTest, cfg.groups);
   const detail = cascadeTax(rounded, group.brackets);
   return {
     taxableIncome: rawAnnualIncome, personalExemptionApplied: exemption, netOfPersonalExemption: netOfExemption,
-    roundedTaxableIncome: rounded, incomeGroup: group.id, brackets: detail.brackets, total: detail.total,
+    roundedTaxableIncome: rounded, thresholdTestBasis, incomeGroup: group.id, brackets: detail.brackets, total: detail.total,
   };
 }
 
@@ -475,7 +487,32 @@ function createEngine(data) {
     const inc = +e.incentive || 0;
     const oth = +e.other || 0;
     const gross = basic + tr + inc + oth;
-    const f = t.emp / dim;
+    // Part-month proration, 30-day convention (HR follow-up, 23 Dec 2026): this page already
+    // documented a 30-day basis, but `f` was dividing by `dim` (the ACTUAL calendar days in the
+    // month - 28/29/30/31), so a 31-day month's part-month employee was underpaid relative to the
+    // documented convention (e.g. Rana Sameh, joined 20 Dec, 12 days employed: 12/31 gave
+    // EGP 14,400 on a 37,200 fixed total; the correct 30-day-convention figure is 12/30 = 14,880).
+    // `t.emp === dim` means employed every calendar day of THIS month (a full month, regardless of
+    // whether it has 28, 29, 30 or 31 days) - always 100%, never reduced by a 28/29-day February or
+    // capped by a 31-day month. Otherwise it's a genuine partial month: `min(t.emp, 30) / 30`, the
+    // same number of employed days always producing the same fraction no matter which month it
+    // falls in (absDed/lateDed two lines below already used /30 - only this fixed-pay fraction had
+    // the bug, and it is reused for insurance proration and the fullMonthEquivalent tax method too,
+    // so fixing it here fixes all of them consistently). This also fixes a real pre-existing defect
+    // this convention shares with absDed/lateDed: a part-month employee unpaid-absent for every day
+    // they were employed used to net NEGATIVE fixed pay (e.g. 12/31 fixed minus 12/30 absence); it
+    // now nets exactly zero, as it should.
+    //
+    // Independent review (23 Dec 2026): this formula is symmetric, and that cuts both ways - a
+    // 31-day-month partial employee is now paid MORE than actual-calendar-day proration would give
+    // (the Rana Sameh case above), but a 28-day-February partial employee is now paid LESS (e.g. 14
+    // days employed in a 28-day February = 14/30 = 46.7%, not 14/28 = 50%). This is the correct,
+    // literal 30-day convention this page already claimed to use, and the business explicitly
+    // specified this exact formula - it is not a bug - but it is a real wage policy with a real
+    // direction in both months, not only the one the worked example showed. Confirm this is the
+    // intended policy (it is standard Egyptian "30-day month" payroll practice) rather than
+    // discovering the February direction from a complaint.
+    const f = t.emp >= dim ? 1 : Math.min(t.emp, 30) / 30;
     const fixed = gross * f;
     const comm = commPaid(e, m);
     const unpaidDays = t.absent + t.uleave + (c.sickPaid ? 0 : t.sick);
@@ -567,9 +604,13 @@ function createEngine(data) {
     // inspect taxable earnings, annualized earnings, the rounded income and selected income group,
     // per-bracket amounts, rate, annual tax, monthly tax and the actual period tax for every
     // payroll calculation).
+    // HR follow-up (23 Dec 2026): personalExemptionApplied/netOfPersonalExemption/thresholdTestBasis
+    // pass straight through from incomeTaxDetail (payroll detail/payslip must show the exemption
+    // transparently, not just the final tax) - zero/absent when the setting is off, exactly like
+    // every other field here.
     const taxTrace = c.taxMethod === 'fullMonthEquivalent'
-      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
-      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
+      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, personalExemptionApplied: taxFullMonthEquivalentDetail.personalExemptionApplied, netOfPersonalExemption: taxFullMonthEquivalentDetail.netOfPersonalExemption, thresholdTestBasis: taxFullMonthEquivalentDetail.thresholdTestBasis, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
+      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, personalExemptionApplied: taxProratedDetail.personalExemptionApplied, netOfPersonalExemption: taxProratedDetail.netOfPersonalExemption, thresholdTestBasis: taxProratedDetail.thresholdTestBasis, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
     const net = earn - absDed - lateDed - ded - insEmp - insOwner - martyrsAmt - tax;
     return {

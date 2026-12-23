@@ -214,3 +214,58 @@ test('incomeTax: validateSettings never injects personalExemptionAnnual when the
   const clean = C.validateSettings({ incomeTax: simplified });
   assert.equal('personalExemptionAnnual' in clean.incomeTax, false);
 });
+
+// HR follow-up (23 Dec 2026): thresholdTestBasis - whether the income-group cliffs are evaluated on
+// income before or after the exemption is subtracted. Unsettled by secondary sources alone (the 22
+// Dec review flagged this explicitly), so it's an explicit setting rather than a silent choice.
+
+test('incomeTax: thresholdTestBasis defaults to AFTER_EXEMPTION (today\'s unchanged behavior) when absent', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000 });
+  delete cfg.thresholdTestBasis;
+  const detail = P.incomeTaxDetail(610000, cfg);
+  assert.equal(detail.thresholdTestBasis, 'AFTER_EXEMPTION');
+  assert.equal(detail.incomeGroup, 'A', 'net of exemption (590,000) stays under the 600,000 cliff');
+});
+
+test('incomeTax: thresholdTestBasis=BEFORE_EXEMPTION evaluates the group cliff on raw income, but still taxes the net-of-exemption amount', () => {
+  const cfg = Object.assign({}, P.DEFAULTS.incomeTax, { personalExemptionAnnual: 20000, thresholdTestBasis: 'BEFORE_EXEMPTION' });
+  const detail = P.incomeTaxDetail(610000, cfg);
+  assert.equal(detail.thresholdTestBasis, 'BEFORE_EXEMPTION');
+  assert.equal(detail.incomeGroup, 'B', 'raw income (610,000) crosses the 600,000 cliff even though net does not');
+  assert.equal(detail.roundedTaxableIncome, 590000, 'the cascade still taxes the net-of-exemption figure, only group SELECTION changed');
+  // Hand-verified against Group B's own brackets ([55000,10],[70000,15],[200000,20],[400000,22.5],[null,25]) at 590,000:
+  // 0-55000@10%=5500; 55000-70000@15%=2250; 70000-200000@20%=26000; 200000-400000@22.5%=45000; 400000-590000@25%=47500.
+  assert.equal(detail.total, 5500 + 2250 + 26000 + 45000 + 47500);
+});
+
+test('incomeTax: thresholdTestBasis has zero effect when the exemption is off - raw and net are the same figure either way', () => {
+  const cfg = P.DEFAULTS.incomeTax; // personalExemptionAnnual: 0
+  const after = P.incomeTaxDetail(610000, Object.assign({}, cfg, { thresholdTestBasis: 'AFTER_EXEMPTION' }));
+  const before = P.incomeTaxDetail(610000, Object.assign({}, cfg, { thresholdTestBasis: 'BEFORE_EXEMPTION' }));
+  assert.equal(after.total, before.total);
+  assert.equal(after.incomeGroup, before.incomeGroup);
+});
+
+test('incomeTax: validateSettings accepts the two allowed thresholdTestBasis values and rejects anything else', () => {
+  const okBefore = clone(P.DEFAULTS.incomeTax);
+  okBefore.thresholdTestBasis = 'BEFORE_EXEMPTION';
+  assert.equal(C.validateSettings({ incomeTax: okBefore }).incomeTax.thresholdTestBasis, 'BEFORE_EXEMPTION');
+  const okAfter = clone(P.DEFAULTS.incomeTax);
+  okAfter.thresholdTestBasis = 'AFTER_EXEMPTION';
+  assert.equal(C.validateSettings({ incomeTax: okAfter }).incomeTax.thresholdTestBasis, 'AFTER_EXEMPTION');
+  const bad = clone(P.DEFAULTS.incomeTax);
+  bad.thresholdTestBasis = 'SOMETHING_ELSE';
+  assert.throws(() => C.validateSettings({ incomeTax: bad }), /BEFORE_EXEMPTION or AFTER_EXEMPTION/);
+});
+
+test('incomeTax: validateSettings never injects thresholdTestBasis when the submitted shape omits it', () => {
+  const simplified = {
+    roundToNearest: 100,
+    groups: [
+      { id: 'LOW', maxAnnual: 500000, brackets: [[100000, 0], [null, 15]] },
+      { id: 'HIGH', maxAnnual: null, brackets: [[null, 20]] },
+    ],
+  };
+  const clean = C.validateSettings({ incomeTax: simplified });
+  assert.equal('thresholdTestBasis' in clean.incomeTax, false);
+});

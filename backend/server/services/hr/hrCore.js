@@ -162,6 +162,17 @@ function validateSettings(patch) {
       if (v.personalExemptionAnnual !== undefined && v.personalExemptionAnnual !== null && v.personalExemptionAnnual !== '') {
         out[k].personalExemptionAnnual = num(v.personalExemptionAnnual, 'Income tax personal exemption', { min: 0, max: 100000, optional: false });
       }
+      // HR follow-up (23 Dec 2026): thresholdTestBasis, same "optional, never defaulted-in" rule as
+      // personalExemptionAnnual above - absent means the engine's own 'AFTER_EXEMPTION' fallback
+      // applies (today's unchanged behavior), so a config saved before this key existed still
+      // round-trips with no new key appearing. A value present but not one of the two allowed
+      // strings is rejected outright rather than silently coerced to a default.
+      if (v.thresholdTestBasis !== undefined && v.thresholdTestBasis !== null && v.thresholdTestBasis !== '') {
+        if (v.thresholdTestBasis !== 'BEFORE_EXEMPTION' && v.thresholdTestBasis !== 'AFTER_EXEMPTION') {
+          throw new ApiError('Income tax threshold test basis must be BEFORE_EXEMPTION or AFTER_EXEMPTION.', 400);
+        }
+        out[k].thresholdTestBasis = v.thresholdTestBasis;
+      }
     } else if (k === 'cities') {
       if (!Array.isArray(v)) throw new ApiError('Cities must be a list.', 400);
       out[k] = v.map(c => ({ n: String(c.n || '').trim().slice(0, 80), z: String(c.z || '').trim().slice(0, 80) })).filter(c => c.n);

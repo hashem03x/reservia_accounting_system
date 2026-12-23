@@ -172,6 +172,18 @@ function slipRows(r, m, cfg, extras) {
  * and the Settings preview, reused here (not re-derived) so the payslip can never disagree. */
 function taxBreakdownTable(doc, trace) {
   doc.moveDown(0.5);
+  // HR follow-up (23 Dec 2026): "ensure the payslip displays the exemption transparently" - only
+  // printed once an exemption is actually configured, so a payslip from before this setting existed
+  // (or with it left off) prints exactly as it always did.
+  if (trace.personalExemptionApplied) {
+    listTable(
+      doc,
+      ['Annual taxable income', 'Personal exemption', 'Annual taxable income after exemption'],
+      [[fmt(trace.annualTaxableIncome), `-${fmt(trace.personalExemptionApplied)}`, fmt(trace.netOfPersonalExemption)]],
+      [0.34, 0.33, 0.33]
+    );
+    doc.moveDown(0.3);
+  }
   doc.fillColor(NAVY).font('Helvetica-Bold').fontSize(10).text(`Income tax breakdown - Group ${trace.incomeGroup}, rounded annual income ${fmt(trace.roundedAnnualIncome)} EGP`, 40, doc.y, { width: doc.page.width - 80 });
   doc.moveDown(0.2);
   const rows = trace.brackets.map(b => [fmt(b.from), b.to == null ? 'and above' : fmt(b.to), `${b.rate}%`, fmt(b.taxableAmount), fmt(b.tax)]);
