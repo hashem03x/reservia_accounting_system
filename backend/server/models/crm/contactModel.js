@@ -82,6 +82,13 @@ contactSchema.index({ company: 1 });
 contactSchema.index({ category: 1 });
 contactSchema.index({ createdAt: -1 });
 // Cross-column search (request section 2: "Search... on any column") - the free-text columns.
+// Deliberately EXCLUDES mobileE164/email/city (gap-fill, 23 Dec 2026): MongoDB's text index
+// tokenizes on word boundaries for natural-language matching, which is the wrong fit for "contains
+// this digit sequence" (a phone number, where `+`/spacing differences constantly reshuffle what a
+// tokenizer sees) or "contains this substring" (an email/city fragment). Those three instead get
+// their OWN explicit, CONTAINS-semantics filter params (`mobile`/`email`/`city`) on
+// controller/crm/contactController.js#getContacts and #exportContacts - see that file's own comment
+// for the full reasoning.
 contactSchema.index({ nameEn: 'text', nameAr: 'text', companyName: 'text', jobTitle: 'text', tags: 'text', notes: 'text' });
 
 contactSchema.pre(/^find/, function (next) {

@@ -4,6 +4,10 @@ const ApiError = require('../../utils/apiError');
 const ContactCategory = require('../../models/crm/contactCategoryModel');
 const { DEFAULT_CONTACT_CATEGORIES } = require('../../utils/crm/contactConstants');
 
+// services/accounting/currencyService.js's own local convention (no shared util for this in the
+// codebase) - escapes a free-text string for safe use inside a `new RegExp(...)`.
+const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // Reservia CRM Contacts tab - the admin-editable category list (Developer Request section 1:
 // "Category... (editable list)"). `ensureSeeded` self-heals an empty collection (first-ever read in
 // a fresh/production database) with the request's own 9 categories, so this feature never needs a
@@ -45,10 +49,22 @@ async function resolveCategoryKey(value) {
   return hit ? hit.key : null;
 }
 
+/** Throws ApiError(409) if another category (active OR inactive - retired categories are never
+ * deleted, so their name is still "taken") already uses this exact name, case-insensitively. Catches
+ * the case the `key` collision check below cannot: two labels that are textually different enough to
+ * derive different keys (e.g. punctuation differences) but would still show the SAME name to users. */
+async function assertNoDuplicateLabel(labelEn, { excludeId = null } = {}) {
+  const filter = { labelEn: new RegExp(`^${escapeRegExp(labelEn)}$`, 'i') };
+  if (excludeId) filter._id = { $ne: excludeId };
+  const dup = await ContactCategory.findOne(filter);
+  if (dup) throw new ApiError('A category with this name already exists.', 409);
+}
+
 async function createCategory(input, { userId = null } = {}) {
   await ensureSeeded();
   const labelEn = String(input.labelEn || '').trim();
   if (!labelEn) throw new ApiError('A category name (English) is required.', 400);
+  await assertNoDuplicateLabel(labelEn);
   const key = String(input.key || labelEn)
     .trim()
     .toLowerCase()
@@ -76,6 +92,7 @@ async function updateCategory(id, input) {
   if (input.labelEn !== undefined) {
     const labelEn = String(input.labelEn).trim();
     if (!labelEn) throw new ApiError('A category name (English) is required.', 400);
+    if (labelEn.toLowerCase() !== category.labelEn.toLowerCase()) await assertNoDuplicateLabel(labelEn, { excludeId: category._id });
     category.labelEn = labelEn;
   }
   if (input.labelAr !== undefined) category.labelAr = input.labelAr ? String(input.labelAr).trim() : null;

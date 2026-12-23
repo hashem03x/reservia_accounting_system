@@ -17,6 +17,7 @@
     "db:import-accounting-data": "node server/scripts/importReversiaAccountingData.js",
     "db:create-admin": "node server/scripts/createAdminUser.js",
     "db:backfill-journal-line-projects": "node server/scripts/backfillJournalLineProjects.js",
+    "db:backfill-contacts-from-leads": "node server/scripts/backfillContactsFromLeads.js",
     "db:audit-depreciation": "node server/scripts/auditDepreciationEntries.js",
     "db:reconcile-fixed-asset-reversals": "node server/scripts/reconcileFixedAssetAcquisitionReversals.js",
     "db:audit-money-transfers": "node server/scripts/auditMoneyTransfers.js",

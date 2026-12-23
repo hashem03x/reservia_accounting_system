@@ -59,6 +59,12 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
   const [previewError, setPreviewError] = useState("");
   const [preview, setPreview] = useState<CrmContactImportPreviewResult | null>(null);
   const [duplicateResolution, setDuplicateResolution] = useState<CrmContactImportDuplicateResolution>("skip");
+  // Gap-fill (23 Dec 2026): per-row duplicate-resolution override. The global choice above stays the
+  // primary UX (most imports never touch this) - a row number present here overrides it for THAT row
+  // only, computed/displayed entirely client-side (no extra round trip - see backend/server/services/
+  // crm/contactImportService.js#resolutionForRow for the identical "override, else global default"
+  // logic the commit endpoint applies for real). Keyed by row number.
+  const [overrides, setOverrides] = useState<Record<number, CrmContactImportDuplicateResolution>>({});
 
   const [committing, setCommitting] = useState(false);
   const [commitError, setCommitError] = useState("");
@@ -75,6 +81,7 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
     setPreviewError("");
     setPreview(null);
     setDuplicateResolution("skip");
+    setOverrides({});
     setCommitting(false);
     setCommitError("");
     setResult(null);
@@ -98,6 +105,15 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
       return;
     }
     setFile(selected);
+    // A NEW file means new row numbers, so any per-row duplicate-resolution override picked against
+    // the PREVIOUS file is now meaningless and actively dangerous: `overrides` is keyed by row
+    // number only, and commitContactImport re-parses whatever file is uploaded at commit time, so a
+    // stale {7: 'update'} would overwrite whichever existing contact row 7 of the NEW file happens
+    // to match (contactImportService.js#writeExistingContact replaces name/mobile/email/owner/... on
+    // 'update'). Dropped here, with the now-stale preview, for the same reason.
+    setOverrides({});
+    setPreview(null);
+    setPreviewError("");
     setParsing(true);
     setParseError("");
     try {
@@ -142,6 +158,7 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
       formData.append("file", file);
       formData.append("mapping", JSON.stringify(mapping));
       formData.append("duplicateResolution", duplicateResolution);
+      if (Object.keys(overrides).length) formData.append("overrides", JSON.stringify(overrides));
       const res = await privateRequest({ url: "import/crm-contacts/commit", method: "POST", data: formData, language });
       setResult(res.data as CrmContactImportCommitResult);
       setStep(3);
@@ -172,7 +189,20 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
       <Stepper active={step} onStepClick={undefined} allowNextStepsSelect={false}>
         <Stepper.Step label={translate("Upload", "رفع الملف")} description={translate("Select a .csv or .xlsx file", "اختر ملف .csv أو .xlsx")}>
           <div className="mt-3 flex flex-wrap gap-2">
-            <DownloadSampleButton url="import/crm-contacts/sample" filename="reservia-crm-contacts-template.csv" />
+            {/* .xlsx is the preferred option (gap-fill, 23 Dec 2026) - real Excel dropdowns on
+                Category/Governorate/LeadSource, built from the LIVE lists, so a typo can never even
+                be typed in those columns. The .csv template stays available for a plain-text workflow. */}
+            <DownloadSampleButton
+              url="import/crm-contacts/sample.xlsx"
+              filename="reservia-crm-contacts-template.xlsx"
+              label={{ en: "Download Template (.xlsx, with dropdowns)", ar: "تحميل النموذج (.xlsx، بقوائم منسدلة)" }}
+              errorMessage={{ en: "Could not download the sample .xlsx.", ar: "تعذر تحميل نموذج .xlsx." }}
+            />
+            <DownloadSampleButton
+              url="import/crm-contacts/sample"
+              filename="reservia-crm-contacts-template.csv"
+              label={{ en: "Download Template (.csv)", ar: "تحميل النموذج (.csv)" }}
+            />
           </div>
           <div
             onDragOver={(e) => {
@@ -296,9 +326,39 @@ export default function ContactImportWizardModal({ opened, close, onImported }: 
                               {r.errors.length} {translate("error(s)", "خطأ")}
                             </Badge>
                           ) : r.duplicate ? (
-                            <Badge color="yellow" variant="light" title={r.duplicate.name}>
-                              {translate("Duplicate", "مكرر")}
-                            </Badge>
+                            <div className="flex items-center gap-1">
+                              <Badge color="yellow" variant="light" title={r.duplicate.name}>
+                                {translate("Duplicate", "مكرر")}
+                              </Badge>
+                              {/* Per-row override (gap-fill, 23 Dec 2026) - secondary/discoverable: the
+                                  global choice above is the primary UX, this just lets ONE flagged row
+                                  disagree with it. Defaults to whatever the global choice currently is. */}
+                              <Select
+                                size="xs"
+                                w={100}
+                                value={overrides[r.row] || duplicateResolution}
+                                onChange={(v) =>
+                                  setOverrides((prev) => {
+                                    const next = { ...prev };
+                                    if (!v || v === duplicateResolution) delete next[r.row];
+                                    else next[r.row] = v as CrmContactImportDuplicateResolution;
+                                    return next;
+                                  })
+                                }
+                                data={[
+                                  { value: "skip", label: translate("Skip", "تخطي") },
+                                  { value: "merge", label: translate("Merge", "دمج") },
+                                  { value: "update", label: translate("Update", "تحديث") },
+                                ]}
+                                allowDeselect={false}
+                                title={translate("Override the resolution for THIS row only", "تجاوز الإجراء لهذا الصف فقط")}
+                              />
+                              {overrides[r.row] !== undefined && (
+                                <Badge size="xs" color="grape" variant="outline" title={translate("Different from the global choice above", "مختلف عن الإعداد العام أعلاه")}>
+                                  {translate("Custom", "مخصص")}
+                                </Badge>
+                              )}
+                            </div>
                           ) : (
                             <Badge color="green" variant="light">{translate("Valid", "صحيح")}</Badge>
                           )}

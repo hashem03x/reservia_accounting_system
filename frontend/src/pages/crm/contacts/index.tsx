@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useDebounce } from "use-debounce";
 import { useDisclosure } from "@mantine/hooks";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDocumentTitle from "@/hooks/useDocumentTitle";
@@ -11,6 +11,7 @@ import handleRequest from "@/utils/helpers/handle-request";
 import { formatDate } from "@/utils/helpers/date-formaters";
 import { notifyError } from "@/utils/helpers/notifiers";
 import { PaginatedData } from "@/types/global";
+import paths from "@/utils/constants/paths";
 import { CRM_GOVERNORATES, CRM_CONTACT_LEAD_SOURCES, CrmContact, CrmContactCategory, CrmRole } from "@/types/crm";
 import { Badge, Button, Checkbox, Menu, Select, Switch, Table, TextInput } from "@mantine/core";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
@@ -23,6 +24,7 @@ import { ClickableRow } from "@/components/ui/clickable-row";
 import TruncatedText from "@/components/ui/truncated-text";
 import { solidIcons } from "@/components/icons";
 import { InlineSelectCell, InlineTextCell } from "./_components/inline-cells";
+import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidEgyptianPhone } from "@/utils/crm/contactValidation";
 import ContactFormModal from "./_components/contact-form-modal";
 import ContactDetailModal from "./_components/contact-detail-modal";
 import ContactImportWizardModal from "./_components/contact-import-wizard-modal";
@@ -73,6 +75,15 @@ export default function CrmContacts() {
   const [governorate, setGovernorate] = useState(searchParams.get("governorate") || "");
   const [leadSource, setLeadSource] = useState(searchParams.get("leadSource") || "");
   const [owner, setOwner] = useState(searchParams.get("owner") || "");
+  // Gap-fill (23 Dec 2026) - Mobile/WhatsApp, Email, City: free-text CONTAINS filters (never part of
+  // the cross-column `q` search - see controller/crm/contactController.js's own comment for why),
+  // debounced exactly like `q` above so every keystroke doesn't fire a request.
+  const [mobile, setMobile] = useState(searchParams.get("mobile") || "");
+  const [debouncedMobile] = useDebounce(mobile, 350);
+  const [emailFilter, setEmailFilter] = useState(searchParams.get("email") || "");
+  const [debouncedEmailFilter] = useDebounce(emailFilter, 350);
+  const [city, setCity] = useState(searchParams.get("city") || "");
+  const [debouncedCity] = useDebounce(city, 350);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [sort, setSort] = useState(searchParams.get("sort") || "-createdAt");
 
@@ -106,6 +117,9 @@ export default function CrmContacts() {
     ...(governorate ? { governorate } : {}),
     ...(leadSource ? { leadSource } : {}),
     ...(owner ? { owner } : {}),
+    ...(debouncedMobile ? { mobile: debouncedMobile } : {}),
+    ...(debouncedEmailFilter ? { email: debouncedEmailFilter } : {}),
+    ...(debouncedCity ? { city: debouncedCity } : {}),
     ...(includeArchived && canAdmin ? { includeArchived: "1" } : {}),
   };
 
@@ -138,7 +152,7 @@ export default function CrmContacts() {
     const cancel = handleLoad();
     return cancel;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePage, debouncedQ, category, governorate, leadSource, owner, includeArchived, sort]);
+  }, [activePage, debouncedQ, category, governorate, leadSource, owner, debouncedMobile, debouncedEmailFilter, debouncedCity, includeArchived, sort]);
 
   useEffect(() => {
     privateRequest({ url: "crm/contacts/categories", language })
@@ -214,6 +228,11 @@ export default function CrmContacts() {
                 {translate("Import from Excel", "استيراد من إكسل")}
               </Button>
             )}
+            {canAdmin && (
+              <Button component={Link} to={`/${paths.crm}/${paths.contacts}/${paths.contactCategories}`} variant="light" color="dark" leftSection={<solidIcons.Adjustments />}>
+                {translate("Manage Categories", "إدارة الفئات")}
+              </Button>
+            )}
             <Menu closeOnItemClick={false} position="bottom-end">
               <Menu.Target>
                 <Button variant="light" color="dark" leftSection={<solidIcons.Adjustments />}>
@@ -246,6 +265,26 @@ export default function CrmContacts() {
         <Select value={governorate || null} onChange={(v) => (setActivePage(1), setGovernorate(v || ""))} data={CRM_GOVERNORATES.map((g) => ({ value: g.en, label: translate(g.en, g.ar) }))} label={translate("Governorate", "المحافظة")} clearable searchable />
         <Select value={leadSource || null} onChange={(v) => (setActivePage(1), setLeadSource(v || ""))} data={CRM_CONTACT_LEAD_SOURCES.map((s) => ({ value: s, label: s }))} label={translate("Lead Source", "مصدر العميل")} clearable />
         <Select value={owner || null} onChange={(v) => (setActivePage(1), setOwner(v || ""))} data={team} label={translate("Owner", "المسؤول")} clearable searchable />
+        <TextInput
+          value={mobile}
+          onChange={(e) => (setActivePage(1), setMobile(e.target.value))}
+          label={translate("Mobile / WhatsApp", "الجوال / واتساب")}
+          placeholder={translate("Any format - 01012345678, +20...", "أي صيغة - 01012345678، +20...")}
+          type="tel"
+        />
+        <TextInput
+          value={emailFilter}
+          onChange={(e) => (setActivePage(1), setEmailFilter(e.target.value))}
+          label={translate("Email", "البريد الإلكتروني")}
+          placeholder={translate("Contains...", "يحتوي على...")}
+          type="email"
+        />
+        <TextInput
+          value={city}
+          onChange={(e) => (setActivePage(1), setCity(e.target.value))}
+          label={translate("City", "المدينة")}
+          placeholder={translate("Contains...", "يحتوي على...")}
+        />
         {canAdmin && (
           <Switch
             checked={includeArchived}
@@ -274,12 +313,12 @@ export default function CrmContacts() {
                     {isVisible("jobTitle") && <Table.Th>{translate(COLUMN_LABELS.jobTitle.en, COLUMN_LABELS.jobTitle.ar)}</Table.Th>}
                     {isVisible("company") && <Table.Th>{translate(COLUMN_LABELS.company.en, COLUMN_LABELS.company.ar)}</Table.Th>}
                     {isVisible("category") && <Table.Th>{translate(COLUMN_LABELS.category.en, COLUMN_LABELS.category.ar)}</Table.Th>}
-                    {isVisible("mobile") && <Table.Th>{translate(COLUMN_LABELS.mobile.en, COLUMN_LABELS.mobile.ar)}</Table.Th>}
+                    {isVisible("mobile") && <SortableTh field="mobileE164">{translate(COLUMN_LABELS.mobile.en, COLUMN_LABELS.mobile.ar)}</SortableTh>}
                     {isVisible("officePhone") && <Table.Th>{translate(COLUMN_LABELS.officePhone.en, COLUMN_LABELS.officePhone.ar)}</Table.Th>}
-                    {isVisible("email") && <Table.Th>{translate(COLUMN_LABELS.email.en, COLUMN_LABELS.email.ar)}</Table.Th>}
+                    {isVisible("email") && <SortableTh field="email">{translate(COLUMN_LABELS.email.en, COLUMN_LABELS.email.ar)}</SortableTh>}
                     {isVisible("website") && <Table.Th>{translate(COLUMN_LABELS.website.en, COLUMN_LABELS.website.ar)}</Table.Th>}
                     {isVisible("linkedin") && <Table.Th>{translate(COLUMN_LABELS.linkedin.en, COLUMN_LABELS.linkedin.ar)}</Table.Th>}
-                    {isVisible("city") && <Table.Th>{translate(COLUMN_LABELS.city.en, COLUMN_LABELS.city.ar)}</Table.Th>}
+                    {isVisible("city") && <SortableTh field="city">{translate(COLUMN_LABELS.city.en, COLUMN_LABELS.city.ar)}</SortableTh>}
                     {isVisible("region") && <Table.Th>{translate(COLUMN_LABELS.region.en, COLUMN_LABELS.region.ar)}</Table.Th>}
                     {isVisible("leadSource") && <Table.Th>{translate(COLUMN_LABELS.leadSource.en, COLUMN_LABELS.leadSource.ar)}</Table.Th>}
                     {isVisible("owner") && <Table.Th>{translate(COLUMN_LABELS.owner.en, COLUMN_LABELS.owner.ar)}</Table.Th>}
@@ -323,7 +362,12 @@ export default function CrmContacts() {
                       )}
                       {isVisible("mobile") && (
                         <Table.Td className="whitespace-nowrap">
-                          <InlineTextCell value={c.mobileE164 || ""} onSave={(v) => patchContact(c._id, { mobile: v })} type="tel" />
+                          <InlineTextCell
+                            value={c.mobileE164 || ""}
+                            onSave={(v) => patchContact(c._id, { mobile: v })}
+                            type="tel"
+                            validate={(v) => (v.trim() && !isValidEgyptianPhone(v) ? translate(CONTACT_MOBILE_ERROR.en, CONTACT_MOBILE_ERROR.ar) : null)}
+                          />
                         </Table.Td>
                       )}
                       {isVisible("officePhone") && (
@@ -333,7 +377,12 @@ export default function CrmContacts() {
                       )}
                       {isVisible("email") && (
                         <Table.Td className="whitespace-nowrap">
-                          <InlineTextCell value={c.email || ""} onSave={(v) => patchContact(c._id, { email: v })} type="email" />
+                          <InlineTextCell
+                            value={c.email || ""}
+                            onSave={(v) => patchContact(c._id, { email: v })}
+                            type="email"
+                            validate={(v) => (v.trim() && !isValidContactEmail(v) ? translate(CONTACT_EMAIL_ERROR.en, CONTACT_EMAIL_ERROR.ar) : null)}
+                          />
                         </Table.Td>
                       )}
                       {isVisible("website") && (

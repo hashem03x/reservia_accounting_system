@@ -79,6 +79,9 @@ const paths = {
   // Contacts tab (Developer Request, 22 Dec 2026) - a spreadsheet-style list of every Reservia
   // contact, distinct from Leads (see frontend/src/types/crm.ts CrmContact's own header comment).
   contacts: "contacts",
+  // Contacts category admin (Developer Request, 22 Dec 2026, section 1: "Category... editable
+  // list") - md/admin only, matching routes/crm/contactRoute.js's own CRM_CONTACT_ADMIN_ROLES.
+  contactCategories: "categories",
   performance: "performance",
   integrations: "integrations",
   website: "website",

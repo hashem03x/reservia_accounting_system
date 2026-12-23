@@ -600,6 +600,12 @@ export type CrmContactImportParseResult = {
   suggestedMapping: Record<string, string | null>;
 };
 
+// Independent review (23 Dec 2026): `duplicate.resolution` removed from the preview response - the
+// wizard never sent duplicateResolution/overrides on the initial preview call (nothing to override
+// before a preview exists), so the field was always computed against hardcoded defaults regardless
+// of what the admin later picked. The wizard computes and displays the real per-row action entirely
+// client-side instead (`overrides[row] || duplicateResolution` - no round trip needed, since nothing
+// server-side can change which rows ARE duplicates, only what to do about them).
 export type CrmContactImportPreviewRow = { row: number; data: Record<string, string>; errors: { column?: string | null; value?: unknown; message: string }[]; duplicate: { name: string; source: "existing" | "row" } | null };
 export type CrmContactImportPreviewResult = {
   headers: string[];

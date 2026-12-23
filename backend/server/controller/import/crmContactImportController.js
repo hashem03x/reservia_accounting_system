@@ -3,8 +3,9 @@ const asyncHandler = require('express-async-handler');
 const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const exportToCsv = require('../../utils/exportToCsv');
+const { setFileHeaders } = require('../../utils/contentDisposition');
 const schema = require('../../utils/validators/import/crmContactImportSchema');
-const { parseFile, suggestMapping, previewContactImport, commitContactImport, importHistory } = require('../../services/crm/contactImportService');
+const { parseFile, suggestMapping, previewContactImport, commitContactImport, importHistory, buildContactImportXlsxTemplate } = require('../../services/crm/contactImportService');
 
 // Reservia CRM Contacts tab (Developer Request, 22 Dec 2026, section 3). Three steps, each its own
 // request (the frontend re-uploads the SAME selected file every step - this codebase never trusts a
@@ -28,8 +29,33 @@ function parseMappingBody(req) {
   }
 }
 
+// Gap-fill (23 Dec 2026): per-row duplicate-resolution override - optional, so every existing caller
+// that never sends it (the common case - request section 3's own global skip/merge/update choice is
+// still the primary UX) is completely unaffected. `{ [rowNumber]: 'skip'|'merge'|'update' }`;
+// anything malformed is treated as "no overrides" rather than failing the request - a broken
+// override must never block an otherwise-valid import.
+function parseOverridesBody(req) {
+  if (!req.body.overrides) return {};
+  try {
+    const overrides = typeof req.body.overrides === 'string' ? JSON.parse(req.body.overrides) : req.body.overrides;
+    return overrides && typeof overrides === 'object' ? overrides : {};
+  } catch {
+    return {};
+  }
+}
+
 exports.sampleCrmContacts = asyncHandler(async (req, res) => {
   await exportToCsv(res, 'reservia-crm-contacts-template.csv', schema.headers, [schema.exampleRow]);
+});
+
+// Gap-fill (23 Dec 2026) - an ADDITIONAL, preferred .xlsx template with real dropdown validation and
+// LIVE category/governorate/lead-source lists; the .csv template above is untouched and keeps
+// working exactly as it did. See contactImportService.js#buildContactImportXlsxTemplate for the full
+// reasoning (including why this needs `exceljs`, not the `xlsx` package the rest of this file uses).
+exports.sampleCrmContactsXlsx = asyncHandler(async (req, res) => {
+  const buffer = await buildContactImportXlsxTemplate();
+  setFileHeaders(res, { fileName: 'reservia-crm-contacts-template.xlsx', size: buffer.length });
+  res.send(buffer);
 });
 
 exports.formatGuide = require('../../utils/csvImport/formatGuide').formatGuideHandler(schema, 'reservia-crm-contacts-format-guide.csv');
@@ -55,6 +81,10 @@ exports.previewCrmContacts = asyncHandler(async (req, res, next) => {
   if (!req.file) return next(new ApiError('Please upload a .csv or .xlsx file.', 400));
   try {
     const mapping = parseMappingBody(req);
+    // Independent review (23 Dec 2026): previewContactImport no longer takes duplicateResolution/
+    // overrides - the wizard never actually sent them here (nothing to override before a preview
+    // exists), so this was always computed against the hardcoded defaults regardless of what the
+    // admin later chose. See previewContactImport's own header comment for the full reasoning.
     const result = await previewContactImport(req.file, mapping);
     res.status(200).json(apiResponse('Preview generated successfully', true, result));
   } finally {
@@ -67,8 +97,10 @@ exports.commitCrmContacts = asyncHandler(async (req, res, next) => {
   try {
     const mapping = parseMappingBody(req);
     const duplicateResolution = ['skip', 'merge', 'update'].includes(req.body.duplicateResolution) ? req.body.duplicateResolution : 'skip';
+    const overrides = parseOverridesBody(req);
     const { created, updated, skipped, failed, totalRows } = await commitContactImport(req.file, mapping, {
       duplicateResolution,
+      overrides,
       userId: req.user._id,
       fileName: req.file.originalname,
     });

@@ -13,6 +13,9 @@ const router = Router();
 router.use(authController.protect, requireCrmAccess, requireCrmRole('admin', 'md'));
 
 router.get('/sample', ctrl.sampleCrmContacts);
+// Gap-fill (23 Dec 2026): an additional .xlsx template (real dropdowns, live category/governorate/
+// lead-source lists) alongside the .csv one above - see crmContactImportController.js's own comment.
+router.get('/sample.xlsx', ctrl.sampleCrmContactsXlsx);
 router.get('/format-guide', ctrl.formatGuide);
 router.get('/history', ctrl.importHistory);
 router.post('/parse', uploadTempFile('file'), ctrl.parseCrmContacts);

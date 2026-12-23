@@ -20,12 +20,36 @@ const { sanitizeCell } = require('../../services/crm/leadExportService');
 // list or export one either by asking for includeArchived.
 const CONTACT_ARCHIVE_VISIBILITY_ROLES = ['md', 'admin'];
 
+const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Gap-fill (23 Dec 2026) - search/filter breadth: Mobile/WhatsApp, Email, City. Deliberately NOT
+// added to contactModel.js's own $text index alongside nameEn/nameAr/companyName/jobTitle/tags/
+// notes: a MongoDB text index tokenizes on word boundaries and is built for natural-language
+// matching, not for "contains this digit sequence" or "contains this email fragment" lookups - a
+// phone number's meaningful unit IS its digit sequence (which `+`/spacing differences constantly
+// reshuffle), and an email's useful search unit is often a SUBSTRING (a domain, a local part) that
+// text-index tokenization would split unpredictably. Separate explicit filter params, each with the
+// matching semantics for its field, are the sensible fit instead - mirrors the existing
+// governorate/region/leadSource filter pattern, just with CONTAINS semantics where an exact-match
+// controlled vocabulary doesn't apply (mobile/email/city are all free text, unlike those three).
+//
+// `mobile`: tolerant of the common input variations (with/without +20, 0020, or a local leading 0) -
+// strips exactly those prefixes (never the leading "20" of a genuine local fragment, which would be
+// ambiguous for a partial search) before a CONTAINS match against the stored digits.
+function mobileSearchRegex(raw) {
+  let digits = String(raw || '').replace(/\D+/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  else if (digits.startsWith('0')) digits = digits.slice(1);
+  return new RegExp(escapeRegExp(digits), 'i');
+}
+
 // request section 2 "spreadsheet view... search, sort and filter on any column" - cross-column
 // search via the model's own text index (contactModel.js), same approach as CrmLead's own `q`.
 const listContacts = factory.getAll(Contact, 'CrmContact');
 exports.getContacts = (req, res, next) => {
   const filter = {};
-  const { q, category, owner, company, governorate, region, leadSource, includeArchived } = req.query;
+  const { q, category, owner, company, governorate, region, leadSource, mobile, email, city, includeArchived } = req.query;
   if (q) filter.$text = { $search: q };
   if (category) filter.category = String(category).toLowerCase();
   if (owner) {
@@ -39,8 +63,17 @@ exports.getContacts = (req, res, next) => {
   if (governorate) filter.governorate = governorate;
   if (region) filter.region = region;
   if (leadSource) filter.leadSource = leadSource;
+  // Independent review (23 Dec 2026): trim BEFORE the truthiness check, not after - `?email=%20`
+  // used to pass `if (email)` (a space is truthy), then trim to '', then `$regex: ''` matches every
+  // document with an email at all rather than none - inconsistent with `mobile`'s own "no usable
+  // value - match nothing" guard two lines below. email/city now follow the same rule.
+  if (mobile) filter.mobileE164 = mobileSearchRegex(mobile) || /$^/; // no digits given - match nothing rather than everything
+  const emailTrimmed = email ? String(email).trim() : '';
+  if (emailTrimmed) filter.email = { $regex: escapeRegExp(emailTrimmed), $options: 'i' };
+  const cityTrimmed = city ? String(city).trim() : '';
+  if (cityTrimmed) filter.city = { $regex: escapeRegExp(cityTrimmed), $options: 'i' };
   if (!((includeArchived === '1' || includeArchived === 'true') && CONTACT_ARCHIVE_VISIBILITY_ROLES.includes(req.crmRole))) filter.archived = { $ne: true };
-  ['q', 'category', 'owner', 'company', 'governorate', 'region', 'leadSource', 'includeArchived'].forEach(k => delete req.query[k]);
+  ['q', 'category', 'owner', 'company', 'governorate', 'region', 'leadSource', 'mobile', 'email', 'city', 'includeArchived'].forEach(k => delete req.query[k]);
   req.filterObject = filter;
   return listContacts(req, res, next);
 };
@@ -145,7 +178,7 @@ const EXPORT_COLUMNS = [
 
 exports.exportContacts = asyncHandler(async (req, res, next) => {
   const filter = {};
-  const { q, category, owner, company, governorate, region, leadSource, includeArchived, columns } = req.query;
+  const { q, category, owner, company, governorate, region, leadSource, mobile, email, city, includeArchived, columns } = req.query;
   if (q) filter.$text = { $search: q };
   if (category) filter.category = String(category).toLowerCase();
   if (owner && mongoose.Types.ObjectId.isValid(String(owner))) filter.owner = owner;
@@ -153,6 +186,11 @@ exports.exportContacts = asyncHandler(async (req, res, next) => {
   if (governorate) filter.governorate = governorate;
   if (region) filter.region = region;
   if (leadSource) filter.leadSource = leadSource;
+  if (mobile) filter.mobileE164 = mobileSearchRegex(mobile) || /$^/;
+  const exportEmailTrimmed = email ? String(email).trim() : '';
+  if (exportEmailTrimmed) filter.email = { $regex: escapeRegExp(exportEmailTrimmed), $options: 'i' };
+  const exportCityTrimmed = city ? String(city).trim() : '';
+  if (exportCityTrimmed) filter.city = { $regex: escapeRegExp(exportCityTrimmed), $options: 'i' };
   if (!((includeArchived === '1' || includeArchived === 'true') && CONTACT_ARCHIVE_VISIBILITY_ROLES.includes(req.crmRole))) filter.archived = { $ne: true };
 
   const wanted = columns ? String(columns).split(',').map(c => c.trim()).filter(Boolean) : null;

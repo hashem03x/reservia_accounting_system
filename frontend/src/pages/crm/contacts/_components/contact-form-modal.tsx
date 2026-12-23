@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useDebounce } from "use-debounce";
 import { Button, Select, TagsInput, Textarea, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -7,6 +8,7 @@ import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
 import GovernorateSelect from "@/pages/crm/_shared/governorate-select";
 import { CRM_CONTACT_LEAD_SOURCES, CrmContact, CrmContactCategory } from "@/types/crm";
+import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidEgyptianPhone } from "@/utils/crm/contactValidation";
 
 // Reservia CRM Contacts tab (Developer Request, 22 Dec 2026) - the create/edit form. One component
 // for both: `contact` present -> PATCH /crm/contacts/:id (edit); absent -> POST /crm/contacts
@@ -44,6 +46,20 @@ export default function ContactFormModal({
   const [tags, setTags] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
 
+  // While-typing validation (Developer Request gap-fill, 23 Dec 2026): never show an error for an
+  // empty or still-being-typed field - only once the field is blurred, OR the value has been
+  // stable for a short pause (debounced), matching this codebase's own `useDebounce` convention
+  // (pages/crm/contacts/index.tsx's search box). Re-validated again at submit time regardless, so a
+  // value pasted in and submitted before the debounce fires can never slip through.
+  const [mobileTouched, setMobileTouched] = useState(false);
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [debouncedMobile] = useDebounce(mobile, 500);
+  const [debouncedEmail] = useDebounce(email, 500);
+  const mobileInvalid = !!mobile.trim() && !isValidEgyptianPhone(mobile);
+  const emailInvalid = !!email.trim() && !isValidContactEmail(email);
+  const showMobileError = mobileInvalid && (mobileTouched || debouncedMobile === mobile);
+  const showEmailError = emailInvalid && (emailTouched || debouncedEmail === email);
+
   const [categories, setCategories] = useState<CrmContactCategory[]>([]);
   const [companyOptions, setCompanyOptions] = useState<{ value: string; label: string }[]>([]);
   const [team, setTeam] = useState<{ value: string; label: string }[]>([]);
@@ -80,6 +96,8 @@ export default function ContactFormModal({
     setTags(contact?.tags || []);
     setNotes(contact?.notes || "");
     setError("");
+    setMobileTouched(false);
+    setEmailTouched(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, contact]);
 
@@ -99,6 +117,12 @@ export default function ContactFormModal({
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // Always re-validate before allowing save, regardless of whether the debounce/blur above has
+    // already shown an inline error - a value pasted in and submitted immediately must still be
+    // caught here rather than relying on the (also enforced) backend 400 response.
+    setMobileTouched(true);
+    setEmailTouched(true);
+    if (mobileInvalid || emailInvalid) return;
     handleRequest(language, setLoading, setError, async () => {
       const payload = {
         nameEn: nameEn.trim() || undefined,
@@ -168,10 +192,35 @@ export default function ContactFormModal({
           />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <TextInput value={mobile} onChange={(e) => setMobile(e.target.value)} label={translate("Mobile / WhatsApp", "الجوال / واتساب")} placeholder="01012345678" type="tel" />
+          <TextInput
+            value={mobile}
+            onChange={(e) => {
+              setMobile(e.target.value);
+              // Correcting a flagged error must not instantly re-flag it keystroke-by-keystroke -
+              // it reappears only once the value is stable again (debounce) or on the next blur.
+              setMobileTouched(false);
+            }}
+            onBlur={() => setMobileTouched(true)}
+            label={translate("Mobile / WhatsApp", "الجوال / واتساب")}
+            placeholder="01012345678"
+            type="tel"
+            error={showMobileError ? translate(CONTACT_MOBILE_ERROR.en, CONTACT_MOBILE_ERROR.ar) : null}
+          />
           <TextInput value={officePhone} onChange={(e) => setOfficePhone(e.target.value)} label={translate("Office phone (optional)", "هاتف المكتب (اختياري)")} type="tel" maxLength={40} />
         </div>
-        <TextInput value={email} onChange={(e) => setEmail(e.target.value)} label={translate("Email", "البريد الإلكتروني")} type="email" placeholder="name@example.com" maxLength={200} />
+        <TextInput
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setEmailTouched(false);
+          }}
+          onBlur={() => setEmailTouched(true)}
+          label={translate("Email", "البريد الإلكتروني")}
+          type="email"
+          placeholder="name@example.com"
+          maxLength={200}
+          error={showEmailError ? translate(CONTACT_EMAIL_ERROR.en, CONTACT_EMAIL_ERROR.ar) : null}
+        />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <TextInput value={website} onChange={(e) => setWebsite(e.target.value)} label={translate("Website", "الموقع الإلكتروني")} maxLength={300} />
           <TextInput value={linkedin} onChange={(e) => setLinkedin(e.target.value)} label={translate("LinkedIn profile", "ملف لينكدإن")} maxLength={300} />
@@ -195,7 +244,7 @@ export default function ContactFormModal({
           <Button onClick={handleClose} variant="light" color="dark" fullWidth>
             {translations.cancel}
           </Button>
-          <Button type="submit" loading={loading} disabled={!nameEn.trim() && !nameAr.trim()} fullWidth color="teal">
+          <Button type="submit" loading={loading} disabled={(!nameEn.trim() && !nameAr.trim()) || mobileInvalid || emailInvalid} fullWidth color="teal">
             {isEdit ? translate("Save Changes", "حفظ التغييرات") : translate("Create Contact", "إنشاء جهة اتصال")}
           </Button>
         </div>

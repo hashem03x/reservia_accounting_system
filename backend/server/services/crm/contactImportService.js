@@ -276,23 +276,55 @@ function registerWritten(writtenThisRun, duplicateKey, token) {
   if (duplicateKey.email) writtenThisRun.byEmail.set(duplicateKey.email, token);
 }
 
+// -------------------------------------------------------------- per-row duplicate resolution override
+
+const DUPLICATE_RESOLUTIONS = ['skip', 'merge', 'update'];
+
+/**
+ * Gap-fill (23 Dec 2026): per-row duplicate-resolution override. `duplicateResolution` stays the
+ * primary UX (most imports never need this - request section 3's own "the choice to skip, merge or
+ * update" is a single, global choice) - `overrides` is a SECONDARY, opt-in map of
+ * { [rowNumber]: 'skip'|'merge'|'update' } for the handful of flagged rows an admin wants to handle
+ * differently from everyone else. An unknown row number or an invalid resolution value in the map is
+ * silently ignored (falls back to the global default) rather than failing the whole import over one
+ * bad entry - the same lenient-per-row philosophy services/csvImport/csvImportRunner.js's own
+ * commitImport documents ("partial success is normal").
+ */
+function resolutionForRow(rowNumber, overrides, duplicateResolution) {
+  const override = overrides ? overrides[rowNumber] ?? overrides[String(rowNumber)] : undefined;
+  return DUPLICATE_RESOLUTIONS.includes(override) ? override : duplicateResolution;
+}
+
 // -------------------------------------------------------------- preview (no writes)
 
-/** Parses, maps and validates every row - writes nothing. Duplicate detection runs against both the
- * database and earlier rows of this same file (tokens only, no ids yet). */
+/**
+ * Parses, maps and validates every row - writes nothing. Duplicate detection runs against both the
+ * database and earlier rows of this same file (tokens only, no ids yet).
+ *
+ * Independent review (23 Dec 2026): this used to also accept `duplicateResolution`/`overrides` and
+ * return a per-row `duplicate.resolution` field - removed. The wizard never actually sent either
+ * param on the initial preview call (there's nothing to override before a preview exists), so the
+ * field was always computed with the hardcoded defaults ('skip', no overrides) regardless of what
+ * the admin later chose - a field that looked authoritative but was silently wrong the moment it
+ * mattered. The wizard already computes and displays the real per-row action reactively, client-side
+ * (`overrides[row] || duplicateResolution` - no round trip needed, since nothing here can change
+ * which rows ARE duplicates, only what to do about them). The one place resolution must be correct -
+ * commit - already receives `duplicateResolution`/`overrides` directly and is unaffected.
+ */
 async function previewContactImport(file, mapping) {
   const { headers, rows } = await parseFile(file);
   const context = await fetchContext();
   const writtenThisRun = { byMobile: new Map(), byEmail: new Map() };
 
   const rowResults = rows.map((row, i) => {
+    const rowNumber = i + 2;
     const { errors, value, duplicateKey } = validateMappedRow(row, mapping, context);
     let duplicate = null;
     if (!errors.length) {
       duplicate = findDuplicateTarget(duplicateKey, writtenThisRun, context);
-      registerWritten(writtenThisRun, duplicateKey, { contactId: duplicate?.contactId || null, name: value.nameEn || value.nameAr, row: i + 2 });
+      registerWritten(writtenThisRun, duplicateKey, { contactId: duplicate?.contactId || null, name: value.nameEn || value.nameAr, row: rowNumber });
     }
-    return { row: i + 2, raw: row, errors, value, duplicate };
+    return { row: rowNumber, raw: row, errors, value, duplicate };
   });
 
   const validRows = rowResults.filter(r => r.errors.length === 0);
@@ -303,7 +335,12 @@ async function previewContactImport(file, mapping) {
     validCount: validRows.length,
     invalidCount: rowResults.length - validRows.length,
     duplicateCount: duplicateRows.length,
-    previewRows: rowResults.slice(0, 50).map(r => ({ row: r.row, data: r.raw, errors: r.errors, duplicate: r.duplicate ? { name: r.duplicate.name, source: r.duplicate.source } : null })),
+    previewRows: rowResults.slice(0, 50).map(r => ({
+      row: r.row,
+      data: r.raw,
+      errors: r.errors,
+      duplicate: r.duplicate ? { name: r.duplicate.name, source: r.duplicate.source } : null,
+    })),
     errors: rowResults.filter(r => r.errors.length > 0).map(r => ({ row: r.row, errors: r.errors })),
   };
 }
@@ -403,12 +440,13 @@ async function writeExistingContact(contactId, value, mappedKeys, { duplicateRes
 /**
  * Re-parses and re-validates the file from scratch (never trusts a prior preview call - this
  * codebase's established import-safety rule, see services/csvImport/csvImportRunner.js's own header
- * comment), then writes one row at a time. `duplicateResolution`: 'skip' | 'merge' | 'update' -
- * applied to EVERY row this run finds a duplicate for (request section 3: "the choice to skip,
- * merge or update"); a row with no duplicate is always created.
+ * comment), then writes one row at a time. `duplicateResolution`: 'skip' | 'merge' | 'update' - the
+ * GLOBAL default (request section 3: "the choice to skip, merge or update"), applied to every
+ * duplicate row EXCEPT one named in `overrides` (see resolutionForRow above) - a row with no
+ * duplicate is always created, regardless of either setting.
  */
-async function commitContactImport(file, mapping, { duplicateResolution = 'skip', userId = null, fileName = null } = {}) {
-  if (!['skip', 'merge', 'update'].includes(duplicateResolution)) throw new ApiError('Invalid duplicate-resolution choice.', 400);
+async function commitContactImport(file, mapping, { duplicateResolution = 'skip', overrides = {}, userId = null, fileName = null } = {}) {
+  if (!DUPLICATE_RESOLUTIONS.includes(duplicateResolution)) throw new ApiError('Invalid duplicate-resolution choice.', 400);
   const { rows } = await parseFile(file);
   const context = await fetchContext();
   const writtenThisRun = { byMobile: new Map(), byEmail: new Map() };
@@ -417,6 +455,7 @@ async function commitContactImport(file, mapping, { duplicateResolution = 'skip'
   const updated = [];
   const skipped = [];
   const failed = [];
+  let overrideCount = 0;
 
   for (let i = 0; i < rows.length; i += 1) {
     const rowNumber = i + 2;
@@ -426,12 +465,14 @@ async function commitContactImport(file, mapping, { duplicateResolution = 'skip'
       continue;
     }
     const duplicate = findDuplicateTarget(duplicateKey, writtenThisRun, context);
+    const rowResolution = duplicate ? resolutionForRow(rowNumber, overrides, duplicateResolution) : duplicateResolution;
+    if (duplicate && rowResolution !== duplicateResolution) overrideCount += 1;
     try {
       let result;
-      if (duplicate && duplicateResolution === 'skip') {
+      if (duplicate && rowResolution === 'skip') {
         result = { action: 'skipped', id: duplicate.contactId };
       } else if (duplicate) {
-        result = await writeExistingContact(duplicate.contactId, value, mappedKeys, { duplicateResolution, userId });
+        result = await writeExistingContact(duplicate.contactId, value, mappedKeys, { duplicateResolution: rowResolution, userId });
       } else {
         result = await createNewContactSafely(value, mappedKeys, { userId });
       }
@@ -452,6 +493,7 @@ async function commitContactImport(file, mapping, { duplicateResolution = 'skip'
     skippedCount: skipped.length,
     failedCount: failed.length,
     duplicateResolution,
+    overrideCount,
     importedBy: userId,
     rowErrors: failed.slice(0, 100).map(f => ({ row: f.row, message: f.errors.map(e => e.message).join('; ').slice(0, 500) })),
   });
@@ -463,6 +505,102 @@ async function importHistory(limit = 50) {
   return ContactImportLog.find({}).sort({ createdAt: -1 }).limit(limit).lean();
 }
 
+// -------------------------------------------------------------- .xlsx template (gap-fill, 23 Dec 2026)
+
+// 1 -> 'A', 27 -> 'AA'. A plain, dependency-free column-index -> letter conversion (the `xlsx`
+// package used everywhere else in this file is the free/community SheetJS build, confirmed by
+// inspecting node_modules/xlsx/xlsx.js - it has NO write path for data validation at all, only a
+// read one; writing a REAL Excel dropdown needs `exceljs`, already a direct dependency of this
+// backend and already used elsewhere for .xlsx exports, e.g. services/commercial/boqExportService.js
+// - so the .xlsx TEMPLATE below is built with that library instead, while every actual import
+// parse/preview/commit above keeps using `xlsx`, completely unchanged).
+function columnLetter(oneBasedIndex) {
+  let n = oneBasedIndex;
+  let letters = '';
+  while (n > 0) {
+    const remainder = (n - 1) % 26;
+    letters = String.fromCharCode(65 + remainder) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
+}
+
+/**
+ * Request section 3: "Downloadable import template with the fields above." The existing .csv
+ * template (controller/import/crmContactImportController.js#sampleCrmContacts, from
+ * utils/validators/import/crmContactImportSchema.js's static `headers`/`exampleRow`) stays exactly
+ * as it was - this is an ADDITIONAL, preferred .xlsx option with real Excel dropdown validation on
+ * the three columns that have a fixed vocabulary (Category, Governorate, LeadSource), so a column
+ * mapping error from a typo'd value ("Cliant" instead of "Client") is caught by Excel itself before
+ * the file is ever uploaded.
+ *
+ * The dropdown lists are LIVE, never hardcoded strings baked into this file: Category comes from
+ * contactCategoryService.js#listCategories (active only - the same set a real import row would be
+ * accepted against, see validateMappedRow's own `context.categoryKeys` above), Governorate/
+ * LeadSource from the same utils/crm/constants.js / contactConstants.js single-source-of-truth
+ * constants the live validator itself checks every row against - so this template can never drift
+ * out of sync with Settings or a future vocabulary change without ALSO needing a second edit here.
+ *
+ * The lists themselves live on a hidden "Lists" sheet (standard Excel technique for a dropdown whose
+ * backing values shouldn't clutter the sheet a user actually fills in) - `hidden`, not `veryHidden`,
+ * so a curious admin can still right-click "Unhide" to see exactly where the choices came from.
+ */
+async function buildContactImportXlsxTemplate() {
+  // eslint-disable-next-line global-require -- lazy: keeps exceljs's load cost out of every normal
+  // parse/preview/commit call, which never needs it.
+  const ExcelJS = require('exceljs');
+  // eslint-disable-next-line global-require -- avoids a require cycle at module load (this file is
+  // already required BY the controller that would otherwise need the schema first).
+  const schema = require('../../utils/validators/import/crmContactImportSchema');
+
+  const categories = await listCategories({ includeInactive: false });
+  const categoryLabels = categories.map(c => c.labelEn);
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Reservia CRM';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet('Contacts');
+  sheet.columns = schema.headers.map(header => ({ header, key: header, width: Math.max(14, header.length + 6) }));
+  sheet.getRow(1).font = { bold: true };
+  sheet.addRow(Object.fromEntries(schema.headers.map((header, i) => [header, schema.exampleRow[i]])));
+
+  const listsSheet = workbook.addWorksheet('Lists', { state: 'hidden' });
+  const lists = [
+    { header: 'Category', values: categoryLabels },
+    { header: 'Governorate', values: GOVERNORATE_NAMES_EN },
+    { header: 'LeadSource', values: CONTACT_LEAD_SOURCES },
+  ];
+  lists.forEach((list, colIndex) => {
+    const col = colIndex + 1;
+    listsSheet.getCell(1, col).value = list.header;
+    list.values.forEach((value, i) => {
+      listsSheet.getCell(i + 2, col).value = value;
+    });
+  });
+
+  // One dropdown per list, pointed at the column mapped to the SAME `schema.headers` name - never a
+  // hardcoded column letter on the Contacts sheet, so reordering `schema.headers` can never silently
+  // misalign a dropdown onto the wrong column.
+  lists.forEach((list, colIndex) => {
+    const targetColumnIndex = schema.headers.indexOf(list.header) + 1; // 1-based; 0 if not found
+    if (!targetColumnIndex || !list.values.length) return;
+    const targetLetter = columnLetter(targetColumnIndex);
+    const listsLetter = columnLetter(colIndex + 1);
+    sheet.dataValidations.add(`${targetLetter}2:${targetLetter}1000`, {
+      type: 'list',
+      allowBlank: true,
+      formulae: [`Lists!$${listsLetter}$2:$${listsLetter}$${list.values.length + 1}`],
+      showErrorMessage: true,
+      errorStyle: 'warning',
+      errorTitle: 'Not in the list',
+      error: `Choose a value from the dropdown, or leave this column blank - see the "${list.header}" column's own rules in the format guide.`,
+    });
+  });
+
+  return workbook.xlsx.writeBuffer();
+}
+
 module.exports = {
   CANONICAL_FIELDS,
   suggestMapping,
@@ -470,4 +608,5 @@ module.exports = {
   previewContactImport,
   commitContactImport,
   importHistory,
+  buildContactImportXlsxTemplate,
 };

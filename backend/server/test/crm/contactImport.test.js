@@ -203,6 +203,50 @@ maybeTest('commitContactImport ("merge"): only fills fields that are currently E
   await fs.unlink(file.path);
 });
 
+// ===================== Per-row duplicate-resolution override (gap-fill, 23 Dec 2026) =====================
+//
+// Independent review (23 Dec 2026): previewContactImport no longer accepts duplicateResolution/
+// overrides or returns a per-row `resolution` field - the wizard never sent them on the initial
+// preview call (nothing to override before a preview exists), so two tests that exercised that
+// dead parameter were removed here. Preview-time duplicate detection (which rows ARE duplicates)
+// is unaffected and still fully covered above; the one place resolution must be correct - commit -
+// is covered by the test below, unchanged.
+
+maybeTest('commitContactImport: a per-row override applies ONLY to that row - every other duplicate row still uses the global default', async () => {
+  const ahmed = await Contact.create({ nameEn: 'Old Ahmed', mobileE164: '+201011111111', jobTitle: 'Old Title' });
+  const mona = await Contact.create({ nameEn: 'Old Mona', mobileE164: '+201022222222', jobTitle: 'Old Title' });
+  const file = await writeTempCsv(THREE_CONTACTS_CSV);
+  // Global default is 'skip' - row 2 (Ahmed, line 2) is overridden to 'update'; row 3 (Mona) is not,
+  // so it must still be skipped exactly like without any override at all.
+  const { created, updated, skipped } = await importService.commitContactImport(file, MAPPING, { duplicateResolution: 'skip', overrides: { 2: 'update' } });
+  assert.equal(created.length, 1, 'only the third row (عمر حسن, no duplicate) is created');
+  assert.equal(updated.length, 1);
+  assert.equal(skipped.length, 1);
+
+  const refreshedAhmed = await Contact.findById(ahmed._id);
+  assert.equal(refreshedAhmed.nameEn, 'Ahmed Samir', 'row 2 was overridden to update - it IS overwritten');
+
+  const refreshedMona = await Contact.findById(mona._id);
+  assert.equal(refreshedMona.nameEn, 'Old Mona', 'row 3 had no override - the global "skip" default still applies');
+
+  const log = await ContactImportLog.findOne({});
+  assert.equal(log.duplicateResolution, 'skip', 'the log keeps recording the GLOBAL choice');
+  assert.equal(log.overrideCount, 1, 'exactly one duplicate row used a per-row override');
+});
+
+maybeTest('commitContactImport: overrides keyed by a row with NO duplicate are simply ignored (nothing to override)', async () => {
+  const file = await writeTempCsv(THREE_CONTACTS_CSV);
+  const { created, failed } = await importService.commitContactImport(file, MAPPING, { duplicateResolution: 'skip', overrides: { 2: 'update' } });
+  assert.equal(created.length, 3, 'no pre-existing contacts at all - every row is a fresh create regardless of the override map');
+  assert.equal(failed.length, 0);
+});
+
+maybeTest('commitContactImport: a REJECTED duplicateResolution value (not one of skip/merge/update) is refused up front, exactly as before this change', async () => {
+  const file = await writeTempCsv(THREE_CONTACTS_CSV);
+  await assert.rejects(() => importService.commitContactImport(file, MAPPING, { duplicateResolution: 'destroy-everything' }), /Invalid duplicate-resolution/);
+  await fs.unlink(file.path);
+});
+
 maybeTest('commitContactImport: a row that repeats a mobile number WITHIN the file merges into the row written just before it (chained, like the Lead CSV importer)', async () => {
   const csv = 'NameEN,Mobile,JobTitle\nFirst Contact,01099988877,Buyer\nSecond Contact (same number),01099988877,Senior Buyer\n';
   const file = await writeTempCsv(csv);

@@ -93,6 +93,40 @@ maybeTest('an admin can add a new category without a code deploy, and deactivate
   assert.ok(!activeOnly.some(c => c.key === 'media'));
 });
 
+maybeTest('a retired (inactive) category is never deleted and can be reactivated', async () => {
+  await categoryService.listCategories();
+  const media = (await categoryService.listCategories()).find(c => c.key === 'media');
+  await categoryService.updateCategory(media._id, { active: false });
+  assert.equal(await ContactCategory.countDocuments({}), 9, 'retiring must never delete the document');
+
+  const reactivated = await categoryService.updateCategory(media._id, { active: true });
+  assert.equal(reactivated.active, true);
+  const activeOnly = await categoryService.listCategories({ includeInactive: false });
+  assert.ok(activeOnly.some(c => c.key === 'media'));
+});
+
+maybeTest('createCategory: refuses a duplicate name (case-insensitive), even against an already-retired category', async () => {
+  await categoryService.listCategories();
+  await assert.rejects(() => categoryService.createCategory({ labelEn: 'client' }), /already exists/);
+  await assert.rejects(() => categoryService.createCategory({ labelEn: 'CLIENT' }), /already exists/);
+
+  const other = (await categoryService.listCategories()).find(c => c.key === 'other');
+  await categoryService.updateCategory(other._id, { active: false });
+  await assert.rejects(() => categoryService.createCategory({ labelEn: 'Other' }), /already exists/, 'a retired category\'s name is still taken - it was never deleted');
+});
+
+maybeTest('updateCategory: refuses a rename that collides with ANOTHER category\'s name, but allows renaming to its own current name (no-op)', async () => {
+  await categoryService.listCategories();
+  const client = (await categoryService.listCategories()).find(c => c.key === 'client');
+  const prospect = (await categoryService.listCategories()).find(c => c.key === 'prospect');
+
+  await assert.rejects(() => categoryService.updateCategory(prospect._id, { labelEn: 'Client' }), /already exists/);
+
+  const unchanged = await categoryService.updateCategory(client._id, { labelEn: 'Client', labelAr: 'عميل مهم' });
+  assert.equal(unchanged.labelEn, 'Client');
+  assert.equal(unchanged.labelAr, 'عميل مهم');
+});
+
 // ===================== Company service (find-or-create, avoid duplicates) =====================
 
 maybeTest('findOrCreateCompany: the same name typed with different spacing/case resolves to ONE company record', async () => {

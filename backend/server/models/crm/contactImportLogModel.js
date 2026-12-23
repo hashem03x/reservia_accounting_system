@@ -15,6 +15,10 @@ const contactImportLogSchema = new Schema(
     // The duplicate-resolution strategy this run used (request section 3: "choice to skip, merge or
     // update") for every row matched as a duplicate (by mobile or email) against an existing contact.
     duplicateResolution: { type: String, enum: ['skip', 'merge', 'update'], default: 'skip' },
+    // Gap-fill (23 Dec 2026): how many of those duplicate rows the admin overrode AWAY from the
+    // global `duplicateResolution` above, on a per-row basis, in the preview step - 0 for the
+    // (expected to be typical) run that never used the override at all.
+    overrideCount: { type: Number, default: 0 },
     importedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     // A bounded sample of failures (never the full set, which could be thousands of rows on a bad
     // file) - enough for "how many rows were rejected, and why" without an unbounded document.

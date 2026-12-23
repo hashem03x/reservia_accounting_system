@@ -132,6 +132,8 @@ const CRM_Leads = lazy(() => import("@/pages/crm/leads"));
 const CRM_Lead = lazy(() => import("@/pages/crm/leads/[id]"));
 // Contacts tab (Developer Request, 22 Dec 2026).
 const CRM_Contacts = lazy(() => import("@/pages/crm/contacts"));
+// Contacts category admin (Developer Request section 1: "Category... editable list") - md/admin only.
+const CRM_ContactCategories = lazy(() => import("@/pages/crm/contacts/categories"));
 const CRM_Performance = lazy(() => import("@/pages/crm/performance"));
 const CRM_Integrations = lazy(() => import("@/pages/crm/integrations"));
 import CrmRoleGuard from "@/pages/routes/crm-role-guard";
@@ -413,6 +415,11 @@ export default function App() {
                       Leads' own "Import CSV" button (middleware/crmAccess.js enforces it server-side
                       regardless of what the UI shows). */}
                   <Route path={paths.contacts} element={<CRM_Contacts />} />
+                  {/* Contacts category admin (Developer Request section 1) - md/admin only, matching
+                      routes/crm/contactRoute.js's own CRM_CONTACT_ADMIN_ROLES server-side. */}
+                  <Route element={<CrmRoleGuard allowedRoles={["md", "admin"]} />}>
+                    <Route path={paths.contacts + "/" + paths.contactCategories} element={<CRM_ContactCategories />} />
+                  </Route>
                   <Route element={<CrmRoleGuard allowedRoles={["md", "admin", "bdm", "marketing", "commercial_director"]} />}>
                     <Route path={paths.performance} element={<CRM_Performance />} />
                   </Route>
