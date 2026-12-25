@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Anchor, Button, Collapse, Group, NumberInput, Text, Textarea } from "@mantine/core";
+import { Anchor, Button, Collapse, Group, NumberInput, Select, Text, Textarea } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import errorMessage from "@/utils/helpers/error-message";
-import { COMMENT_MAX_LENGTH, CrmDealType, SizeSuggestion, isOmDealType, sizeLabel } from "./lead-size";
+import { COMMENT_MAX_LENGTH, CrmCategory, CrmDealType, SizeSuggestion, findCategory, isOmDealType, sizeLabel, usesKwp } from "./lead-size";
 
 /**
  * Developer Note Rev 01, L2 + L3 (17 Dec 2026): the mandatory size field with its optional helper.
@@ -19,6 +19,7 @@ export function LeadSizeField({
   segment,
   error,
   required = true,
+  category,
 }: {
   value: number | "";
   onChange: (v: number | "") => void;
@@ -26,6 +27,7 @@ export function LeadSizeField({
   segment: string | null | undefined;
   error?: string | null;
   required?: boolean;
+  category?: CrmCategory | null;
 }) {
   const { language, translate } = useLanguage();
   const privateRequest = usePrivateRequest();
@@ -37,6 +39,8 @@ export function LeadSizeField({
   const [helperError, setHelperError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const isFarm = segment === "farm";
+  // The helper estimates a PV size from the bill - never offered for lights or water heating.
+  const helper = !isOmDealType(dealType) && usesKwp(category, dealType);
 
   async function suggest() {
     setBusy(true);
@@ -60,7 +64,7 @@ export function LeadSizeField({
   return (
     <div className="flex flex-col gap-1">
       <NumberInput
-        label={sizeLabel(translate, dealType)}
+        label={sizeLabel(translate, dealType, category)}
         value={value}
         onChange={(v) => onChange(v === "" ? "" : Number(v))}
         min={0}
@@ -69,12 +73,12 @@ export function LeadSizeField({
         error={error || undefined}
         data-testid="lead-size-input"
       />
-      {!isOmDealType(dealType) && (
+      {helper && (
         <Anchor component="button" type="button" size="xs" onClick={() => setHelperOpen((o) => !o)} className="self-start" data-testid="lead-size-helper-toggle">
           {helperOpen ? translate("Hide size helper", "إخفاء مساعد الحجم") : translate("Not sure? Estimate it from the bill", "غير متأكد؟ قدّره من الفاتورة")}
         </Anchor>
       )}
-      <Collapse in={helperOpen && !isOmDealType(dealType)}>
+      <Collapse in={helperOpen && helper}>
         <div className="flex flex-col gap-2 rounded-md bg-gray-50 p-2" data-testid="lead-size-helper">
           {isFarm ? (
             <NumberInput size="xs" label={translate("Pump power (HP)", "قدرة المضخة (حصان)")} value={hp} onChange={(v) => setHp(v === "" ? "" : Number(v))} min={0} data-testid="lead-size-helper-hp" />
@@ -116,6 +120,23 @@ export function LeadSizeField({
         </div>
       </Collapse>
     </div>
+  );
+}
+
+/** C-03: the Deal Engine category chosen on the lead; an inactive one is offered only while it is the stored value. */
+export function LeadCategorySelect({ categories, value, onChange }: { categories: CrmCategory[]; value: string; onChange: (v: string) => void }) {
+  const { translate } = useLanguage();
+  const current = findCategory(categories, value)?.name || value;
+  return (
+    <Select
+      value={current || null}
+      onChange={(v) => onChange(v || "")}
+      data={categories.filter((c) => c.active || c.name === current).map((c) => ({ value: c.name, label: translate(c.name, c.nameAr || c.name) }))}
+      label={translate("Category (optional)", "الفئة (اختياري)")}
+      description={translate("Carried to the Deal Engine project.", "تنتقل إلى مشروع محرك الصفقات.")}
+      clearable
+      data-testid="lead-category"
+    />
   );
 }
 

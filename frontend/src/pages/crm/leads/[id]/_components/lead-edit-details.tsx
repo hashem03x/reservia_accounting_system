@@ -6,12 +6,13 @@ import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
-import { CRM_FORM_SEGMENTS, CRM_SYSTEM_TYPES, CrmLead } from "@/types/crm";
-import { segmentLabel, systemTypeLabel } from "../../../_shared/lead-display";
+import { CRM_FORM_SEGMENTS, CrmLead } from "@/types/crm";
+import { segmentLabel } from "../../../_shared/lead-display";
+import useCrmCategories from "../../../_shared/use-categories";
 import GovernorateSelect from "../../../_shared/governorate-select";
-import { CRM_DEAL_TYPES, CrmDealType, dealTypeLabel, isOmDealType, sizeError } from "../../../_shared/lead-size";
+import { CRM_DEAL_TYPES, CrmDealType, categoryNameOfLead, dealTypeLabel, findCategory, isOmDealType, isSizeMissing, sizeError, usesKwp } from "../../../_shared/lead-size";
 import LeadOmFields, { EMPTY_LEAD_OM, LeadOmValue, leadOmPayload } from "../../../_shared/lead-om-fields";
-import { LeadCommentsField, LeadSizeField } from "../../../_shared/lead-size-field";
+import { LeadCategorySelect, LeadCommentsField, LeadSizeField } from "../../../_shared/lead-size-field";
 
 // CRM Changes Required (12 Nov 2026), item 1: a lead's contact and qualification details can be
 // corrected after intake - above all the governorate, so a failed Deal Engine sync can be fixed and
@@ -22,7 +23,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
   const [opened, { open, close }] = useDisclosure();
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
   const [om, setOm] = useState<LeadOmValue>(EMPTY_LEAD_OM);
-  const [form, setForm] = useState({ name: "", email: "", governorate: "", segment: "", systemType: "", dealType: "new_system" as CrmDealType, monthlyBillEgp: "" as string | number, systemSizeKwp: "" as number | "", partnerName: "", comments: "" });
+  const [form, setForm] = useState({ name: "", email: "", governorate: "", segment: "", category: "", dealType: "new_system" as CrmDealType, monthlyBillEgp: "" as string | number, size: "" as number | "", partnerName: "", comments: "" });
 
   useEffect(() => {
     if (!opened) return;
@@ -31,10 +32,10 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
       email: lead.email || "",
       governorate: lead.governorate || "",
       segment: lead.segment && lead.segment !== "unknown" ? lead.segment : "",
-      systemType: lead.systemType || "",
+      category: categoryNameOfLead(lead) || "",
       dealType: lead.dealType || "new_system",
       monthlyBillEgp: lead.monthlyBillEgp ?? "",
-      systemSizeKwp: lead.systemSizeKwp ?? "",
+      size: lead.systemSizeKwp ?? lead.sizeValue ?? "",
       partnerName: lead.partnerName || "",
       comments: "",
     });
@@ -52,7 +53,11 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
   const set = (key: keyof typeof form) => (value: string | number) => setForm((f) => ({ ...f, [key]: value }));
   // L2: a size, once entered, can not be cleared; a lead still "Size missing" may be saved without one
   // (it just can not move past Contacted until it has one).
-  const sizeProblem = form.systemSizeKwp === "" && !(Number(lead.systemSizeKwp) > 0) ? null : sizeError(translate, form.systemSizeKwp, form.dealType);
+  const categories = useCrmCategories(opened);
+  const chosen = findCategory(categories, form.category);
+  const kwp = usesKwp(chosen, form.dealType);
+  const hadSize = !isSizeMissing(lead);
+  const sizeProblem = form.size === "" && !hadSize ? null : sizeError(translate, form.size, form.dealType, chosen);
 
   function save() {
     if (sizeProblem) {
@@ -69,10 +74,11 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
           email: form.email,
           governorate: form.governorate || null,
           ...(form.segment ? { segment: form.segment } : {}),
-          systemType: form.systemType || null,
+          // Left out when nothing was chosen, so a lead's system type is never wiped by an edit.
+          ...(form.category || lead.category ? { category: form.category || null } : {}),
           dealType: form.dealType,
           monthlyBillEgp: form.monthlyBillEgp === "" ? null : Number(form.monthlyBillEgp),
-          ...(form.systemSizeKwp === "" ? {} : { systemSizeKwp: Number(form.systemSizeKwp) }),
+          ...(form.size === "" ? {} : { [kwp ? "systemSizeKwp" : "sizeValue"]: Number(form.size) }),
           partnerName: form.partnerName,
           comments: form.comments.trim() || undefined,
           ...(isOmDealType(form.dealType) ? leadOmPayload(om) : {}),
@@ -103,14 +109,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
             onChange={(v) => set("segment")(v || "")}
             data={CRM_FORM_SEGMENTS.map((s) => ({ value: s, label: segmentLabel(translate)(s) }))}
           />
-          <Select
-            label={translate("System type", "نوع النظام")}
-            value={form.systemType || null}
-            onChange={(v) => set("systemType")(v || "")}
-            data={CRM_SYSTEM_TYPES.map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
-            description={translate("On-Grid, Off-Grid or Hybrid - decides the Deal Engine category.", "مرتبط بالشبكة أو خارج الشبكة أو هجين - يحدد فئة محرك الصفقات.")}
-            clearable
-          />
+          <LeadCategorySelect categories={categories} value={form.category} onChange={(v) => setForm((f) => ({ ...f, category: v, size: usesKwp(findCategory(categories, v), f.dealType) === kwp && findCategory(categories, v)?.sizeUnit === chosen?.sizeUnit ? f.size : "" }))} />
           <Select
             label={translate("Deal type", "نوع الصفقة")}
             value={form.dealType}
@@ -120,7 +119,7 @@ export default function LeadEditDetails({ lead, onSaved }: { lead: CrmLead; onSa
           />
           {isOmDealType(form.dealType) && <LeadOmFields value={om} onChange={setOm} />}
           <NumberInput label={translate("Monthly bill - EGP", "الفاتورة الشهرية - جنيه")} value={form.monthlyBillEgp} onChange={set("monthlyBillEgp")} min={0} />
-          <LeadSizeField value={form.systemSizeKwp} onChange={set("systemSizeKwp")} dealType={form.dealType} segment={form.segment} error={sizeProblem} required={Number(lead.systemSizeKwp) > 0} />
+          <LeadSizeField value={form.size} onChange={set("size")} category={chosen} dealType={form.dealType} segment={form.segment} error={sizeProblem} required={hadSize} />
           <TextInput label={translate("Partner / dealer", "الشريك / الموزع")} value={form.partnerName} onChange={(e) => set("partnerName")(e.target.value)} maxLength={150} />
           <LeadCommentsField value={form.comments} onChange={set("comments")} label={translate("Add a comment (internal)", "إضافة ملاحظة (داخلية)")} />
           <div className="flex gap-2 pt-1">

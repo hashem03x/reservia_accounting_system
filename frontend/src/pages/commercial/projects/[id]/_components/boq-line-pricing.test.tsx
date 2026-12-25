@@ -137,7 +137,8 @@ describe("BOQ per-line pricing (Part A3)", () => {
     renderTab(rev, "md");
     expect(screen.getByTestId("boq-add-line")).toBeTruthy();
     expect(screen.getByTestId("boq-manual-line-edit")).toBeTruthy();
-    expect(screen.getByTestId("boq-manual-line-remove")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("boq-manual-line-more"));
+    expect(await screen.findByTestId("boq-manual-line-remove")).toBeTruthy();
     expect(screen.getByTestId("boq-dc-breaker-choose").textContent).toContain("Choose Price Book item");
     const row = screen.getByTestId("boq-line-Monitoring dongle");
     expect((row.querySelector("input") as HTMLInputElement).disabled).toBe(true);

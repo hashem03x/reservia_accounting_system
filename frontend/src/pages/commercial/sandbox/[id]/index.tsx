@@ -194,7 +194,7 @@ function EngineeringFields({ category, value, onChange }: { category: string; va
   if (category === "Off-Grid") return <OffGridFields value={value} onChange={onChange} />;
   if (category === "Hybrid") return <HybridFields value={value} onChange={onChange} />;
   if (category === "Agriculture Pumping") return <PumpingFields value={value} onChange={onChange} />;
-  return <p className="text-sm text-gray-500">{translate("This category has no complete engineering/BOQ model yet.", "لا يوجد نموذج هندسي كامل لهذه الفئة حتى الآن.")}</p>;
+  return <p className="text-sm text-gray-500">{translate("The sandbox calculates the PV categories only - use a project for this category.", "بيئة التجارب تحسب فئات الطاقة الشمسية فقط - استخدم مشروعاً لهذه الفئة.")}</p>;
 }
 
 // ----------------------------------------------------------------------------------- results

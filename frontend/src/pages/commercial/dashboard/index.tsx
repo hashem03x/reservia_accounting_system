@@ -21,6 +21,12 @@ import { Link } from "react-router-dom";
 import dayjs from "dayjs";
 import tokens from "@/theme/tokens.json";
 
+// DE-CR-CAT-01 C-06: value, gross profit and PV kWp by category (money only for selling roles).
+type Dashboard = CommercialDashboard & {
+  categories?: { category: string; nameAr: string | null; projects: number; kwp: number | null; value?: number; grossProfit?: number }[];
+  totalPvKwp?: number;
+};
+
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip);
 
 // Reservia Commercial dashboard - every figure below is read straight off GET /commercial/dashboard
@@ -36,13 +42,13 @@ export default function CommercialDashboardPage() {
 
   useDocumentTitle(`${translate("Dashboard", "لوحة التحكم")} | Reservia Deal Engine`);
 
-  const { privateRequest, loading, setLoading, error, setError, data, setData } = useDataHandler<CommercialDashboard | null>({ initialData: null, initialLoading: true });
+  const { privateRequest, loading, setLoading, error, setError, data, setData } = useDataHandler<Dashboard | null>({ initialData: null, initialLoading: true });
 
   useEffect(() => {
     const canceled = { current: false };
     handleRequest(language, setLoading, setError, async () => {
       const res = await privateRequest({ url: "commercial/dashboard", language });
-      if (!canceled.current) setData(res.data as CommercialDashboard);
+      if (!canceled.current) setData(res.data as Dashboard);
     }, canceled);
     return () => {
       canceled.current = true;
@@ -54,7 +60,7 @@ export default function CommercialDashboardPage() {
   // view: quietly re-read the KPIs (no skeleton flash), so the Estimated Project Value is current.
   useCommercialProjectsChanged(() => {
     privateRequest({ url: "commercial/dashboard", language })
-      .then((res) => setData(res.data as CommercialDashboard))
+      .then((res) => setData(res.data as Dashboard))
       .catch(() => {}); // a failed background refresh keeps the figures already shown
   });
 
@@ -122,6 +128,43 @@ export default function CommercialDashboardPage() {
           </>
         )}
       </div>
+
+      {/* DE-CR-CAT-01 C-06: by category (never by code); kWp totals count PV only. */}
+      {!!data?.categories?.length && (
+        <SectionCard title={translate("Value by Category", "القيمة حسب الفئة")}>
+          <DataTableContainer>
+            <DataTable>
+              <Table.Thead className={dataTableHeadClassName}>
+                <Table.Tr>
+                  <Table.Th>{translate("Category", "الفئة")}</Table.Th>
+                  <Table.Th className="text-right">{translate("Projects", "المشاريع")}</Table.Th>
+                  <Table.Th className="text-right">kWp</Table.Th>
+                  {showMoney && <Table.Th className="text-right">{translate("Value (incl. VAT)", "القيمة (شاملة الضريبة)")}</Table.Th>}
+                  {showMoney && <Table.Th className="text-right">{translate("Gross profit", "إجمالي الربح")}</Table.Th>}
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {data.categories.map((c) => (
+                  <Table.Tr key={c.category}>
+                    <Table.Td>{translate(c.category, c.nameAr || c.category)}</Table.Td>
+                    <Table.Td className="text-right tabular-nums">{c.projects}</Table.Td>
+                    <Table.Td className="text-right tabular-nums">{c.kwp ?? "-"}</Table.Td>
+                    {showMoney && <Table.Td className="text-right tabular-nums">{formatAmount(c.value, "EGP")}</Table.Td>}
+                    {showMoney && <Table.Td className="text-right tabular-nums">{formatAmount(c.grossProfit, "EGP")}</Table.Td>}
+                  </Table.Tr>
+                ))}
+                <Table.Tr>
+                  <Table.Td className="font-medium">{translate("PV total", "إجمالي الأنظمة الشمسية")}</Table.Td>
+                  <Table.Td />
+                  <Table.Td className="text-right font-medium tabular-nums">{data.totalPvKwp}</Table.Td>
+                  {showMoney && <Table.Td />}
+                  {showMoney && <Table.Td />}
+                </Table.Tr>
+              </Table.Tbody>
+            </DataTable>
+          </DataTableContainer>
+        </SectionCard>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard title={translate("Projects by Category", "المشاريع حسب الفئة")}>

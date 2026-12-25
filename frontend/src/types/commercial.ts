@@ -8,15 +8,61 @@
 // Developer Pack's roles matrix (section 5.2/5.4).
 export type CommercialRole = "md" | "commercial_director" | "sales" | "technical" | "procurement" | "member" | "bdm" | "marketing";
 
-export type CommercialCategory = "On-Grid C&I" | "Off-Grid" | "Hybrid" | "Agriculture Pumping" | "Utility Scale" | "Street Lighting" | "Solar Water Heating";
-export const COMMERCIAL_CATEGORIES: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Hybrid", "Agriculture Pumping", "Utility Scale", "Street Lighting", "Solar Water Heating"];
+// DE-CR-CAT-01 Rev 03, C-01: "Street Lighting" is the earlier name of Solar Lighting; stored projects keep it.
+export type CommercialCategory = "On-Grid C&I" | "Off-Grid" | "Hybrid" | "Agriculture Pumping" | "Utility Scale" | "Solar Lighting" | "Street Lighting" | "Solar Water Heating";
+export const COMMERCIAL_CATEGORIES: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Hybrid", "Agriculture Pumping", "Utility Scale", "Solar Lighting", "Solar Water Heating"];
 
-// Only these 4 categories have a complete engineering/BOQ model in the source workbooks
-// (backend/server/services/commercial/boqService.js) - Street Lighting/Solar Water Heating are
-// selectable (the Price Book has placeholder entries for them) but have no sizing formula, so the
-// UI must say so rather than pretending a calculation ran.
-// Hybrid (30 Nov 2026): no sizing rules yet - its form is a MANUAL Price Book selection (hybrid-form.tsx).
+// The PV categories with their own engineering form and engine (Hybrid: a manual Price Book selection).
 export const CATEGORIES_WITH_ENGINE: CommercialCategory[] = ["On-Grid C&I", "Off-Grid", "Hybrid", "Agriculture Pumping", "Utility Scale"];
+
+export type CategorySection = { key: string; en: string; ar: string };
+/** GET commercial/projects/form-options `categoryDetails[]` (backend utils/commercial/categoryRegistry.js). */
+export type CategoryDetail = {
+  name: string;
+  nameAr?: string | null;
+  aliases?: string[];
+  sizeLabelEn: string;
+  sizeLabelAr: string;
+  sizeUnit: string;
+  sizeKind: string;
+  inputForm: string;
+  boqTemplate: string;
+  isPv: boolean;
+  active?: boolean;
+  sections: CategorySection[];
+};
+
+export type EngineeringStatus = "Not started" | "In progress" | "Complete" | "Not needed";
+export type ProjectState = { basic: boolean; engineeringStatus: EngineeringStatus; stage: "Basic" | "BOQ in progress" | "Ready for pricing" | "Approval" | "Released"; sizeText: string | null; categoryLocked: boolean; quoteFileAboveEgp?: number };
+
+export type ExtraScopeKey = "lighting" | "water_heating";
+export type ScopeTotal = { key: string; category: string; cogs?: number | null; netExclVat?: number | null; vatAmt?: number | null; grossInclVat?: number | null; grossProfit?: number | null; grossProfitPct?: number | null };
+export type EngineeringWarning = { code: string; message: string; scopeKey?: string | null; reason?: string | null; reasonByName?: string | null; reasonAt?: string | null };
+export type RemovedLine = { component: string; templateCode?: string | null; scopeKey?: string | null; byName?: string | null; at?: string | null; reason?: string | null };
+
+export type VatBasis = "excl" | "incl" | "not_stated";
+/** DE-CR-CAT-01 5.2: what a BOQ line carries beyond quantity and price (all optional). */
+export type BoqLineDetails = {
+  section?: string | null;
+  customerDescription?: string | null;
+  internalNote?: string | null;
+  brandModel?: string | null;
+  zeroCostReason?: string | null;
+  showToCustomer?: boolean;
+  byClient?: boolean;
+  scopeKey?: "main" | ExtraScopeKey | null;
+  templateCode?: string | null;
+  locked?: boolean;
+  rateKey?: string | null;
+  vatBasis?: VatBasis | null;
+  typedUnitCost?: number | null;
+  supplierNameTyped?: string | null;
+  ownWork?: boolean;
+  quoteDate?: string | null;
+  quoteValidUntil?: string | null;
+  quoteFile?: { attachmentId: string; name: string } | null;
+  sortOrder?: number | null;
+};
 
 export type CommercialScope = "Supply & Installation" | "Supply Only" | "Installation Only";
 export const COMMERCIAL_SCOPES: CommercialScope[] = ["Supply & Installation", "Supply Only", "Installation Only"];
@@ -229,7 +275,7 @@ export type PricingConfigApplied = {
   discountAuthorityPct: number | null;
 };
 
-export type BoqLine = {
+export type BoqLine = BoqLineDetails & {
   lineNo: number | string;
   component: string;
   description: string;
@@ -433,7 +479,7 @@ export type CommercialPricing = {
 };
 
 /** 1 Dec 2026: a BOQ line added on the BOQ tab, as stored on the revision (unitPrice only for cost roles). */
-export type ManualBoqLine = {
+export type ManualBoqLine = BoqLineDetails & {
   _id: string;
   component: string;
   description?: string;
@@ -498,6 +544,12 @@ export type ExecutiveReview = { thresholdEgp: number; tierText: string | null; o
 
 export type CommercialRevision = {
   manualLines?: ManualBoqLine[];
+  // DE-CR-CAT-01: absent = engineered, as before.
+  engineeringMode?: "engineered" | "basic" | null;
+  removedLines?: RemovedLine[];
+  extraScopes?: { key: ExtraScopeKey; category: string; engineeringInput?: Record<string, unknown>; engineeringResult?: Record<string, unknown> | null }[];
+  scopeTotals?: ScopeTotal[];
+  engineeringWarnings?: EngineeringWarning[];
   itemPicks?: { component: string; materialItemKey: string; qty: number; byName?: string | null; at?: string | null }[];
   // DE-CR-OPT-01: absent/length <= 1 = this revision behaves exactly as before Options existed -
   // every field below (boqLines/pricing/feasibility/...) is still the one source of truth.
@@ -572,6 +624,17 @@ export type CommercialProject = {
   tariffBand?: string | null;
   voltageLevel?: "LV" | "MV" | "HV" | null;
   category: CommercialCategory;
+  estimatedSize?: { value: number | null; unit: string | null } | null;
+  startedBasic?: boolean;
+  oneLineScope?: string | null;
+  owner?: { _id: string; name: string } | string | null;
+  nextStep?: string | null;
+  nextStepDate?: string | null;
+  engineeringStatus?: EngineeringStatus | null;
+  engineeringStatusReason?: string | null;
+  engineeringStatusByName?: string | null;
+  /** GET commercial/projects/:id only. */
+  state?: ProjectState | null;
   subCategory: string | null;
   currency: string;
   fxRate: number | null;

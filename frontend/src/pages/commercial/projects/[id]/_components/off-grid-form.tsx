@@ -4,6 +4,7 @@ import { ActionIcon, Alert, Button, NumberInput, Select, Table } from "@mantine/
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
+import { useClashDecisions } from "../../../_shared/useClashDecisions";
 import { notifyRecalculated, newRequestId } from "../../../_shared/recalcNotice";
 import usePricingAccess from "../../../_shared/usePricingAccess";
 import { withoutPriceInputs } from "../../../_shared/dealEnginePermissions";
@@ -73,6 +74,7 @@ export default function OffGridForm({ project, revision, onSaved }: { project: C
   // One id per form session: a resubmitted "Calculate & Create Revision" returns the revision it already
   // created instead of adding a duplicate (backend revisionService.js#createRevision).
   const [requestId] = useState(newRequestId);
+  const decideClashes = useClashDecisions();
 
   function updateAppliance(i: number, field: keyof Appliance, value: number | string) {
     setAppliances((prev) => prev.map((a, idx) => (idx === i ? { ...a, [field]: value } : a)));
@@ -101,7 +103,10 @@ export default function OffGridForm({ project, revision, onSaved }: { project: C
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
       // The first revision carries the form's default rates (nothing stored to keep yet).
       const sent = withoutPriceInputs(engineeringInput, !revision, { costs: canEditCosts, selling: canSeePricing });
-      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId }, language });
+      // B-17: typed lines of the same section are settled with the user before the engineering revision is created.
+      const lineDecisions = revision ? [] : await decideClashes(sent);
+      if (!lineDecisions) return;
+      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId, ...(lineDecisions.length ? { lineDecisions } : {}) }, language });
       // The revision number saved and what moved (BOQ total, net price) - never a silent result.
       notifyRecalculated({ language, translate, response: res, currency: project.currency });
       onSaved();

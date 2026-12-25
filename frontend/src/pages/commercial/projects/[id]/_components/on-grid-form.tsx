@@ -4,6 +4,7 @@ import { Button, NumberInput, Select, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
+import { useClashDecisions } from "../../../_shared/useClashDecisions";
 import { notifyRecalculated, newRequestId } from "../../../_shared/recalcNotice";
 import usePricingAccess from "../../../_shared/usePricingAccess";
 import { withoutPriceInputs } from "../../../_shared/dealEnginePermissions";
@@ -33,7 +34,7 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   const input = (revision?.engineeringInput || {}) as Record<string, unknown>;
   const n = (k: string) => (typeof input[k] === "number" ? (input[k] as number) : undefined);
 
-  const [kWp, setKwp] = useState<number | "">(n("kWp") ?? 80);
+  const [kWp, setKwp] = useState<number | "">(n("kWp") ?? (project.startedBasic ? (project.estimatedSize?.value ?? project.estimatedKwp) : null) ?? 80);
   // Selected by Price Book key (two items can share a model); the saved choice is kept as it was.
   const pvModule = usePriceBookSelection(pvModules, { model: input.pvModuleModel, key: input.pvModuleKey, usedKey: boqItemKey(revision, "PV Modules") });
   const [structureType, setStructureType] = useState<string>((input.structureType as string) || "Hangar Roof");
@@ -75,6 +76,7 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
   // One id per form session: a resubmitted "Calculate & Create Revision" returns the revision it already
   // created instead of adding a duplicate (backend revisionService.js#createRevision).
   const [requestId] = useState(newRequestId);
+  const decideClashes = useClashDecisions();
   const savedLabel = (m: string) => `${m} (${translate("saved selection", "الاختيار المحفوظ")})`;
   // A saved brand no longer in the Price Book stays shown (and is still sent) instead of going blank.
   const dcBrandValue = dcCableBrand && dcCables.length && !dcCables.some((c) => c.brand === dcCableBrand) ? SAVED_PREFIX + dcCableBrand : dcCableBrand || null;
@@ -121,7 +123,10 @@ export default function OnGridForm({ project, revision, onSaved }: { project: Co
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
       // The first revision carries the form's default rates (nothing stored to keep yet).
       const sent = withoutPriceInputs(engineeringInput, !revision, { costs: canEditCosts, selling: canSeePricing });
-      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId }, language });
+      // B-17: typed lines of the same section are settled with the user before the engineering revision is created.
+      const lineDecisions = revision ? [] : await decideClashes(sent);
+      if (!lineDecisions) return;
+      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId, ...(lineDecisions.length ? { lineDecisions } : {}) }, language });
       // The revision number saved and what moved (BOQ total, net price) - never a silent result.
       notifyRecalculated({ language, translate, response: res, currency: project.currency });
       onSaved();

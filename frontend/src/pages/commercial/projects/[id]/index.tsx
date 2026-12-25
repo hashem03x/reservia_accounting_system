@@ -14,7 +14,13 @@ import ErrorSection from "@/components/ui/sections/error";
 import { outlineIcons } from "@/components/icons";
 import { CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { categoryLabel } from "../../_shared/categoryLabel";
-import { canView, canEditFully, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
+import { isPvCategory } from "../../_shared/categories";
+import useFormOptions from "../../_shared/useFormOptions";
+import { hasNoEngineering } from "../../_shared/engineeringStatus";
+import EmptySection from "@/components/ui/sections/empty";
+import ProjectStatusBar from "./_components/project-status-bar";
+import BoqAddActions from "./_components/boq-add-actions";
+import { canView, canEdit, canEditFully, canEditCosts, widestLevel, PROJECT_TAB_MATRIX } from "../../_shared/dealEnginePermissions";
 import EngineeringTab from "./_components/engineering-tab";
 import BoqTab from "./_components/boq-tab";
 import FeasibilityTab from "./_components/feasibility-tab";
@@ -40,11 +46,14 @@ export default function CommercialProjectDetail() {
   const { translate, language } = useLanguage();
   const { systems } = useSystemAccess();
   const roles = systems?.COMMERCIAL?.role ? [systems.COMMERCIAL.role as CommercialRole] : [];
-  const catLabel = categoryLabel(translate);
+  const { categories, boqUnits } = useFormOptions();
+  const catLabel = categoryLabel(translate, categories);
   // ?tab=approvals (the Approval Tasks page opens a deal straight on its Approvals tab).
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<string | null>(searchParams.get("tab") || "overview");
   const [editOpen, setEditOpen] = useState(false);
+  // B-16: "Add engineering" was chosen (from the BOQ or Overview tab) on a project without engineering.
+  const [addingEngineering, setAddingEngineering] = useState(false);
 
   // R2-R4/R12: mirrors the backend's own tab matrix - a role that cannot see a tab here could not
   // get its data from the API either (dealEnginePermissions.js on the backend is what actually
@@ -126,6 +135,22 @@ export default function CommercialProjectDetail() {
   const viewKey = hasOptions ? optionKey || revision?.viewOptionKey || revision?.options?.[0]?.key || "A" : null;
   const viewed = hasOptions ? revision?.options?.find((o) => o.key === viewKey) : null;
 
+  const isPv = isPvCategory(project.category, categories);
+  const noEngineering = hasNoEngineering(revision);
+  const canEditBoq = canEdit(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles)) && !project.archived && project.outcome !== "Won";
+  const addEngineering = showEngineering && noEngineering && !project.archived ? () => (setAddingEngineering(true), setTab("engineering")) : undefined;
+  const openBoq = showBoq ? () => setTab("boq") : undefined;
+  /** The later tabs open without a revision (B-04): a clear message and the way to start, never a zero. */
+  const nothingYet = (message: string) => (
+    <EmptySection message={message}>
+      {openBoq && (
+        <Button size="xs" color="teal" onClick={openBoq}>
+          {translate("Go to the BOQ", "اذهب إلى جدول الكميات")}
+        </Button>
+      )}
+    </EmptySection>
+  );
+
   return (
     <AdminLayoutBox
       header={{
@@ -181,7 +206,8 @@ export default function CommercialProjectDetail() {
         <OptionSwitcher project={project} revision={revision} canManage={canEditFully(widestLevel(PROJECT_TAB_MATRIX.proposal, roles))} onChanged={() => reload()} viewKey={viewKey} onSelect={selectOption} />
       )}
       {/* Developer Note Rev 01, M5: "Add O&M contract" on a Won project; the project's O&M contracts. */}
-      <CapacityGapBanner check={project.capacityCheck} />
+      {isPv && <CapacityGapBanner check={project.capacityCheck} />}
+      <ProjectStatusBar project={project} revision={revision} categories={categories} onChanged={() => reload()} />
       <OmContractsPanel project={project} canAdd={roles.some((r) => r === "md" || r === "commercial_director" || r === "bdm")} />
       {hasOptions && (
         // P2: A | B | C above the Engineering Input, BOQ, Pricing and Feasibility tabs.
@@ -200,12 +226,12 @@ export default function CommercialProjectDetail() {
         <Tabs.List>
           <Tabs.Tab value="overview">{translate("Overview", "نظرة عامة")}</Tabs.Tab>
           {showEngineering && <Tabs.Tab value="engineering">{translate("Engineering Input", "المدخلات الفنية")}</Tabs.Tab>}
-          {showBoq && <Tabs.Tab value="boq" disabled={!revision}>{translate("BOQ", "جدول الكميات")}</Tabs.Tab>}
-          {showPricing && <Tabs.Tab value="pricing" disabled={!revision} data-testid="tab-pricing">{translate("Pricing", "التسعير")}</Tabs.Tab>}
+          {showBoq && <Tabs.Tab value="boq">{translate("BOQ", "جدول الكميات")}</Tabs.Tab>}
+          {showPricing && <Tabs.Tab value="pricing" data-testid="tab-pricing">{translate("Pricing", "التسعير")}</Tabs.Tab>}
           {showPricingConfig && <Tabs.Tab value="pricing-config" data-testid="tab-pricing-config">{translate("Pricing Config", "إعدادات التسعير")}</Tabs.Tab>}
-          {showFeasibility && <Tabs.Tab value="feasibility" disabled={!revision}>{translate("Feasibility", "الجدوى المالية")}</Tabs.Tab>}
-          {showApprovals && <Tabs.Tab value="approvals" disabled={!revision}>{translate("Approvals", "الموافقات")}</Tabs.Tab>}
-          {showProposal && <Tabs.Tab value="proposal" disabled={!revision}>{translate("Proposal", "العرض")}</Tabs.Tab>}
+          {showFeasibility && isPv && <Tabs.Tab value="feasibility" disabled={noEngineering}>{translate("Feasibility", "الجدوى المالية")}</Tabs.Tab>}
+          {showApprovals && <Tabs.Tab value="approvals">{translate("Approvals", "الموافقات")}</Tabs.Tab>}
+          {showProposal && <Tabs.Tab value="proposal">{translate("Proposal", "العرض")}</Tabs.Tab>}
         </Tabs.List>
         {hasOptions && viewed && tab && OPTION_SCOPED_TABS.includes(tab) && (
           // P2: on every option tab - saves, recalculations and overrides apply to this option only.
@@ -221,18 +247,35 @@ export default function CommercialProjectDetail() {
           </Alert>
         )}
 
-        <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} onChanged={() => reload()} onEdit={() => setEditOpen(true)} /></Tabs.Panel>
-        {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} onSaved={() => reload()} /></Tabs.Panel>}
-        {showBoq && <Tabs.Panel value="boq" pt="md">{revision && <BoqTab project={project} revision={revision} onChanged={() => reload()} />}</Tabs.Panel>}
-        {showPricing && <Tabs.Panel value="pricing" pt="md">{revision && <PricingTab project={project} revision={revision} />}</Tabs.Panel>}
+        <Tabs.Panel value="overview" pt="md"><OverviewTab project={project} revision={revision} categories={categories} onChanged={() => reload()} onEdit={() => setEditOpen(true)} onOpenBoq={canEditBoq ? openBoq : undefined} onAddEngineering={addEngineering} /></Tabs.Panel>
+        {showEngineering && <Tabs.Panel value="engineering" pt="md"><EngineeringTab project={project} revision={revision} categories={categories} adding={addingEngineering} onSaved={() => reload()} /></Tabs.Panel>}
+        {showBoq && (
+          <Tabs.Panel value="boq" pt="md">
+            {revision ? (
+              <BoqTab project={project} revision={revision} onChanged={() => reload()} onAddEngineering={addEngineering} />
+            ) : (
+              <EmptySection message={translate("No BOQ lines yet.", "لا توجد بنود بعد.")}>
+                <div className="flex flex-wrap justify-center gap-2" data-testid="boq-empty">
+                  {addEngineering && (
+                    <Button size="xs" color="teal" onClick={addEngineering} data-testid="boq-add-engineering">
+                      {translate("Add engineering", "إضافة الهندسة")}
+                    </Button>
+                  )}
+                  {canEditBoq && <BoqAddActions project={project} revision={null} categories={categories} units={boqUnits} canTypeCost={canEditCosts(roles)} onSaved={() => reload()} />}
+                </div>
+              </EmptySection>
+            )}
+          </Tabs.Panel>
+        )}
+        {showPricing && <Tabs.Panel value="pricing" pt="md">{revision ? <PricingTab project={project} revision={revision} onChanged={() => reload()} /> : nothingYet(translate("Nothing to price yet - add BOQ lines first.", "لا يوجد ما يُسعّر بعد - أضف البنود أولاً."))}</Tabs.Panel>}
         {showPricingConfig && (
           <Tabs.Panel value="pricing-config" pt="md">
             <PricingConfigView project={{ id: project._id, revision: revision ? { _id: revision._id, engineeringInput: revision.engineeringInput as Record<string, unknown> | null } : null, onRepriced: () => reload() }} />
           </Tabs.Panel>
         )}
-        {showFeasibility && <Tabs.Panel value="feasibility" pt="md">{revision && <FeasibilityTab project={project} revision={revision} />}</Tabs.Panel>}
-        {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision && <ApprovalsTab revision={revision} onChanged={() => reload()} />}</Tabs.Panel>}
-        {showProposal && <Tabs.Panel value="proposal" pt="md">{revision && <ProposalTab project={project} revision={revision} />}</Tabs.Panel>}
+        {showFeasibility && isPv && <Tabs.Panel value="feasibility" pt="md">{revision && <FeasibilityTab project={project} revision={revision} />}</Tabs.Panel>}
+        {showApprovals && <Tabs.Panel value="approvals" pt="md">{revision ? <ApprovalsTab project={project} revision={revision} onChanged={() => reload()} /> : nothingYet(translate("Approvals start once the BOQ has lines.", "تبدأ الموافقات بعد إضافة بنود جدول الكميات."))}</Tabs.Panel>}
+        {showProposal && <Tabs.Panel value="proposal" pt="md">{revision ? <ProposalTab project={project} revision={revision} /> : nothingYet(translate("Nothing to propose yet - add BOQ lines first.", "لا يوجد ما يُعرض بعد - أضف البنود أولاً."))}</Tabs.Panel>}
       </Tabs>
       </OptionViewContext.Provider>
 

@@ -27,6 +27,9 @@ import OptionTemplatesCard, { OptionTemplatesSettings } from "./option-templates
 import RatesMatrixCard from "./rates-matrix-card";
 import RegionsYieldCard from "./regions-yield-card";
 import ProposalTextCard, { ProposalSettings } from "./proposal-text-card";
+import ScopeSettingsCard, { ScopeSettings } from "./scope-settings-card";
+import ServiceRatesCard from "./service-rates-card";
+import CategoriesCard from "./categories-card";
 
 const ERP_COST_LEVERS: { key: keyof ErpCostAccountCodes; en: string; ar: string }[] = [
   { key: "overhead", en: "Overhead", ar: "المصروفات العامة" },
@@ -61,6 +64,7 @@ type AuditRow = {
 
 /** The project-scope extras GET commercial/projects/:id/pricing-config returns on top of the configuration. */
 type ScopedConfig = PricingConfig & {
+  scopes?: ScopeSettings;
   overrides?: ScopeOverride[];
   project?: { id: string; projectCode: string; dealNumber: string | null; name: string; category: string; archived: boolean };
   scope?: { projectVersion: number; updatedAt: string | null; updatedByName: string | null };
@@ -544,6 +548,23 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
           <RatesMatrixCard country="Egypt" />
         </div>
       )}
+      {/* DE-CR-CAT-01 6.1: labour, plant, civil, transport and service rates - shared by every project. */}
+      {!project && (
+        <div className="mt-4">
+          <ServiceRatesCard canManage={canManage} />
+        </div>
+      )}
+      {config.scopes && (
+        <div className="mt-4">
+          <ScopeSection prefix="scopes" />
+          <ScopeSettingsCard key={`sc-${config.version}-${config.scope?.projectVersion ?? 0}`} scopes={config.scopes} canManage={canManage} onSaved={load} endpoint={base} />
+        </div>
+      )}
+      {!project && (
+        <div className="mt-4">
+          <CategoriesCard canManage={canManage} />
+        </div>
+      )}
       {config.engine && (
         <div className="mt-4">
           <ScopeSection prefix="engine" />
@@ -553,7 +574,7 @@ export function PricingConfigView({ project }: { project?: ProjectScope }) {
       {/* Region Management (18 Dec 2026): every region's areas, distance band and own yield. */}
       {config.engine && config.regions && (
         <div className="mt-4">
-          <RegionsYieldCard key={`rg-${config.version}-${config.scope?.projectVersion ?? 0}`} regions={config.regions} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} areasEditable={!project} />
+          <RegionsYieldCard key={`rg-${config.version}-${config.scope?.projectVersion ?? 0}`} regions={config.regions} engine={config.engine} canManage={canManage} onSaved={load} endpoint={base} areasEditable={!project} sun={config.scopes?.shared.sun} />
         </div>
       )}
       {/* Developer Note Rev 01, Part A: the O&M price policy - global only (O&M contracts price from the global configuration). */}

@@ -151,6 +151,9 @@ export type CrmLead = {
   phoneE164: string;
   segment: CrmSegment;
   systemType?: CrmSystemType | null;
+  // DE-CR-CAT-01: the Deal Engine category (null = read from systemType) and the size of a non-PV one.
+  category?: string | null;
+  sizeValue?: number | null;
   governorate: string | null;
   source: string;
   channel: CrmChannel;
@@ -353,6 +356,7 @@ export type CrmDashboard = {
   thisWeek: CrmDashboardThisWeek;
   team: CrmTeamTotals | null;
   // A2: by system type (always on_grid, off_grid, hybrid, none). Absent from an older backend.
+  categories?: { category: string; nameAr: string | null; open: number; openValueEgp: number; won: number; wonValueEgp: number; lost: number; grossProfitEgp?: number }[];
   systemTypes?: { systemType: CrmSystemType | "none"; open: number; openValueEgp: number; won: number; wonValueEgp: number; lost: number }[];
 };
 

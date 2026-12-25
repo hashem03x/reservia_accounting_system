@@ -27,6 +27,7 @@ const CATEGORIES = [
   "PV Modules", "On-Grid Inverter", "Off-Grid Inverter", "Hybrid Inverter", "Lithium Batteries", "DC Cable", "AC Cable", "Cable Lug", "AC Breaker", "DC Breaker",
   "Electrical Protection", "MC4 Connectors", "AC Distribution Board", "Metallic Panel", "Mounting Structure",
   "Submersible Pump", "Pump Motor", "Solar Pump Drive", "Pipe", "AC Reactor", "DC Charge Controller",
+  "Solar Light", "Pole and Bracket", "Solar Water Heater", "Solar Collector", "Hot Water Part",
 ];
 
 // Reservia Commercial Price Book admin. Calculations never hardcode a price - every number the
@@ -65,6 +66,10 @@ export default function CommercialMaterials() {
     initialLoading: true,
   });
 
+  // F-14: every category in use is offered, including ones with no built-in technical data.
+  const [inUse, setInUse] = useState<string[]>([]);
+  const categoryOptions = [...new Set([...CATEGORIES, ...inUse])];
+
   function reload() {
     const controller = new AbortController();
     const canceled = { current: false };
@@ -76,6 +81,9 @@ export default function CommercialMaterials() {
         language,
       });
       if (!canceled.current) setPaginated(res as PaginatedData<MaterialItem>);
+      privateRequest({ url: "commercial/materials/categories", language })
+        .then((r) => !canceled.current && Array.isArray(r?.data) && setInUse(r.data as string[]))
+        .catch(() => {});
     };
     handleRequest(language, setLoading, setError, executeFetch, canceled);
     return () => {
@@ -117,7 +125,7 @@ export default function CommercialMaterials() {
           label={translate("Category", "الفئة")}
           clearable
           placeholder={translate("All categories", "كل الفئات")}
-          data={CATEGORIES}
+          data={categoryOptions}
           value={category || null}
           onChange={(v) => (setActivePage(1), setCategory(v || ""))}
         />
@@ -200,7 +208,9 @@ export default function CommercialMaterials() {
                     )}
                     <Table.Td>
                       <Badge size="sm" color={m.status === "Available" ? "teal" : m.status === "PLACEHOLDER" ? "orange" : "gray"} variant="light">
-                        {m.status === "PLACEHOLDER" ? translate("Needs technical data", "تحتاج بيانات فنية") : m.status}
+                        {(m as MaterialItem & { waitingApproval?: boolean }).waitingApproval
+                          ? translate("Waiting for approval", "في انتظار الاعتماد")
+                          : m.status === "PLACEHOLDER" ? translate("Needs technical data", "تحتاج بيانات فنية") : m.status}
                       </Badge>
                       {m.approvedForPricing && (
                         <Badge size="xs" color="grape" variant="light" ml={4} data-testid="material-approved-badge">

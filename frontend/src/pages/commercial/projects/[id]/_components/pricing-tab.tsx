@@ -7,6 +7,11 @@ import errorMessage from "@/utils/helpers/error-message";
 import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/components/ui/data-table";
 import { CommercialProject, CommercialRevision } from "@/types/commercial";
 import PricingSummary, { SummaryPricing } from "./pricing-summary";
+import { ScopeSubtotals, SectionShares, TargetPriceControl } from "./pricing-extras";
+import useFormOptions from "../../../_shared/useFormOptions";
+import { targetPriceAvailable } from "../../../_shared/categories";
+import { unitPriceRows } from "../../../_shared/unitPrices";
+import { hasPricedLine } from "../../../_shared/boqLineStatus";
 
 // BOQ "Pricing" tab (2 Dec 2026) - the MD only. The page shows it to the MD; the API
 // (GET commercial/revisions/:id/pricing-breakdown) refuses every other role, so the figures never reach
@@ -33,8 +38,9 @@ type Breakdown = {
 
 const pct = (v: number | null | undefined) => (typeof v === "number" ? `${Math.round(v * 1000) / 10}%` : "-");
 
-export default function PricingTab({ project, revision }: { project: CommercialProject; revision: CommercialRevision }) {
+export default function PricingTab({ project, revision, onChanged }: { project: CommercialProject; revision: CommercialRevision; onChanged?: () => void }) {
   const { translate, language } = useLanguage();
+  const { categories } = useFormOptions();
   const { privateRequest } = useDataHandler({ initialData: null });
   const [data, setData] = useState<Breakdown | null>(null);
   const [error, setError] = useState("");
@@ -52,6 +58,8 @@ export default function PricingTab({ project, revision }: { project: CommercialP
   if (error) return <Alert color="red">{error}</Alert>;
   if (!data) return <Loader size="sm" />;
   const p = data.project;
+  const priced = hasPricedLine(revision.boqLines);
+  const canTarget = !!onChanged && targetPriceAvailable(project, revision, categories);
 
   return (
     <div className="flex flex-col gap-4" data-testid="pricing-tab">
@@ -61,6 +69,7 @@ export default function PricingTab({ project, revision }: { project: CommercialP
           "للعضو المنتدب فقط. تُحسب إضافة الفئة والخصم على تكلفة البند (قبل الهامش)؛ الإجمالي النهائي للبند = التكلفة + إضافة الفئة - الخصم؛ سعر البيع = الإجمالي النهائي + الهامش (إعدادات التسعير). إجمالي الربح = سعر البيع - التكلفة (للبند: سعر البيع - تكلفة البند)؛ هامش الربح الإجمالي = إجمالي الربح / سعر البيع. لا تُخصم عمولة المبيعات وحافز الهندسة - تؤثر على الربح التشغيلي فقط."
         )}
       </Alert>
+      {canTarget && <TargetPriceControl revision={revision} currency={project.currency} onChanged={onChanged!} />}
       {data.totals.unpricedLines.length > 0 && (
         <Alert color="orange" variant="light" data-testid="pricing-tab-unpriced">
           {translate("Not priced yet", "غير مسعّر بعد")}: {data.totals.unpricedLines.join(", ")}
@@ -87,7 +96,11 @@ export default function PricingTab({ project, revision }: { project: CommercialP
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {data.lines.map((l, i) => (
+            {data.lines.map((l, i) => {
+              // A typed supplier has no vendor record: the breakdown leaves it out, the revision's line (same order) names it.
+              const own = revision.boqLines[i]?.component === l.component ? revision.boqLines[i] : null;
+              const typed = own?.ownWork ? translate("Reservia own work", "أعمال ريزرفيا الذاتية") : own?.supplierNameTyped;
+              return (
               <Table.Tr key={`${l.component}-${i}`} data-testid={`pricing-line-${l.component}`}>
                 <Table.Td className="max-w-[260px]">
                   <div className="font-medium">{l.component}</div>
@@ -110,7 +123,7 @@ export default function PricingTab({ project, revision }: { project: CommercialP
                       ))
                     : "-"}
                 </Table.Td>
-                <Table.Td className="text-xs">{l.selectedSupplier ? `${l.selectedSupplier.supplierName || ""} (${l.selectedSupplier.supplierCode})` : "-"}</Table.Td>
+                <Table.Td className="text-xs" data-testid="pricing-line-supplier">{l.selectedSupplier ? `${l.selectedSupplier.supplierName || ""} (${l.selectedSupplier.supplierCode})` : typed || "-"}</Table.Td>
                 <Table.Td className="text-right tabular-nums">{money(l.unitCost)}</Table.Td>
                 <Table.Td className="text-right tabular-nums">{l.listCost == null ? <span className="text-xs text-red-600">{translate("No price", "بدون سعر")}</span> : money(l.listCost)}</Table.Td>
                 <Table.Td className="text-right tabular-nums">
@@ -140,27 +153,35 @@ export default function PricingTab({ project, revision }: { project: CommercialP
                 <Table.Td className="text-right tabular-nums">{money(l.grossProfit)}</Table.Td>
                 <Table.Td className="text-right tabular-nums">{pct(l.grossProfitPct)}</Table.Td>
               </Table.Tr>
-            ))}
+              );
+            })}
             <Table.Tr className="font-semibold" data-testid="pricing-totals">
               <Table.Td colSpan={5} className="text-right">
                 {translate("Total", "الإجمالي")}
               </Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.listCost)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.supplierDiscountAmt)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.lineCost)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.markupAmt)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.categoryAdditionAmt)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.discountAmt)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.sellingTotal)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{money(data.totals.grossProfit)}</Table.Td>
-              <Table.Td className="text-right tabular-nums">{pct(p.grossProfitPct)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.listCost : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.supplierDiscountAmt : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.lineCost : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.markupAmt : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.categoryAdditionAmt : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.discountAmt : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.sellingTotal : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{money(priced ? data.totals.grossProfit : null)}</Table.Td>
+              <Table.Td className="text-right tabular-nums">{pct(priced ? p.grossProfitPct : null)}</Table.Td>
             </Table.Tr>
           </Table.Tbody>
         </DataTable>
       </DataTableContainer>
 
+      <ScopeSubtotals revision={revision} currency={project.currency} categories={categories} />
+      <SectionShares project={project} revision={revision} categories={categories} />
+
       <div data-testid="pricing-project-stack">
-        <PricingSummary pricing={p} currency={project.currency} testId="pricing-summary" />
+        {priced ? (
+          <PricingSummary pricing={p} currency={project.currency} testId="pricing-summary" unitRows={unitPriceRows(project, revision, categories)} />
+        ) : (
+          <Alert color="gray" variant="light">{translate("Price needed - no line has a cost yet.", "السعر مطلوب - لا توجد تكلفة لأي بند بعد.")}</Alert>
+        )}
       </div>
     </div>
   );

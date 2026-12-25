@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { isSizeMissing } from "../_shared/lead-size";
+import { categoryLabel, categoryNameOfLead, isSizeMissing, leadSizeText } from "../_shared/lead-size";
 import { useDebounce } from "use-debounce";
 import { useDisclosure } from "@mantine/hooks";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -10,8 +10,8 @@ import handleRequest from "@/utils/helpers/handle-request";
 import { formatDate } from "@/utils/helpers/date-formaters";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import { PaginatedData } from "@/types/global";
-import { CRM_SEGMENTS, CRM_STAGES, CRM_SYSTEM_TYPES, CrmLead, CrmRole, CrmSegment, CrmStage } from "@/types/crm";
-import { systemTypeLabel } from "../_shared/lead-display";
+import { CRM_SEGMENTS, CRM_STAGES, CrmLead, CrmRole, CrmSegment, CrmStage } from "@/types/crm";
+import useCrmCategories from "../_shared/use-categories";
 import { Badge, Button, Select, Switch, Table, TextInput } from "@mantine/core";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
@@ -41,7 +41,8 @@ export default function CrmLeads() {
   const [activePage, setActivePage] = useState(parseInt(searchParams.get("page") || "1"));
   const [stage, setStage] = useState((searchParams.get("stage") as CrmStage) || "");
   const [segment, setSegment] = useState((searchParams.get("segment") as CrmSegment) || "");
-  const [systemType, setSystemType] = useState(searchParams.get("systemType") || "");
+  const [category, setCategory] = useState(searchParams.get("category") || "");
+  const categories = useCrmCategories();
   const [q, setQ] = useState(searchParams.get("q") || "");
   const [debouncedQ] = useDebounce(q, 350);
   // MD/BDM only (acceptance report finding 7; BDM added by go-live 5.5 alongside the archive/
@@ -54,7 +55,7 @@ export default function CrmLeads() {
     page: activePage.toString(),
     ...(stage ? { stage } : {}),
     ...(segment ? { segment } : {}),
-    ...(systemType ? { systemType } : {}),
+    ...(category ? { category } : {}),
     ...(debouncedQ ? { q: debouncedQ } : {}),
     ...(includeArchived && canSeeArchived ? { includeArchived: "1" } : {}),
   };
@@ -87,7 +88,7 @@ export default function CrmLeads() {
     setSearchParams(params, { replace: true });
     const cancelRequest = handleLoadLeads();
     return cancelRequest;
-  }, [activePage, stage, segment, systemType, debouncedQ, includeArchived]);
+  }, [activePage, stage, segment, category, debouncedQ, includeArchived]);
 
   const [modalOpened, { open: openModal, close: closeModal }] = useDisclosure(false);
   const [importOpened, { open: openImport, close: closeImport }] = useDisclosure(false);
@@ -139,12 +140,12 @@ export default function CrmLeads() {
           clearable
         />
         <Select
-          value={systemType || null}
-          onChange={(v) => (setActivePage(1), setSystemType(v || ""))}
-          data={[...CRM_SYSTEM_TYPES, "none"].map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
-          label={translate("System type", "نوع النظام")}
+          value={category || null}
+          onChange={(v) => (setActivePage(1), setCategory(v || ""))}
+          data={categories.map((c) => ({ value: c.name, label: translate(c.name, c.nameAr || c.name) }))}
+          label={translate("Category", "الفئة")}
           clearable
-          data-testid="leads-system-type-filter"
+          data-testid="leads-category-filter"
         />
         {canSeeArchived && (
           <Switch
@@ -178,7 +179,7 @@ export default function CrmLeads() {
                     <Table.Th>{translate("Name", "الاسم")}</Table.Th>
                     <Table.Th>{translate("Phone", "الهاتف")}</Table.Th>
                     <Table.Th>{translate("Segment", "القطاع")}</Table.Th>
-                    <Table.Th>{translate("System", "النظام")}</Table.Th>
+                    <Table.Th>{translate("Category / size", "الفئة / الحجم")}</Table.Th>
                     <Table.Th>{translate("Stage", "المرحلة")}</Table.Th>
                     <Table.Th>{translate("Owner", "المسؤول")}</Table.Th>
                     <Table.Th className="text-right">{translate("Value", "القيمة")}</Table.Th>
@@ -206,14 +207,14 @@ export default function CrmLeads() {
                       <Table.Td className="whitespace-nowrap">{lead.phoneE164}</Table.Td>
                       <Table.Td className="whitespace-nowrap">{lead.segment}</Table.Td>
                       <Table.Td className="whitespace-nowrap">
-                        {lead.systemType ? systemTypeLabel(translate)(lead.systemType) : "-"}
+                        {categoryLabel(translate, categories, categoryNameOfLead(lead))}
                         {/* Developer Note Rev 01, L4: arrived without a size - can not move past Contacted until one is entered. */}
                         {isSizeMissing(lead) ? (
                           <Badge color="red" variant="light" size="xs" className="ms-2" data-testid={`lead-size-missing-${lead._id}`}>
                             {translate("Size missing", "الحجم غير محدد")}
                           </Badge>
                         ) : (
-                          <span className="ms-2 text-xs text-gray-500">{lead.systemSizeKwp} kWp</span>
+                          <span className="ms-2 text-xs text-gray-500">{leadSizeText(translate, categories, lead)}</span>
                         )}
                       </Table.Td>
                       <Table.Td className="whitespace-nowrap">

@@ -6,7 +6,7 @@ import { SupplierSummary } from "@/types/commercial";
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 function Figure({ label, value, hint, tone, testId }: { label: string; value: string; hint?: string; tone?: "warn" | "bad" | "good"; testId?: string }) {
-  const toneClass = tone === "bad" ? "text-red-700" : tone === "warn" ? "text-amber-700" : tone === "good" ? "text-teal-700" : "text-gray-900";
+  const toneClass = tone === "bad" ? "text-red-700 dark:text-red-400" : tone === "warn" ? "text-amber-700 dark:text-amber-400" : tone === "good" ? "text-teal-700 dark:text-teal-400" : "text-ink";
   return (
     <div className="min-w-0 px-3 py-2">
       <div className="truncate text-[11px] uppercase tracking-wide text-gray-500">{label}</div>

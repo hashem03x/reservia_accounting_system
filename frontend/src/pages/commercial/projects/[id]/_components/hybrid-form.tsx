@@ -6,6 +6,7 @@ import { formatAmount } from "@/utils/helpers/format-amount";
 import useDataHandler from "@/hooks/useDataHandler";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
 import handleRequest from "@/utils/helpers/handle-request";
+import { useClashDecisions } from "../../../_shared/useClashDecisions";
 import { notifyRecalculated, newRequestId } from "../../../_shared/recalcNotice";
 import usePricingAccess from "../../../_shared/usePricingAccess";
 import { withoutPriceInputs } from "../../../_shared/dealEnginePermissions";
@@ -95,6 +96,7 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
   const [requestId] = useState(newRequestId);
+  const decideClashes = useClashDecisions();
 
   const updateBos = (i: number, field: keyof BosLine, value: string | number | "") => setBos((prev) => prev.map((l, idx) => (idx === i ? { ...l, [field]: value } : l)));
 
@@ -141,7 +143,10 @@ export default function HybridForm({ project, revision, onSaved }: { project: Co
       };
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
       const sent = withoutPriceInputs(engineeringInput, !revision, { costs: canEditCosts, selling: canSeePricing });
-      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId }, language });
+      // B-17: typed lines of the same section are settled with the user before the engineering revision is created.
+      const lineDecisions = revision ? [] : await decideClashes(sent);
+      if (!lineDecisions) return;
+      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput: sent } : { engineeringInput: sent, requestId, ...(lineDecisions.length ? { lineDecisions } : {}) }, language });
       notifyRecalculated({ language, translate, response: res, currency: project.currency });
       onSaved();
     });

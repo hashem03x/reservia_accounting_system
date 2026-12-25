@@ -10,6 +10,11 @@ import { DealEngineSettings, RegionTableRow } from "@/types/commercial";
 
 type Num = number | "";
 type AreaDraft = { name: string; distanceKm: Num };
+export type SunTables = { worstMonthByRegion: Record<string, number>; yearlyByRegion: Record<string, number> };
+const SUN_COLUMNS = [
+  { key: "worstMonthByRegion", en: "Worst-month sun, kWh/m²/day", ar: "إشعاع أسوأ شهر، ك.و.س/م²/يوم" },
+  { key: "yearlyByRegion", en: "Yearly average sun, kWh/m²/day", ar: "متوسط الإشعاع السنوي، ك.و.س/م²/يوم" },
+] as const;
 
 /**
  * Region Management (18 Dec 2026) - the Pricing Config "Regions & Yield" table: every Rates region
@@ -28,6 +33,7 @@ export default function RegionsYieldCard({
   onSaved,
   endpoint = "commercial/pricing-config",
   areasEditable = true,
+  sun,
 }: {
   regions: RegionTableRow[];
   engine: DealEngineSettings;
@@ -35,6 +41,8 @@ export default function RegionsYieldCard({
   onSaved: () => void;
   endpoint?: string;
   areasEditable?: boolean;
+  /** PB-08: the two sun columns (Pricing Config `scopes.shared.sun`), edited on the global configuration only. */
+  sun?: SunTables;
 }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
@@ -42,6 +50,7 @@ export default function RegionsYieldCard({
   const [yieldValue, setYieldValue] = useState<Num>("");
   const [areas, setAreas] = useState<AreaDraft[]>([]);
   const [note, setNote] = useState("");
+  const [sunValues, setSunValues] = useState<Record<keyof SunTables, Num>>({ worstMonthByRegion: "", yearlyByRegion: "" });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -62,6 +71,7 @@ export default function RegionsYieldCard({
     setAreas(r.areas.map((a) => ({ name: a.name, distanceKm: a.distanceKm ?? "" })));
     setNote("");
     setError(null);
+    setSunValues({ worstMonthByRegion: sun?.worstMonthByRegion[r.region] ?? "", yearlyByRegion: sun?.yearlyByRegion[r.region] ?? "" });
   };
 
   const areasChanged = (r: RegionTableRow) =>
@@ -76,9 +86,21 @@ export default function RegionsYieldCard({
     }
     const enginePatch: Record<string, unknown> = { yield: { byRegion: { [editing.region]: yieldValue === "" ? null : yieldValue } } };
     if (areasEditable && areasChanged(editing)) enginePatch.regionAreas = { [editing.region]: areas.map((a) => ({ name: a.name.trim(), distanceKm: a.distanceKm })) };
+    // The stored tables replace the defaults, so the whole table goes back with this one region changed.
+    const sunPatch: Partial<SunTables> = {};
+    if (sun && areasEditable) {
+      for (const { key } of SUN_COLUMNS) {
+        const value = sunValues[key];
+        if (value === (sun[key][editing.region] ?? "")) continue;
+        const table = { ...sun[key] };
+        if (value === "") delete table[editing.region];
+        else table[editing.region] = value;
+        sunPatch[key] = table;
+      }
+    }
     setSaving(true);
     try {
-      await privateRequest({ url: endpoint, method: "PUT", language, data: { note: note || `Region ${editing.region}`, engine: enginePatch } });
+      await privateRequest({ url: endpoint, method: "PUT", language, data: { note: note || `Region ${editing.region}`, engine: enginePatch, ...(Object.keys(sunPatch).length ? { scopes: { shared: { sun: sunPatch } } } : {}) } });
       setMessage(translate(`${editing.region} saved. New calculations use it; existing revisions keep their figures until recalculated.`, `تم حفظ ${editing.region}. الحسابات الجديدة تستخدمها؛ وتحتفظ النسخ الحالية بأرقامها حتى إعادة الحساب.`));
       setEditing(null);
       onSaved();
@@ -138,6 +160,7 @@ export default function RegionsYieldCard({
                 <Table.Th>{translate("Included areas (road km from Cairo)", "المناطق الفرعية (كم بالطريق من القاهرة)")}</Table.Th>
                 <Table.Th>{translate("Distance band", "فئة المسافة")}</Table.Th>
                 <Table.Th>{translate("Yield, kWh/kWp/yr", "الإنتاجية، ك.و.س/ك.و ذروة/سنة")}</Table.Th>
+                {sun && SUN_COLUMNS.map((c) => <Table.Th key={c.key}>{translate(c.en, c.ar)}</Table.Th>)}
                 <Table.Th>{translate("Last updated", "آخر تحديث")}</Table.Th>
                 <Table.Th>{translate("Actions", "إجراءات")}</Table.Th>
               </Table.Tr>
@@ -161,6 +184,12 @@ export default function RegionsYieldCard({
                   <Table.Td className="whitespace-nowrap" data-testid={`region-yield-${i}`}>
                     <span className="font-medium">{r.yield.effective}</span> <span className="text-xs text-ink-muted">({yieldLabel(r)})</span>
                   </Table.Td>
+                  {sun &&
+                    SUN_COLUMNS.map((c) => (
+                      <Table.Td key={c.key} data-testid={`region-${c.key}-${i}`}>
+                        {sun[c.key][r.region] ?? <span className="text-xs text-ink-muted">{translate("regional value not entered, Cairo used", "قيمة المنطقة غير مدخلة، تُستخدم قيمة القاهرة")}</span>}
+                      </Table.Td>
+                    ))}
                   <Table.Td className="whitespace-nowrap text-xs text-ink-muted">{r.yield.updatedAt ? dayjs(r.yield.updatedAt).format("DD MMM YYYY HH:mm") : "—"}</Table.Td>
                   <Table.Td>
                     <Button size="compact-xs" variant="light" onClick={() => open(r)} disabled={dis} data-testid={`region-edit-${i}`}>
@@ -202,6 +231,23 @@ export default function RegionsYieldCard({
               onChange={(v) => setYieldValue(v === "" ? "" : Number(v))}
               data-testid="region-yield-input"
             />
+            {sun && areasEditable && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {SUN_COLUMNS.map((c) => (
+                  <NumberInput
+                    key={c.key}
+                    label={translate(c.en, c.ar)}
+                    description={translate("Blank: the Cairo value is used.", "فارغ: تُستخدم قيمة القاهرة.")}
+                    value={sunValues[c.key]}
+                    min={1}
+                    max={8}
+                    decimalScale={2}
+                    onChange={(v) => setSunValues((s) => ({ ...s, [c.key]: v === "" ? "" : Number(v) }))}
+                    data-testid={`region-input-${c.key}`}
+                  />
+                ))}
+              </div>
+            )}
             {areasEditable ? (
               <div className="flex flex-col gap-2">
                 <p className="text-sm font-medium">{translate("Areas and road distance from Cairo", "المناطق الفرعية والمسافة بالطريق من القاهرة")}</p>

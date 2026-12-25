@@ -7,7 +7,8 @@ import errorMessage from "@/utils/helpers/error-message";
 import { notifySuccess } from "@/utils/helpers/notifiers";
 import SectionCard from "@/components/ui/section-card";
 import { ExecutiveReviewPanel, OptionTierPanel } from "./option-set-approval";
-import { ApprovalWorkflowStage, ApprovalWorkflowView, CommercialRevision } from "@/types/commercial";
+import { ApprovalWorkflowStage, ApprovalWorkflowView, CommercialProject, CommercialRevision } from "@/types/commercial";
+import ApprovalFacts from "./approval-facts";
 
 const STATUS_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red", Pending: "gray", "Requires Reapproval": "orange" };
 const ACTION_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red", Reset: "orange" };
@@ -21,7 +22,7 @@ const ACTION_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red"
  * except the Opportunity Executive Review (Developer Note Rev 01, P1), which the server returns to
  * the selling roles only.
  */
-export default function ApprovalsTab({ revision, onChanged }: { revision: CommercialRevision; onChanged: () => void }) {
+export default function ApprovalsTab({ revision, onChanged, project }: { revision: CommercialRevision; onChanged: () => void; project?: CommercialProject }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
   const [view, setView] = useState<ApprovalWorkflowView | null>(null);
@@ -113,6 +114,7 @@ export default function ApprovalsTab({ revision, onChanged }: { revision: Commer
       )}
 
       <OptionTierPanel tier={view.optionTier} />
+      {project && <ApprovalFacts project={project} revision={revision} onChanged={onChanged} />}
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         {view.stages.map((s) => (

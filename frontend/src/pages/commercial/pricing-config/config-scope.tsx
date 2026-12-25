@@ -30,7 +30,9 @@ const under = (o: ScopeOverride, prefix: string) => o.key === prefix || o.key.st
 export function formatSetting(key: string, v: unknown): string {
   if (v === null || v === undefined || v === "") return "not set";
   if (Array.isArray(v)) return `${v.length} entr${v.length === 1 ? "y" : "ies"}`;
-  if (typeof v === "number") return /Pct$|^vatPctByCountry\.|discountRate$|twoPhaseEscalation\.(first|then)$/.test(key) ? `${toPct(v)}%` : v.toLocaleString("en-US");
+  // In `scopes`, "...Pct" settings are already percentages; only these are fractions.
+  const fraction = key.startsWith("scopes.") ? /(contingencyPct|partsReservePct|priceShare(Min|Max))$/ : /Pct$|^vatPctByCountry\.|discountRate$|twoPhaseEscalation\.(first|then)$/;
+  if (typeof v === "number") return fraction.test(key) ? `${toPct(v)}%` : v.toLocaleString("en-US");
   if (typeof v === "boolean") return v ? "on" : "off";
   if (typeof v === "object") return "custom";
   const s = String(v);

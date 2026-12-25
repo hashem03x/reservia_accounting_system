@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, NumberInput, Switch, TextInput } from "@mantine/core";
+import { Alert, Button, MultiSelect, NumberInput, Select, Switch, TextInput } from "@mantine/core";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
@@ -13,12 +13,14 @@ import usePricingAccess from "../../_shared/usePricingAccess";
 // Editing the price here APPENDS to the material's priceHistory (materialController.js), never
 // overwrites it - a project revision that already resolved this item's price at an earlier value
 // keeps that value, per the project's own "price updates never change an issued quotation" rule.
-type SpecField = { key: string; label: string; unit: string; required: boolean; positive?: boolean; negative?: boolean; type?: "text" };
+type SpecField = { key: string; label: string; unit: string; required: boolean; positive?: boolean; negative?: boolean; type?: "text" | "choice" | "list"; options?: string[] };
+type SpecValue = number | string | string[];
+type EditableMaterial = MaterialItem & { calcMissing?: string[]; approvable?: boolean; waitingApproval?: boolean };
 // A4: where the MD may set "Approved for pricing" (backend utils/commercial/itemRating.js).
 const APPROVABLE = ["AC Breaker", "DC Breaker", "Electrical Protection", "MC4 Connectors", "Cable Lug", "Cable Tray", "Accessories", "Mounting Structure", "Metallic Panel", "Submersible Pump", "Pump Motor", "Pipe", "Well Accessories"];
 let specFieldsCache: Record<string, SpecField[]> | null = null;
 
-export default function EditMaterialModal({ opened, onClose, material, onSaved }: { opened: boolean; onClose: () => void; material: MaterialItem | null; onSaved: () => void }) {
+export default function EditMaterialModal({ opened, onClose, material, onSaved }: { opened: boolean; onClose: () => void; material: EditableMaterial | null; onSaved: () => void }) {
   const { translate, language } = useLanguage();
   const { canSeeCosts: showMoney } = usePricingAccess();
   const [unitPrice, setUnitPrice] = useState<number>(0);
@@ -30,7 +32,7 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
   // inverter a supplier upload created has its rated value only and stays PLACEHOLDER - unusable in a
   // calculation - until this is completed; saving it complete makes the item Available.
   const [specFields, setSpecFields] = useState<Record<string, SpecField[]> | null>(specFieldsCache);
-  const [specs, setSpecs] = useState<Record<string, number | string>>({});
+  const [specs, setSpecs] = useState<Record<string, SpecValue>>({});
   const { systems } = useSystemAccess();
   const isMd = systems?.COMMERCIAL?.role === "md";
   const [approved, setApproved] = useState(false);
@@ -47,14 +49,14 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
   }, []);
   const fields = (material && specFields?.[material.category]) || [];
   const original = (k: string) => {
-    const v = material?.attrs?.[k];
-    return typeof v === "number" || typeof v === "string" ? v : "";
+    const v = material?.attrs?.[k] as unknown;
+    return typeof v === "number" || typeof v === "string" || Array.isArray(v) ? (v as SpecValue) : "";
   };
 
   useEffect(() => {
     if (!material) return;
     setUnitPrice(material.unitPrice);
-    setSpecs(Object.fromEntries(Object.entries(material.attrs || {}).filter(([, v]) => typeof v === "number" || typeof v === "string")) as Record<string, number | string>);
+    setSpecs(Object.fromEntries(Object.entries(material.attrs || {}).filter(([, v]) => typeof v === "number" || typeof v === "string" || Array.isArray(v))) as Record<string, SpecValue>);
     setApproved(!!material.approvedForPricing);
     // ProductSearch only ever reads `_id`/`title` to render its picker (see components/global/
     // product-search) - this API response is already the real product, just not the full shape,
@@ -69,7 +71,7 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
   function handleSave() {
     if (!material) return;
     handleRequest(language, setLoading, setError, async () => {
-      const changed = fields.filter((f) => (specs[f.key] ?? "") !== original(f.key));
+      const changed = fields.filter((f) => JSON.stringify(specs[f.key] ?? "") !== JSON.stringify(original(f.key)));
       const attrs = changed.length ? Object.fromEntries(fields.map((f) => [f.key, specs[f.key] === "" || specs[f.key] === undefined ? null : specs[f.key]])) : undefined;
       // Pricing confidentiality: only a pricing role sends (and sees) the price.
       await privateRequest({ url: `commercial/materials/${material._id}`, method: "PATCH", data: { ...(showMoney ? { unitPrice } : {}), erpProduct: erpProduct?._id || null, ...(attrs ? { attrs } : {}) }, language });
@@ -109,9 +111,21 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
                 )}
               </Alert>
             )}
+            {!!material.calcMissing?.length && (
+              <Alert color="yellow" variant="light" data-testid="material-specs-needed">
+                {translate(
+                  `The calculation needs: ${material.calcMissing.join(", ")}. The item can still be added to a BOQ by hand.`,
+                  `يحتاج الحساب إلى: ${material.calcMissing.join("، ")}. يمكن مع ذلك إضافة البند يدوياً إلى جدول الكميات.`
+                )}
+              </Alert>
+            )}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {fields.map((f) =>
-                f.type === "text" ? (
+                f.type === "choice" ? (
+                  <Select key={f.key} size="sm" clearable label={f.label} data={f.options} value={(specs[f.key] as string) || null} onChange={(v) => setSpecs((s) => ({ ...s, [f.key]: v || "" }))} data-testid={`spec-${f.key}`} />
+                ) : f.type === "list" ? (
+                  <MultiSelect key={f.key} size="sm" label={f.label} data={f.options} value={Array.isArray(specs[f.key]) ? (specs[f.key] as string[]) : []} onChange={(v) => setSpecs((s) => ({ ...s, [f.key]: v }))} data-testid={`spec-${f.key}`} />
+                ) : f.type === "text" ? (
                   <TextInput key={f.key} size="sm" label={f.label} value={String(specs[f.key] ?? "")} onChange={(e) => setSpecs((s) => ({ ...s, [f.key]: e.currentTarget.value }))} data-testid={`spec-${f.key}`} />
                 ) : (
                 <NumberInput
@@ -124,7 +138,7 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
                   min={f.negative ? undefined : 0}
                   max={f.negative ? 0 : undefined}
                   hideControls
-                  value={specs[f.key] ?? ""}
+                  value={(specs[f.key] as number | string | undefined) ?? ""}
                   onChange={(v) => setSpecs((s) => ({ ...s, [f.key]: v === "" ? "" : Number(v) }))}
                   data-testid={`spec-${f.key}`}
                 />
@@ -133,7 +147,7 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
             </div>
           </div>
         )}
-        {isMd && APPROVABLE.includes(material.category) && (
+        {isMd && (material.approvable ?? APPROVABLE.includes(material.category)) && (
           <Switch
             label={translate("Approved for pricing", "معتمد للتسعير")}
             description={translate("The engine may use this price with the minimum data (rated value and unit) while technical data is missing.", "يمكن للمحرك استخدام هذا السعر بالحد الأدنى من البيانات (القيمة المقننة والوحدة) أثناء نقص البيانات الفنية.")}
@@ -141,6 +155,14 @@ export default function EditMaterialModal({ opened, onClose, material, onSaved }
             onChange={(e) => setApproved(e.currentTarget.checked)}
             data-testid="material-approved-for-pricing"
           />
+        )}
+        {material.waitingApproval && (
+          <Alert color="orange" variant="light" data-testid="material-waiting-approval">
+            {translate(
+              "Waiting for approval: saved from a manual BOQ line. Other projects can use it once it is approved for pricing.",
+              "في انتظار الاعتماد: محفوظ من بند يدوي في جدول كميات. يمكن للمشروعات الأخرى استخدامه بعد اعتماده للتسعير."
+            )}
+          </Alert>
         )}
         {error && <p className="text-sm text-red-600">{error}</p>}
         <Button onClick={handleSave} loading={loading} color="teal" fullWidth>

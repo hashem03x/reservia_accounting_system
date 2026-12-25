@@ -2,7 +2,12 @@ import dayjs from "dayjs";
 import { Badge, Button } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
-import { ApprovalStage, CommercialProject, CommercialRevision } from "@/types/commercial";
+import { ApprovalStage, CategoryDetail, CommercialProject, CommercialRevision } from "@/types/commercial";
+import { isPvCategory, sizeText } from "../../../_shared/categories";
+import { hasNoEngineering } from "../../../_shared/engineeringStatus";
+import { hasPricedLine } from "../../../_shared/boqLineStatus";
+import { unitPriceRows } from "../../../_shared/unitPrices";
+import ProjectFilesCard from "./project-files-card";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import SectionCard from "@/components/ui/section-card";
 import { outlineIcons } from "@/components/icons";
@@ -15,13 +20,23 @@ export default function OverviewTab({
   project,
   revision,
   onEdit,
+  categories,
+  onOpenBoq,
+  onAddEngineering,
 }: {
   project: CommercialProject;
   revision: CommercialRevision | null;
   onChanged: () => void;
   onEdit?: () => void;
+  categories?: CategoryDetail[];
+  onOpenBoq?: () => void;
+  onAddEngineering?: () => void;
 }) {
   const { translate } = useLanguage();
+  const isPv = isPvCategory(project.category, categories);
+  // Nothing priced yet shows "Price needed", never a 0 price.
+  const priced = !revision?.boqLines || hasPricedLine(revision.boqLines);
+  const amount = (v: number | null | undefined) => (priced ? formatAmount(v, project.currency) : translate("Price needed", "السعر مطلوب"));
   // Pricing confidentiality: price rows are not rendered at all for roles that may not see them
   // (the API does not send the values either) - never an empty "-" that hints a hidden figure.
   const { canSeePricing: showMoney, canSeeCosts: showCosts } = usePricingAccess();
@@ -63,6 +78,10 @@ export default function OverviewTab({
         )}
         {project.regionNote && <p className="py-1 text-xs text-amber-700">{project.regionNote}</p>}
         <Row label={translate("Scope", "النطاق")} value={project.scope} />
+        <Row label={translate("Size", "الحجم")} value={sizeText(project, translate, categories)} />
+        {project.oneLineScope && <Row label={translate("One-line scope", "النطاق في سطر")} value={project.oneLineScope} />}
+        {project.owner && typeof project.owner === "object" && <Row label={translate("Owner", "المسؤول")} value={project.owner.name} />}
+        {project.nextStep && <Row label={translate("Next step", "الخطوة التالية")} value={[project.nextStep, project.nextStepDate ? dayjs(project.nextStepDate).format("DD MMM YYYY") : null].filter(Boolean).join(" - ")} />}
         <Row
           label={translate("Project Manager", "مدير المشروع")}
           value={project.projectManager ? `${project.projectManager.name}${project.projectManager.isActive === false ? ` (${translate("inactive", "غير نشط")})` : ""}` : translate("Not yet assigned", "لم يُحدد بعد")}
@@ -112,22 +131,34 @@ export default function OverviewTab({
             }
           />
         )}
-        {(project.estimatedValueEgp != null || project.estimatedKwp != null) && (
+        {(project.estimatedValueEgp != null || (isPv && project.estimatedKwp != null)) && (
           <Row
             label={translate("Lead estimate", "تقدير العميل")}
-            value={[project.estimatedKwp != null ? `${project.estimatedKwp} kWp` : null, project.estimatedValueEgp != null ? formatAmount(project.estimatedValueEgp, "EGP") : null].filter(Boolean).join(" - ")}
+            value={[isPv && project.estimatedKwp != null ? `${project.estimatedKwp} kWp` : null, project.estimatedValueEgp != null ? formatAmount(project.estimatedValueEgp, "EGP") : null].filter(Boolean).join(" - ")}
           />
         )}
         {/* Developer Note Rev 01, L5: the lead's estimate next to the design kWp; flagged above a 30% gap. */}
-        <CapacityCheckRow estimatedKwp={project.capacityCheck?.estimatedKwp ?? project.estimatedKwp ?? null} designKwp={revision?.capacity?.designKwp ?? project.capacityCheck?.designKwp ?? null} estimateSource={project.capacityCheck?.estimateSource ?? null} />
+        {isPv && <CapacityCheckRow estimatedKwp={project.capacityCheck?.estimatedKwp ?? project.estimatedKwp ?? null} designKwp={revision?.capacity?.designKwp ?? project.capacityCheck?.designKwp ?? null} estimateSource={project.capacityCheck?.estimateSource ?? null} />}
         {project.leadSource && <Row label={translate("Lead source", "مصدر العميل")} value={[project.leadSource, project.leadCampaign].filter(Boolean).join(" - ")} />}
       </SectionCard>
 
       <SectionCard title={translate("Current Revision", "النسخة الحالية")}>
         {!revision ? (
-          <p className="text-sm text-gray-500">
-            {translate("No engineering input entered yet - start on the Engineering Input tab.", "لم يتم إدخال المدخلات الفنية بعد - ابدأ من تبويب المدخلات الفنية.")}
-          </p>
+          <div className="flex flex-col items-start gap-2">
+            <p className="text-sm text-gray-500">{translate("No engineering and no BOQ yet.", "لا توجد هندسة ولا جدول كميات بعد.")}</p>
+            <div className="flex flex-wrap gap-2">
+              {onAddEngineering && (
+                <Button size="xs" color="teal" onClick={onAddEngineering} data-testid="overview-add-engineering">
+                  {translate("Add engineering", "إضافة الهندسة")}
+                </Button>
+              )}
+              {onOpenBoq && (
+                <Button size="xs" variant="light" onClick={onOpenBoq}>
+                  {translate("Add BOQ line", "إضافة بند")}
+                </Button>
+              )}
+            </div>
+          </div>
         ) : (
           <>
             <Row
@@ -136,31 +167,32 @@ export default function OverviewTab({
                 <span>
                   #{revision.revisionNumber}{" "}
                   <Badge color={revision.status === "Draft" ? "orange" : "teal"} variant="light">
-                    {revision.status === "Draft" ? translate("Draft - recalculate", "مسودة - أعد الحساب") : translate("Calculated", "محسوبة")}
+                    {revision.status === "Draft" ? translate("Draft - recalculate", "مسودة - أعد الحساب") : hasNoEngineering(revision) ? translate("Typed BOQ", "جدول يدوي") : translate("Calculated", "محسوبة")}
                   </Badge>
                 </span>
               }
             />
             {showMoney && (
               <>
-            <Row label={translate("BOQ Total (COGS)", "إجمالي جدول الكميات (التكلفة)")} value={formatAmount(revision.boqTotal, project.currency)} />
-            <Row label={translate("Net Price (excl. VAT)", "السعر الصافي (قبل الضريبة)")} value={formatAmount(revision.pricing?.netExclVat, project.currency)} />
-            <Row label={translate("Final Price (incl. VAT)", "السعر النهائي (شامل الضريبة)")} value={formatAmount(revision.pricing?.grossInclVat, project.currency)} />
-            <Row
+            <Row label={translate("BOQ Total (COGS)", "إجمالي جدول الكميات (التكلفة)")} value={amount(revision.boqTotal)} />
+            <Row label={translate("Net Price (excl. VAT)", "السعر الصافي (قبل الضريبة)")} value={amount(revision.pricing?.netExclVat)} />
+            <Row label={translate("Final Price (incl. VAT)", "السعر النهائي (شامل الضريبة)")} value={amount(revision.pricing?.grossInclVat)} />
+            {!isPv && priced && (unitPriceRows(project, revision, categories) || []).map((u) => <Row key={u.key} label={translate(u.en, u.ar)} value={formatAmount(Math.round(u.value * 100) / 100, project.currency)} />)}
+            {isPv && priced && <Row
               label={
                 perKwpBasis(revision) === "installed"
                   ? translate("Price per installed kWp (excl. VAT) - calculated before 12 Nov 2026", "السعر لكل كيلوواط مركب (قبل الضريبة) - حُسب قبل 12 نوفمبر 2026")
                   : translate("Price per design kWp (excl. VAT)", "السعر لكل كيلوواط تصميمي (قبل الضريبة)")
               }
               value={revision.pricing?.perKwpExclVat != null ? `${formatAmount(revision.pricing.perKwpExclVat, project.currency)}${revision.pricing.designKwp ? ` / ${revision.pricing.designKwp} kWp` : ""}` : "-"}
-            />
+            />}
               </>
             )}
-            <Row label={translate("Rule version", "إصدار القواعد")} value={ruleVersionLabel(revision)} />
+            {!hasNoEngineering(revision) && <Row label={translate("Rule version", "إصدار القواعد")} value={ruleVersionLabel(revision)} />}
             {showMoney && revision.priceChangedSinceCalculation && (
               <Row label={translate("Prices", "الأسعار")} value={<Badge color="orange" variant="light" data-testid="overview-price-changed">{translate("Price changed since calculation - recalculate", "تغيّر السعر منذ الحساب - أعد الحساب")}</Badge>} />
             )}
-            {showMoney && <Row label={translate("Gross Profit", "الربح الإجمالي")} value={revision.pricing?.grossProfitPct != null ? `${(revision.pricing.grossProfitPct * 100).toFixed(1)}%` : "-"} />}
+            {showMoney && <Row label={translate("Gross Profit", "الربح الإجمالي")} value={priced && revision.pricing?.grossProfitPct != null ? `${(revision.pricing.grossProfitPct * 100).toFixed(1)}%` : "-"} />}
             <Row label={translate("Release Status", "حالة الإصدار")} value={<Badge color={revision.releaseStatus === "APPROVED FOR ISSUE" ? "teal" : "yellow"} variant="light">{revision.releaseStatus}</Badge>} />
           </>
         )}
@@ -197,6 +229,8 @@ export default function OverviewTab({
           </>
         )}
       </SectionCard>
+
+      {project.startedBasic && <ProjectFilesCard projectId={project._id} readOnly={project.archived} />}
 
       {/* Region Management (18 Dec 2026): the saved project history, region changes flagged as pricing-impacting. */}
       <div className="lg:col-span-2">

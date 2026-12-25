@@ -1,7 +1,8 @@
 import { Alert } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { formatAmount } from "@/utils/helpers/format-amount";
-import { CommercialPricing, BoqLine } from "@/types/commercial";
+import { CategoryDetail, CommercialPricing, CommercialProject, CommercialRevision, BoqLine } from "@/types/commercial";
+import { unitPriceRows } from "../../../_shared/unitPrices";
 
 const pct = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? `${Math.round(v * 1000) / 10}%` : "-");
 
@@ -14,7 +15,7 @@ const pct = (v: number | null | undefined) => (typeof v === "number" && Number.i
  * boqSelling roles only (never for the Technical Engineer - the API does not send these figures to
  * that role either).
  */
-export default function BoqPriceSummary({ pricing, lines, currency }: { pricing: CommercialPricing; lines: BoqLine[]; currency: string }) {
+export default function BoqPriceSummary({ pricing, lines, currency, project, revision, categories }: { pricing: CommercialPricing; lines: BoqLine[]; currency: string; project?: CommercialProject; revision?: CommercialRevision; categories?: CategoryDetail[] }) {
   const { translate } = useLanguage();
   const below = lines.filter((l) => l.belowCost);
   const money = (v: number | null | undefined) => formatAmount(typeof v === "number" ? Math.round(v * 100) / 100 : v, currency);
@@ -39,9 +40,15 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
     { key: "net", label: translate("Net price excl. VAT", "السعر الصافي بدون ضريبة"), value: money(pricing.netExclVat), strong: true },
     { key: "vat", label: `${translate("VAT", "ضريبة القيمة المضافة")} (${pct(pricing.vatPct)})`, value: money(pricing.vatAmt) },
     { key: "final", label: translate("Final price incl. VAT", "السعر النهائي شامل الضريبة"), value: money(pricing.grossInclVat), strong: true },
-    { key: "kwp", label: `${translate("Price per kWp excl. VAT", "السعر لكل كيلووات بدون ضريبة")}${kwp}`, value: money(pricing.perKwpExclVat) },
-    { key: "kwpVat", label: `${translate("Price per kWp incl. VAT", "السعر لكل كيلووات شامل الضريبة")}${kwp}`, value: money(pricing.perKwpInclVat) },
   ];
+  // PR-05: price per kWp for PV only; lighting and water heating are priced per light, heater or m² of collector.
+  const units = project && revision ? unitPriceRows(project, revision, categories) : null;
+  if (units) rows.push(...units.map((u) => ({ key: u.key, label: translate(u.en, u.ar), value: money(u.value) })));
+  else
+    rows.push(
+      { key: "kwp", label: `${translate("Price per kWp excl. VAT", "السعر لكل كيلووات بدون ضريبة")}${kwp}`, value: money(pricing.perKwpExclVat) },
+      { key: "kwpVat", label: `${translate("Price per kWp incl. VAT", "السعر لكل كيلووات شامل الضريبة")}${kwp}`, value: money(pricing.perKwpInclVat) }
+    );
   return (
     <div className="flex flex-col gap-2" data-testid="boq-price-summary">
       {below.length > 0 && (
@@ -53,7 +60,7 @@ export default function BoqPriceSummary({ pricing, lines, currency }: { pricing:
         {rows.map((r) => (
           <div key={r.key} className="flex justify-between gap-3 border-b border-gray-50 py-1 text-sm" data-testid={`boq-summary-${r.key}`}>
             <span className="text-gray-500">{r.label}</span>
-            <span className={`tabular-nums ${r.strong ? "font-bold text-gray-900" : "font-semibold text-gray-800"}`}>{r.value}</span>
+            <span className={`tabular-nums ${r.strong ? "font-bold text-ink" : "font-semibold text-gray-800"}`}>{r.value}</span>
           </div>
         ))}
       </div>

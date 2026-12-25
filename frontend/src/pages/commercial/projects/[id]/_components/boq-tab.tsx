@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import ErrorWithItemLinks from "@/pages/commercial/_shared/ErrorWithItemLinks";
 import dayjs from "dayjs";
 import { Alert, Badge, Button, Menu, NumberInput, Select, Table, Tooltip } from "@mantine/core";
@@ -14,12 +14,21 @@ import errorMessage from "@/utils/helpers/error-message";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { canEdit, canView, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import BoqPriceSummary from "./boq-price-summary";
+import { TargetPriceControl } from "./pricing-extras";
 import { OmSectionCard } from "./om-project-panels";
 import CreatePrModal from "./create-pr-modal";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import BoqSupplierSummary from "./boq-supplier-summary";
 import SupplierComparisonDrawer from "./supplier-comparison-drawer";
 import BoqLineModal, { BoqLineModalMode } from "./boq-line-modal";
+import BoqAddActions from "./boq-add-actions";
+import BoqGeneratedLineModal from "./boq-generated-line-modal";
+import BoqLineBadges from "./boq-line-badges";
+import EmptySection from "@/components/ui/sections/empty";
+import useFormOptions from "../../../_shared/useFormOptions";
+import { categorySections, isPvCategory, targetPriceAvailable } from "../../../_shared/categories";
+import { categoryLabel } from "../../../_shared/categoryLabel";
+import { hasPricedLine } from "../../../_shared/boqLineStatus";
 import { canChooseSupplier, lineSupplierState, stateLabel, STATE_COLOR } from "../../../_shared/boqSupplier";
 
 // Feature 2/3 - who may select/change a BOQ line's procurement vendor (mirrors backend
@@ -39,7 +48,18 @@ const money = (v: number | null | undefined, currency: string) => formatAmount(t
 // cost. Automatic vs manually-overridden quantities/prices are still distinguished (source badge, the
 // "auto: X" baseline kept), per the project's own explicit rule. Non-pricing roles get the technical
 // BOQ - the API never sends them a price, an offer or the summary.
-export default function BoqTab({ project, revision, onChanged }: { project: CommercialProject; revision: CommercialRevision; onChanged: () => void }) {
+export default function BoqTab({
+  project,
+  revision,
+  onChanged,
+  onAddEngineering,
+}: {
+  project: CommercialProject;
+  revision: CommercialRevision;
+  onChanged: () => void;
+  /** Given when the project has no engineering yet. */
+  onAddEngineering?: () => void;
+}) {
   const { translate, language } = useLanguage();
   const { systems } = useSystemAccess();
   const role = (systems?.COMMERCIAL?.role || "") as CommercialRole | "";
@@ -62,6 +82,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   const showMarkup = canView(markup);
   const canSetMarkup = canEdit(markup);
   const selling = canView(projectTabAccess(roles, "boqSelling"));
+  // The API's rule for a target price: a selling role that may also edit pricing.
+  const canSetTarget = selling && canEdit(projectTabAccess(roles, "pricing"));
   // Supplier discount % (boqSupplierDiscount row, 17 Dec 2026): edited per line by the MD and the
   // Technical Engineer; BDM, Sales, the S&C Director and Marketing see it read-only. Narrower than the
   // boqMarkup list category addition/discount use. The Technical Engineer gets the % only (no amount,
@@ -71,6 +93,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
   // Edited values in PERCENT (the API takes fractions).
   const [linePct, setLinePct] = useState<Record<string, { categoryAdditionPct?: number; discountPct?: number; supplierDiscountPct?: number }>>({});
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler<null>({ initialData: null });
+  const { categories, boqUnits } = useFormOptions();
+  const catLabel = categoryLabel(translate, categories);
 
   // Feature 2 - the Approved/Conditional supplier list to pick a procurement vendor from.
   const [suppliers, setSuppliers] = useState<{ _id: string; code: string; legalName: string; status: string }[]>([]);
@@ -261,6 +285,112 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       }
     });
   }
+  // DE-CR-CAT-01 5.2 (B-06): one write per click; the tab reloads with the server's figures.
+  const [generated, setGenerated] = useState<{ line: BoqLine; action: "remove" | "edit" } | null>(null);
+  const canChangeLocked = role === "md" || role === "technical";
+  function write(key: string, url: string, method: "POST" | "PATCH", data?: Record<string, unknown>) {
+    setBusy(key);
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const res = await privateRequest({ url: `commercial/revisions/${revision._id}/${url}`, method, data, language });
+        notifyRecalculated({ language, translate, response: res, currency: project.currency });
+        onChanged();
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
+  const restoreLine = (component: string) => write(`restore-${component}`, `generated-lines/${encodeURIComponent(component)}`, "PATCH", { action: "restore" });
+
+  // B-10: a typed line becomes a Price Book item waiting for approval; an existing one is only updated if asked.
+  function saveToPriceBook(line: BoqLine) {
+    setBusy(`book-${line.component}`);
+    handleRequest(language, setLoading, setError, async () => {
+      try {
+        const send = (updateExisting: boolean) =>
+          privateRequest({ url: `commercial/revisions/${revision._id}/manual-lines/${line.manualLineId}/save-to-price-book`, method: "POST", data: { updateExisting }, language });
+        let res = await send(false);
+        if (res?.data?.status === "exists") {
+          if (!window.confirm(translate(`This supplier, brand and model is already in the Price Book. Update price of the existing item?`, `هذا المورد والماركة والموديل موجود في قائمة الأسعار. تحديث سعر البند الحالي؟`))) return;
+          res = await send(true);
+        }
+        notifySuccess({
+          language,
+          message:
+            res?.data?.status === "updated"
+              ? translate("Price Book price updated.", "تم تحديث السعر في قائمة الأسعار.")
+              : translate("Saved to the Price Book - waiting for approval.", "حُفظ في قائمة الأسعار - بانتظار الاعتماد."),
+        });
+      } finally {
+        setBusy(null);
+      }
+    });
+  }
+
+  async function downloadQuote(file: { attachmentId: string; name: string }) {
+    try {
+      await privateRequest({ url: `commercial/attachments/${file.attachmentId}/download`, download: true, filename: file.name, language });
+    } catch (e) {
+      notifyError({ language, message: errorMessage(e) });
+    }
+  }
+
+  // Lines grouped by scope (a combined project) and section; a BOQ with neither stays one flat list.
+  const scopeKeyOf = (l: BoqLine) => l.scopeKey || "main";
+  const extraKeys = (revision.extraScopes || []).map((s) => s.key);
+  const scopeKeys = Array.from(new Set(["main", ...extraKeys, ...revision.boqLines.map(scopeKeyOf)]));
+  const grouped = revision.engineeringMode === "basic" || revision.boqLines.some((l) => l.section || scopeKeyOf(l) !== "main");
+  const scopeCategory = (key: string) => (key === "main" ? project.category : revision.extraScopes?.find((s) => s.key === key)?.category || (key === "lighting" ? "Solar Lighting" : "Solar Water Heating"));
+  const groups = grouped
+    ? scopeKeys.flatMap((scope) => {
+        const lines = revision.boqLines.filter((l) => scopeKeyOf(l) === scope);
+        const sections = categorySections(scopeCategory(scope), categories);
+        const known = new Set(sections.map((x) => x.key));
+        // PV generated lines carry no section: they come first, with no section title or subtotal.
+        const untitled = isPvCategory(scopeCategory(scope), categories) ? lines.filter((l) => !l.section) : [];
+        const titled = sections.map((sec) => ({ scope, key: `${scope}-${sec.key}`, label: translate(sec.en, sec.ar), lines: lines.filter((l) => !untitled.includes(l) && (l.section && known.has(l.section) ? l.section : "other") === sec.key) }));
+        return [{ scope, key: `${scope}-unsectioned`, label: "", lines: untitled }, ...titled].filter((g) => g.lines.length);
+      })
+    : [{ scope: "main", key: "all", label: "", lines: revision.boqLines }];
+  const listSum = (lines: BoqLine[]) => (hasPricedLine(lines) ? lines.reduce((t, l) => t + (l.listTotal ?? l.total ?? 0), 0) : null);
+  const finalSumOf = (lines: BoqLine[]) => (hasPricedLine(lines) ? lines.reduce((t, l) => t + (finalOf(l).total ?? 0), 0) : null);
+  const priced = hasPricedLine(revision.boqLines);
+  const columns = 4 + (costs ? 6 : 0) + (canViewSupplierDiscount ? 1 : 0) + (showMarkup ? 2 : 0) + 1;
+
+  // Manual lines move within their own section; the server keeps the whole order.
+  const manualShown = groups.flatMap((g) => g.lines.filter((l) => l.manualLineId).map((l) => ({ id: l.manualLineId as string, group: g.key })));
+  const neighbour = (line: BoqLine, step: -1 | 1) => {
+    const i = manualShown.findIndex((m) => m.id === line.manualLineId);
+    const j = i + step;
+    return i >= 0 && manualShown[j] && manualShown[j].group === manualShown[i].group ? j : -1;
+  };
+  function move(line: BoqLine, step: -1 | 1) {
+    const j = neighbour(line, step);
+    if (j < 0) return;
+    const order = manualShown.map((m) => m.id);
+    const i = order.indexOf(line.manualLineId as string);
+    [order[i], order[j]] = [order[j], order[i]];
+    const rest = (revision.manualLines || []).map((m) => m._id).filter((id) => !order.includes(id));
+    write(`move-${line.component}`, "manual-lines/reorder", "PATCH", { order: [...order, ...rest] });
+  }
+  const scopeTotalRow = (scope: string) => {
+    const lines = revision.boqLines.filter((l) => scopeKeyOf(l) === scope);
+    return (
+      <Table.Tr key={`scope-${scope}`} data-testid={`boq-scope-${scope}`}>
+        <Table.Td colSpan={columns} className="bg-teal-50 font-semibold dark:bg-transparent">
+          <div className="flex flex-wrap justify-between gap-2">
+            <span>{catLabel(scopeCategory(scope))}</span>
+            {costs && (
+              <span className="tabular-nums" data-testid={`boq-scope-total-${scope}`}>
+                {translate("Scope subtotal", "إجمالي النطاق")}: {finalSumOf(lines) == null ? translate("Price needed", "السعر مطلوب") : money(finalSumOf(lines), project.currency)}
+              </span>
+            )}
+          </div>
+        </Table.Td>
+      </Table.Tr>
+    );
+  };
+
   const holdReason = translate("Save or discard the category addition / discount changes first.", "احفظ تغييرات إضافة الفئة / الخصم أو تجاهلها أولاً.");
 
   // Export of the STORED revision (generated server-side from MongoDB, never from this table's state).
@@ -333,9 +463,12 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
               </Button>
             </Tooltip>
           )}
-          {canEditBoq && !isLocked && (
-            <Button size="xs" variant="light" color="teal" leftSection={<solidIcons.Plus />} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onClick={() => setLineModal({ kind: "add" })} data-testid="boq-add-line">
-              {translate("Add BOQ line", "إضافة بند")}
+          {canEditBoq && !isLocked && hasLines && (
+            <BoqAddActions project={project} revision={revision} categories={categories} units={boqUnits} canTypeCost={costEditor} disabled={!!busy || pricingDirty} title={pricingDirty ? holdReason : undefined} onSaved={onChanged} />
+          )}
+          {onAddEngineering && hasLines && (
+            <Button size="xs" variant="default" onClick={onAddEngineering} data-testid="boq-add-engineering">
+              {translate("Add engineering", "إضافة الهندسة")}
             </Button>
           )}
           <Menu position="bottom-end" withinPortal>
@@ -356,7 +489,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </div>
       </div>
 
-      {costs && revision.supplierSummary && <BoqSupplierSummary summary={revision.supplierSummary} boqTotal={revision.boqTotal} currency={project.currency} />}
+      {costs && priced && revision.supplierSummary && <BoqSupplierSummary summary={revision.supplierSummary} boqTotal={revision.boqTotal} currency={project.currency} />}
       {comparedBefore && (
         <Alert color="gray" variant="light" data-testid="boq-not-compared">
           {translate("This revision was calculated before supplier price comparison - recalculate the BOQ to compare supplier offers for each item.", "حُسبت هذه النسخة قبل مقارنة أسعار الموردين - أعد حساب الجدول لمقارنة عروض الموردين لكل صنف.")}
@@ -393,9 +526,16 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
         </Alert>
       )}
       {!hasLines && (
-        <Alert color="gray" variant="light">
-          {translate("This revision has no BOQ lines yet - calculate it on the Engineering Input tab.", "لا توجد بنود في هذه النسخة بعد - احسبها من تبويب المدخلات الفنية.")}
-        </Alert>
+        <EmptySection message={translate("No BOQ lines yet.", "لا توجد بنود بعد.")}>
+          <div className="flex flex-wrap justify-center gap-2">
+            {onAddEngineering && (
+              <Button size="xs" color="teal" onClick={onAddEngineering} data-testid="boq-add-engineering">
+                {translate("Add engineering", "إضافة الهندسة")}
+              </Button>
+            )}
+            {canEditBoq && !isLocked && <BoqAddActions project={project} revision={revision} categories={categories} units={boqUnits} canTypeCost={costEditor} onSaved={onChanged} />}
+          </div>
+        </EmptySection>
       )}
 
       {pricingDirty && canSetMarkup && !isLocked && (
@@ -418,6 +558,7 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           </div>
         </Alert>
       )}
+      {hasLines && (
       <DataTableContainer>
         <DataTable className={costs ? "min-w-[1180px]" : "min-w-[760px]"}>
           <Table.Thead className={dataTableHeadClassName}>
@@ -454,10 +595,22 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {revision.boqLines.map((line, i) => {
+            {groups.map((g, gi) => (
+              <Fragment key={g.key}>
+                {grouped && scopeKeys.length > 1 && groups[gi - 1]?.scope !== g.scope && scopeTotalRow(g.scope)}
+                {grouped && g.label && (
+                  <Table.Tr data-testid={`boq-section-${g.key}`}>
+                    <Table.Td colSpan={columns} className="bg-gray-50 text-xs font-semibold">{g.label}</Table.Td>
+                  </Table.Tr>
+                )}
+                {g.lines.map((line, i) => {
               const cmp = line.supplierComparison || null;
               const state = lineSupplierState(line);
               const offerCount = cmp ? cmp.offers.length : 0;
+              // Generated lighting / water heating lines often repeat the item name as their description.
+              const description = line.customerDescription || line.description;
+              const repeatsName = !line.manualLineId && !isPvCategory(scopeCategory(scopeKeyOf(line)), categories) && description?.trim().toLowerCase() === line.component.trim().toLowerCase();
+              const details = [repeatsName ? "" : description, line.brandModel].filter(Boolean).join(" - ");
               return (
                 <Table.Tr key={`${line.component}-${i}`} data-testid={`boq-line-${line.component}`}>
                   {/* Item: name, description, flags, and the auto/override source with "reset to auto". */}
@@ -474,13 +627,23 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                       )}
                       {line.source !== "auto" && (
                         <Badge size="xs" ml={6} color={line.source === "override" ? "orange" : "gray"} variant="light">
-                          {line.source}
+                          {line.source === "manual" ? translate("Manual", "يدوي") : line.source}
                         </Badge>
                       )}
                     </div>
-                    <div className="truncate text-xs text-gray-500" title={line.description}>
-                      {line.description}
-                    </div>
+                    {details && (
+                      <div className="truncate text-xs text-gray-500" title={details} data-testid="boq-line-description">
+                        {details}
+                      </div>
+                    )}
+                    <BoqLineBadges line={line} showPrices={costs} />
+                    {line.showToCustomer === false && <div className="text-[11px] text-gray-500">{translate("Hidden from the customer copy", "مخفي من نسخة العميل")}</div>}
+                    {line.internalNote && <div className="whitespace-normal text-[11px] text-gray-500">{translate("Note", "ملاحظة")}: {line.internalNote}</div>}
+                    {costs && line.quoteFile && (
+                      <button type="button" className="text-[11px] text-primary-600 underline" onClick={() => downloadQuote(line.quoteFile!)} data-testid="boq-line-quote-file">
+                        {line.quoteFile.name}
+                      </button>
+                    )}
                     {line.source === "override" && (
                       <div className="mt-0.5 text-[10px] text-gray-400">
                         {translate("auto", "تلقائي")}: {line.autoQty}
@@ -507,11 +670,44 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                     )}
                     {line.notes && <div className="whitespace-normal text-[11px] text-amber-700">{line.notes}</div>}
                     {line.manualLineId && canEditBoq && !isLocked && (
-                      <div className="mt-1 flex gap-1" data-testid="boq-manual-line-actions">
+                      <div className="mt-1 flex items-center gap-1" data-testid="boq-manual-line-actions">
                         <Button size="compact-xs" variant="light" disabled={!!busy || pricingDirty || !manualOf(line)} onClick={() => { const m = manualOf(line); if (m) setLineModal({ kind: "edit", line: m }); }} data-testid="boq-manual-line-edit">
                           {translate("Edit", "تعديل")}
                         </Button>
-                        <Button size="compact-xs" variant="subtle" color="red" disabled={!!busy || pricingDirty || (line.orderedQty || 0) > 0} loading={busy === `remove-${line.component}`} onClick={() => removeManualLine(line)} data-testid="boq-manual-line-remove">
+                        <Menu position="bottom-start" withinPortal>
+                          <Menu.Target>
+                            <Button size="compact-xs" variant="subtle" color="gray" disabled={!!busy || pricingDirty} loading={["copy", "move", "book", "remove"].some((k) => busy === `${k}-${line.component}`)} aria-label={translate(`More actions for ${line.component}`, `إجراءات أخرى للبند ${line.component}`)} data-testid="boq-manual-line-more">
+                              {translate("More", "المزيد")}
+                            </Button>
+                          </Menu.Target>
+                          <Menu.Dropdown>
+                            <Menu.Item disabled={!!busy || pricingDirty} onClick={() => write(`copy-${line.component}`, `manual-lines/${line.manualLineId}/copy`, "POST")} data-testid="boq-manual-line-copy">
+                              {translate("Copy", "نسخ")}
+                            </Menu.Item>
+                            <Menu.Item disabled={!!busy || pricingDirty || neighbour(line, -1) < 0} onClick={() => move(line, -1)} data-testid="boq-manual-line-up">
+                              {translate("Move up", "تحريك لأعلى")}
+                            </Menu.Item>
+                            <Menu.Item disabled={!!busy || pricingDirty || neighbour(line, 1) < 0} onClick={() => move(line, 1)} data-testid="boq-manual-line-down">
+                              {translate("Move down", "تحريك لأسفل")}
+                            </Menu.Item>
+                            {costs && !line.materialItemKey && typeof line.unitPrice === "number" && line.unitPrice > 0 && (
+                              <Menu.Item disabled={!!busy || pricingDirty} onClick={() => saveToPriceBook(line)} data-testid="boq-manual-line-price-book">
+                                {translate("Save to Price Book", "حفظ في قائمة الأسعار")}
+                              </Menu.Item>
+                            )}
+                            <Menu.Item color="red" disabled={!!busy || pricingDirty || (line.orderedQty || 0) > 0} onClick={() => removeManualLine(line)} data-testid="boq-manual-line-remove">
+                              {translate("Remove", "حذف")}
+                            </Menu.Item>
+                          </Menu.Dropdown>
+                        </Menu>
+                      </div>
+                    )}
+                    {!line.manualLineId && canEditBoq && !isLocked && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        <Button size="compact-xs" variant="subtle" disabled={!!busy || pricingDirty || (line.locked && !canChangeLocked)} onClick={() => setGenerated({ line, action: "edit" })} data-testid="boq-line-edit">
+                          {translate("Edit", "تعديل")}
+                        </Button>
+                        <Button size="compact-xs" variant="subtle" color="red" disabled={!!busy || pricingDirty || (line.orderedQty || 0) > 0 || (line.locked && !canChangeLocked)} onClick={() => setGenerated({ line, action: "remove" })} title={line.locked && !canChangeLocked ? translate("Locked - only the Technical Engineer or the MD", "مقفل - للمهندس الفني أو العضو المنتدب فقط") : undefined} data-testid="boq-line-remove">
                           {translate("Remove", "حذف")}
                         </Button>
                       </div>
@@ -582,10 +778,18 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                             : translate("Price Book reference price", "سعر مرجعي من دليل الأسعار")}
                         </div>
                       )}
+                      {!line.priceSource && (line.ownWork || line.supplierNameTyped) && (
+                        <div className="font-medium" data-testid="boq-line-typed-supplier">
+                          {line.ownWork ? translate("Reservia own work", "أعمال ريزرفيا الذاتية") : line.supplierNameTyped}
+                        </div>
+                      )}
                       <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                        <Badge size="xs" variant="light" color={STATE_COLOR[state]} data-testid="boq-line-supplier-state">
-                          {stateLabel(state, translate)}
-                        </Badge>
+                        {/* A typed supplier is named above; "not supplier-priced" would contradict it. */}
+                        {!(state === "rate" && line.manualLineId && line.supplierNameTyped) && (
+                          <Badge size="xs" variant="light" color={STATE_COLOR[state]} data-testid="boq-line-supplier-state">
+                            {stateLabel(state, translate)}
+                          </Badge>
+                        )}
                         {state === "manual" && cmp && cmp.priceDifference !== 0 && (
                           <span className={`tabular-nums ${cmp.priceDifference > 0 ? "text-red-600" : "text-teal-700"}`} data-testid="boq-line-difference">
                             {cmp.priceDifference > 0 ? "+" : ""}
@@ -713,20 +917,35 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
                   </Table.Td>
                 </Table.Tr>
               );
-            })}
+                })}
+                {grouped && g.label && costs && (
+                  <Table.Tr className="text-xs font-semibold text-ink-secondary" data-testid={`boq-subtotal-${g.key}`}>
+                    <Table.Td colSpan={7} className="text-right">
+                      {translate("Subtotal", "الإجمالي الفرعي")} - {g.label}
+                    </Table.Td>
+                    <Table.Td className="text-right tabular-nums">{money(listSum(g.lines), project.currency)}</Table.Td>
+                    {canViewSupplierDiscount && <Table.Td />}
+                    <Table.Td />
+                    {showMarkup && <Table.Td colSpan={2} />}
+                    <Table.Td className="text-right tabular-nums" data-testid={`boq-subtotal-final-${g.key}`}>{money(finalSumOf(g.lines), project.currency)}</Table.Td>
+                    <Table.Td />
+                  </Table.Tr>
+                )}
+              </Fragment>
+            ))}
             {costs && (
               <Table.Tr className="font-semibold">
                 <Table.Td colSpan={7} className="text-right">
                   {translate("BOQ Total", "إجمالي جدول الكميات")}
                 </Table.Td>
                 <Table.Td className="text-right tabular-nums" data-testid="boq-total">
-                  {money(revision.boqTotal, project.currency)}
+                  {money(priced ? revision.boqTotal : null, project.currency)}
                 </Table.Td>
                 {canViewSupplierDiscount && <Table.Td />}
                 <Table.Td />
                 {showMarkup && <Table.Td colSpan={2} />}
                 <Table.Td className={`text-right tabular-nums ${pricingDirty ? "text-amber-700" : ""}`} data-testid="boq-final-lines-total">
-                  {money(finalSum, project.currency)}
+                  {money(priced ? finalSum : null, project.currency)}
                 </Table.Td>
                 <Table.Td />
               </Table.Tr>
@@ -734,6 +953,29 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           </Table.Tbody>
         </DataTable>
       </DataTableContainer>
+      )}
+      {(revision.removedLines?.length ?? 0) > 0 && (
+        <Alert color="gray" variant="light" title={translate("Removed lines", "البنود المحذوفة")} data-testid="boq-removed-lines">
+          <div className="flex flex-col gap-1">
+            {revision.removedLines!.map((r) => (
+              <div key={`${r.scopeKey || "main"}-${r.component}`} className="flex flex-wrap items-center gap-2 text-sm">
+                <span>{r.component}</span>
+                <span className="text-xs text-gray-500">{[r.byName, r.reason].filter(Boolean).join(" - ")}</span>
+                {canEditBoq && !isLocked && (
+                  <Button size="compact-xs" variant="light" disabled={!!busy || pricingDirty} loading={busy === `restore-${r.component}`} onClick={() => restoreLine(r.component)} data-testid="boq-restore-line">
+                    {translate("Restore", "استعادة")}
+                  </Button>
+                )}
+              </div>
+            ))}
+            {canEditBoq && !isLocked && (
+              <Button size="compact-xs" variant="default" className="self-start" disabled={!!busy || pricingDirty} loading={busy === "restore-all"} onClick={() => write("restore-all", "generated-lines/restore-all", "POST")} data-testid="boq-restore-all">
+                {translate("Restore all removed lines", "استعادة كل البنود المحذوفة")}
+              </Button>
+            )}
+          </div>
+        </Alert>
+      )}
 
       <ErrorWithItemLinks error={error} />
       {canSetMarkup && !isLocked && (
@@ -746,7 +988,8 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
           )}
         </div>
       )}
-      {selling && costs && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} />}
+      {selling && costs && priced && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} project={project} revision={revision} categories={categories} />}
+      {canSetTarget && targetPriceAvailable(project, revision, categories) && <TargetPriceControl revision={revision} currency={project.currency} onChanged={onChanged} disabled={pricingDirty} />}
       {/* Developer Note Rev 01, M4: the optional O&M (annual service) section - a separate fee under the EPC price. */}
       {selling && <OmSectionCard revision={revision} canEdit={projectTabAccess(roles, "proposal") === "edit" && project.outcome !== "Won"} />}
       {canEditBoq && (
@@ -756,7 +999,10 @@ export default function BoqTab({ project, revision, onChanged }: { project: Comm
       )}
 
       {lineModal && (
-        <BoqLineModal opened={!!lineModal} onClose={() => setLineModal(null)} mode={lineModal} revisionId={revision._id} currency={project.currency} canTypeCost={costEditor} onSaved={onChanged} />
+        <BoqLineModal opened={!!lineModal} onClose={() => setLineModal(null)} mode={lineModal} projectId={project._id} revisionId={revision._id} category={project.category} scopes={revision.extraScopes} categories={categories} units={boqUnits} currency={project.currency} canTypeCost={costEditor} onSaved={onChanged} />
+      )}
+      {generated && (
+        <BoqGeneratedLineModal line={generated.line} action={generated.action} revisionId={revision._id} currency={project.currency} canTypeCost={costEditor} onClose={() => setGenerated(null)} onSaved={onChanged} />
       )}
       <CreatePrModal showPrices={costs} opened={!!prLine} onClose={() => setPrLine(null)} revisionId={revision._id} line={prLine} suppliers={suppliers} onCreated={onChanged} />
       {costs && <SupplierComparisonDrawer line={compareLine} revisionId={revision._id} currency={project.currency} canSelect={costEditor} locked={isLocked} onClose={() => setCompareFor(null)} onChanged={onChanged} />}

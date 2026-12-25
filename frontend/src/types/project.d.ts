@@ -69,6 +69,9 @@ export interface Project {
   dealProjectNumber?: string | null;
   // A2 (30 Nov 2026): On-Grid / Off-Grid / Hybrid, carried from the Won deal; null otherwise.
   systemType?: "on_grid" | "off_grid" | "hybrid" | null;
+  // DE-CR-CAT-01: set by the Won handover - the deal's category and its full BOQ.
+  category?: string | null;
+  dealBoqLines?: { component: string; description: string | null; unit: string | null; quantity: number | null; unitCost: number | null; totalCost: number | null; byClient: boolean }[];
   // W12: non-null only when the automatic handover's cost mapping didn't balance to the contract
   // value - the project is created as `on_hold` in that case and this explains why.
   budgetCheck?: {

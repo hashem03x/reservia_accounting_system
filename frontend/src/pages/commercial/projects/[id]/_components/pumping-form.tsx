@@ -4,6 +4,7 @@ import { ActionIcon, Button, NumberInput, Select, Table } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
+import { useClashDecisions } from "../../../_shared/useClashDecisions";
 import { notifyRecalculated, newRequestId } from "../../../_shared/recalcNotice";
 import SectionCard from "@/components/ui/section-card";
 import { outlineIcons, solidIcons } from "@/components/icons";
@@ -40,6 +41,7 @@ export default function PumpingForm({ project, revision, onSaved }: { project: C
   // One id per form session: a resubmitted "Calculate & Create Revision" returns the revision it already
   // created instead of adding a duplicate (backend revisionService.js#createRevision).
   const [requestId] = useState(newRequestId);
+  const decideClashes = useClashDecisions();
 
   function handleSubmit() {
     handleRequest(language, setLoading, setError, async () => {
@@ -47,7 +49,10 @@ export default function PumpingForm({ project, revision, onSaved }: { project: C
       // pvModuleKey only when the model alone does not identify one Price Book item (selectOptions.ts).
       const engineeringInput = { fieldCropRows, treeRows, waterLevelM, safetyAllowanceM, wellDepthM, pumpQty, pvModuleModel: pvSel.model, pvModuleKey: pvSel.key };
       const url = revision ? `commercial/revisions/${revision._id}` : `commercial/revisions/project/${project._id}`;
-      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput } : { engineeringInput, requestId }, language });
+      // B-17: typed lines of the same section are settled with the user before the engineering revision is created.
+      const lineDecisions = revision ? [] : await decideClashes(engineeringInput);
+      if (!lineDecisions) return;
+      const res = await privateRequest({ url, method: revision ? "PATCH" : "POST", data: revision ? { engineeringInput } : { engineeringInput, requestId, ...(lineDecisions.length ? { lineDecisions } : {}) }, language });
       // The revision number saved and what moved (BOQ total, net price) - never a silent result.
       notifyRecalculated({ language, translate, response: res, currency: project.currency });
       onSaved();

@@ -9,7 +9,7 @@ import useDocumentTitle from "@/hooks/useDocumentTitle";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import { PaginatedData } from "@/types/global";
-import { COMMERCIAL_CATEGORIES, CommercialCategory, CommercialProject } from "@/types/commercial";
+import { CommercialCategory, CommercialProject } from "@/types/commercial";
 import AdminLayoutBox from "@/components/ui/admin-layout-box";
 import LoadingSection from "@/components/ui/sections/loading";
 import ErrorSection from "@/components/ui/sections/error";
@@ -19,12 +19,15 @@ import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/compone
 import { outlineIcons, solidIcons } from "@/components/icons";
 import paths from "@/utils/constants/paths";
 import { categoryLabel } from "../_shared/categoryLabel";
+import { canonicalCategory, categoryNames } from "../_shared/categories";
+import useFormOptions from "../_shared/useFormOptions";
 import CreateProjectModal from "./_components/create-project-modal";
 
 export default function CommercialProjects() {
   const { language, translate } = useLanguage();
   const navigate = useNavigate();
-  const catLabel = categoryLabel(translate);
+  const { categories } = useFormOptions();
+  const catLabel = categoryLabel(translate, categories);
   // 1 Dec 2026: creating a project (and its CRM lead) is for the MD and the BDM - the API refuses every other role.
   const { systems } = useSystemAccess();
   const canCreate = ["md", "bdm"].includes(systems?.COMMERCIAL?.role || "");
@@ -94,8 +97,8 @@ export default function CommercialProjects() {
           label={translate("Category", "الفئة")}
           placeholder={translate("All categories", "كل الفئات")}
           clearable
-          data={COMMERCIAL_CATEGORIES.map((c) => ({ value: c, label: catLabel(c) }))}
-          value={category || null}
+          data={categoryNames(categories).map((c) => ({ value: c, label: catLabel(c) }))}
+          value={category ? (canonicalCategory(category, categories) as string) : null}
           onChange={(v) => (setActivePage(1), setCategory((v as CommercialCategory) || ""))}
         />
       </div>

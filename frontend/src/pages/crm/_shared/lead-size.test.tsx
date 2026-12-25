@@ -131,3 +131,22 @@ describe("Estimate vs design (L5 / L-T6)", () => {
     expect(missing.textContent).not.toMatch(/gap above 30%/);
   });
 });
+
+describe("Category on the lead (DE-CR-CAT-01, T-02)", () => {
+  it("a water heating lead asks for litres per day, never kWp, and sends the size in that unit", async () => {
+    const categories = [{ name: "Solar Water Heating", nameAr: null, aliases: [], sizeLabelEn: "Approx. litres per day", sizeLabelAr: "", sizeUnit: "L/day", isPv: false, active: true }];
+    privateRequestMock.mockImplementation(async (req?: { url: string }) => ({ data: req?.url === "crm/leads/categories" ? categories : { _id: "l1" } }));
+    wrap(<LeadModal opened close={() => {}} callback={() => {}} />);
+    fireEvent.change(screen.getByLabelText(/^Phone/), { target: { value: "01012345678" } });
+    await waitFor(() => expect(privateRequestMock).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId("lead-category"));
+    fireEvent.click(await screen.findByText("Solar Water Heating"));
+    expect(screen.getByLabelText(/Approx\. litres per day/)).toBeTruthy();
+    expect(screen.queryByText(/kWp/)).toBeNull();
+    fireEvent.change(screen.getByTestId("lead-size-input"), { target: { value: "500" } });
+    fireEvent.submit(screen.getByTestId("lead-size-input").closest("form") as HTMLFormElement);
+    await waitFor(() => expect(privateRequestMock).toHaveBeenCalledWith(expect.objectContaining({ url: "crm/leads", method: "POST", data: expect.objectContaining({ category: "Solar Water Heating", sizeValue: 500 }) })));
+    const sent = privateRequestMock.mock.calls.map(([r]) => r).find((r) => r.method === "POST");
+    expect(sent.data.systemSizeKwp).toBeUndefined();
+  });
+});

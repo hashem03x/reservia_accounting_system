@@ -13,7 +13,7 @@ import EmptySection from "@/components/ui/sections/empty";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
 import paths from "@/utils/constants/paths";
-import { COMMERCIAL_CATEGORIES, COMMERCIAL_COUNTRIES, CommercialCategory, EGYPT_REGIONS, REGION_REQUIRED_COUNTRIES, SandboxSimulation } from "@/types/commercial";
+import { CATEGORIES_WITH_ENGINE, COMMERCIAL_COUNTRIES, CommercialCategory, EGYPT_REGIONS, REGION_REQUIRED_COUNTRIES, SandboxSimulation } from "@/types/commercial";
 import { formatDate } from "@/utils/helpers/date-formaters";
 import { categoryLabel } from "../_shared/categoryLabel";
 
@@ -157,7 +157,7 @@ export default function SandboxDashboard() {
           <Select
             label={translate("Category", "الفئة")}
             placeholder={translate("Select a category", "اختر فئة")}
-            data={COMMERCIAL_CATEGORIES.map((c) => ({ value: c, label: catLabel(c) }))}
+            data={CATEGORIES_WITH_ENGINE.map((c) => ({ value: c, label: catLabel(c) }))}
             value={form.category || null}
             onChange={(v) => setForm({ ...form, category: (v as CommercialCategory) || "" })}
             required

@@ -268,6 +268,44 @@ export default function ProjectDetail() {
           />
         </div>
       )}
+      {project.dealBoqLines && project.dealBoqLines.length > 0 && (
+        <div className="mt-4" data-testid="deal-boq">
+          <h4>
+            {translate("Deal Engine BOQ", "جدول كميات محرك الصفقات")}
+            {project.category ? ` - ${project.category}` : ""}
+          </h4>
+          <Table.ScrollContainer minWidth={640}>
+            <Table striped mt="xs">
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>{translate("Item", "البند")}</Table.Th>
+                  <Table.Th>{translate("Quantity", "الكمية")}</Table.Th>
+                  <Table.Th>{translate("Unit cost", "تكلفة الوحدة")}</Table.Th>
+                  <Table.Th>{translate("Total cost", "إجمالي التكلفة")}</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {project.dealBoqLines.map((l, i) => (
+                  <Table.Tr key={i}>
+                    <Table.Td>
+                      {l.component}
+                      {l.byClient && <Badge color="gray" variant="light" className="ms-2">{translate("By client", "على العميل")}</Badge>}
+                      {l.description && <span className="block text-xs text-gray-500">{l.description}</span>}
+                    </Table.Td>
+                    <Table.Td>{`${l.quantity ?? "-"} ${l.unit || ""}`}</Table.Td>
+                    <Table.Td>{l.unitCost == null ? "-" : formatAmount(l.unitCost, translations.currency)}</Table.Td>
+                    <Table.Td>{l.totalCost == null ? "-" : formatAmount(l.totalCost, translations.currency)}</Table.Td>
+                  </Table.Tr>
+                ))}
+                <Table.Tr>
+                  <Table.Td colSpan={3} className="font-medium">{translate("Total cost", "إجمالي التكلفة")}</Table.Td>
+                  <Table.Td className="font-medium">{formatAmount(project.dealBoqLines.reduce((s, l) => s + (l.totalCost || 0), 0), translations.currency)}</Table.Td>
+                </Table.Tr>
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        </div>
+      )}
       {project.budgetCheck && !project.budgetCheck.balanced && (
         <Alert color="red" className="mt-4" title={translate("Budget check did not balance", "عملية فحص الموازنة غير متوافقة")}>
           {translate(

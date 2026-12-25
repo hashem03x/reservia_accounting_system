@@ -25,10 +25,11 @@ import TruncatedText from "@/components/ui/truncated-text";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import { useUser } from "@/context/UserContext";
 import { crmStageLabel, stageBadgeColor } from "../../_shared/stage";
-import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements, systemTypeLabel } from "../../_shared/lead-display";
+import { allowedNextStages, channelLabel, needsGovernorateFor, overrideOnlyStages, segmentLabel, stageExtraFieldRequirements } from "../../_shared/lead-display";
 import { formatCairoDateTime, formatFollowUpDate, isFollowUpOverdue } from "../../_shared/business-date";
 import LeadAttachments from "./_components/lead-attachments";
-import { COMMENT_MAX_LENGTH, dealTypeLabel, isSizeMissing, sizeLabel } from "../../_shared/lead-size";
+import { COMMENT_MAX_LENGTH, categoryLabel, categoryNameOfLead, dealTypeLabel, findCategory, isSizeMissing, leadSizeText, sizeLabel } from "../../_shared/lead-size";
+import useCrmCategories from "../../_shared/use-categories";
 
 type LeadDetail = { lead: CrmLead; activities: CrmActivity[]; stageHistory: CrmStageHistory[]; firstReply?: CrmLeadFirstReply };
 
@@ -256,6 +257,7 @@ function InfoCard({
   onEdited: () => void;
 }) {
   const { language, translate, translations } = useLanguage();
+  const categories = useCrmCategories();
   const row = (label: string, value: React.ReactNode) => (
     <div className="flex items-center justify-between gap-2 border-b border-gray-50 py-1.5 text-sm last:border-0">
       <span className="text-gray-500">{label}</span>
@@ -279,16 +281,16 @@ function InfoCard({
       {lead.email && row(translate("Email", "البريد الإلكتروني"), <TruncatedText text={lead.email} maxWidthClassName="max-w-[180px]" />)}
       {row(translate("Channel", "القناة"), channelLabel(translate)(lead.channel))}
       {row(translate("Segment", "القطاع"), segmentLabel(translate)(lead.segment))}
-      {row(translate("System type", "نوع النظام"), systemTypeLabel(translate)(lead.systemType))}
+      {row(translate("Category", "الفئة"), categoryLabel(translate, categories, categoryNameOfLead(lead)))}
       {row(translate("Deal type", "نوع الصفقة"), dealTypeLabel(translate)(lead.dealType))}
       {row(
-        sizeLabel(translate, lead.dealType),
+        sizeLabel(translate, lead.dealType, findCategory(categories, lead.category)),
         isSizeMissing(lead) ? (
           <Tooltip label={translate("Enter the size (Edit) before moving this lead past Contacted.", "أدخل الحجم (تعديل) قبل نقل العميل بعد مرحلة تم التواصل.")} withinPortal>
             <Badge color="red" variant="light" data-testid="lead-size-missing">{translate("Size missing", "الحجم غير محدد")}</Badge>
           </Tooltip>
         ) : (
-          `${lead.systemSizeKwp} kWp`
+          leadSizeText(translate, categories, lead)
         ),
       )}
       {row(translate("Source", "المصدر"), lead.source)}

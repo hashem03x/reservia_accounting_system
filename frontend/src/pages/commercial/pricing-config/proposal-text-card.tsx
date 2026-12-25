@@ -18,7 +18,18 @@ export type ProposalSettings = {
   warrantySummary?: string;
   // Client retest 18 Dec 2026: the warranty per equipment category (printed per option, only for the equipment it contains).
   warrantyByEquipment?: Partial<Record<WarrantyKey, string>>;
+  // DE-CR-CAT-01, section 7: wording of budget offers and of scopes that are not solar PV.
+  scopes?: ScopeTexts;
 };
+
+type ScopeKey = "lighting" | "water_heating" | "generic";
+type CategoryTexts = { exclusions: string[]; clientDuties: string[]; waterTreatmentExclusion?: string };
+type ScopeTexts = { budgetOffer: string; manufacturerWarranty: string; priceNote: string; delivery: string; terms: string[] } & Record<ScopeKey, CategoryTexts>;
+const SCOPE_CATEGORIES: { key: ScopeKey; en: string; ar: string }[] = [
+  { key: "lighting", en: "Solar lighting", ar: "الإنارة الشمسية" },
+  { key: "water_heating", en: "Solar water heating", ar: "تسخين المياه بالطاقة الشمسية" },
+  { key: "generic", en: "Other categories", ar: "الفئات الأخرى" },
+];
 
 type WarrantyKey = "modules" | "inverter" | "battery" | "workmanship";
 const WARRANTY_FIELDS: { key: WarrantyKey; en: string; ar: string }[] = [
@@ -59,10 +70,58 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
     workmanship: proposal.warrantyByEquipment?.workmanship ?? "",
   });
   const [terms, setTerms] = useState(proposal.terms.join("\n"));
+  // Lists are edited one item per line and split again on save.
+  const [scopeText, setScopeText] = useState<Record<string, string>>(() => {
+    const s = proposal.scopes;
+    if (!s) return {};
+    return {
+      budgetOffer: s.budgetOffer,
+      manufacturerWarranty: s.manufacturerWarranty,
+      priceNote: s.priceNote,
+      delivery: s.delivery,
+      terms: s.terms.join("\n"),
+      waterTreatmentExclusion: s.water_heating.waterTreatmentExclusion || "",
+      ...Object.fromEntries(SCOPE_CATEGORIES.flatMap(({ key }) => [[`${key}.exclusions`, s[key].exclusions.join("\n")], [`${key}.clientDuties`, s[key].clientDuties.join("\n")]])),
+    };
+  });
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const dis = !canManage;
+
+  const scopesPatch = () => ({
+    budgetOffer: scopeText.budgetOffer,
+    manufacturerWarranty: scopeText.manufacturerWarranty,
+    priceNote: scopeText.priceNote,
+    delivery: scopeText.delivery,
+    terms: lines(scopeText.terms),
+    ...Object.fromEntries(
+      SCOPE_CATEGORIES.map(({ key }) => [
+        key,
+        {
+          exclusions: lines(scopeText[`${key}.exclusions`]),
+          clientDuties: lines(scopeText[`${key}.clientDuties`]),
+          ...(key === "water_heating" ? { waterTreatmentExclusion: scopeText.waterTreatmentExclusion } : {}),
+        },
+      ]),
+    ),
+  });
+  const scopeField = (key: string, label: string, description?: string) => (
+    <Textarea
+      key={key}
+      label={label}
+      description={description}
+      value={scopeText[key]}
+      onChange={(e) => {
+        const v = e.target.value;
+        setScopeText((prev) => ({ ...prev, [key]: v }));
+      }}
+      autosize
+      minRows={2}
+      disabled={dis}
+      data-testid={`scope-text-${key}`}
+    />
+  );
 
   async function save() {
     setSaving(true);
@@ -85,6 +144,7 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
             paymentTerms: { standard, small, smallDealMaxNetEgp: smallMax === "" ? null : smallMax, byCategory: { ...(proposal.paymentTerms.byCategory || {}), "On-Grid C&I": ciTerms } },
             deliveryWarranty: lines(delivery),
             terms: lines(terms),
+            ...(proposal.scopes ? { scopes: scopesPatch() } : {}),
           },
         },
       });
@@ -169,6 +229,29 @@ export default function ProposalTextCard({ proposal, canManage, onSaved, endpoin
           minRows={4}
           disabled={dis}
         />
+        {proposal.scopes && (
+          <>
+            <Text size="sm" fw={600}>
+              {translate("Solar lighting, water heating and budget offers", "الإنارة الشمسية وتسخين المياه وعروض الميزانية")}
+            </Text>
+            {scopeField("budgetOffer", translate("Budget offer text", "نص عرض الميزانية"), translate("Printed on page 1 when engineering is not complete.", "يُطبع في الصفحة الأولى عندما لا تكتمل الدراسة الهندسية."))}
+            {scopeField("manufacturerWarranty", translate("Manufacturer warranty", "ضمان المصنع"))}
+            {scopeField("priceNote", translate("Price note (lighting and water heating)", "ملاحظة السعر (الإنارة وتسخين المياه)"))}
+            {scopeField("delivery", translate("Delivery", "التسليم"))}
+            {scopeField(
+              "terms",
+              translate("Terms and conditions for these offers (one clause per line)", "شروط وأحكام هذه العروض (بند في كل سطر)"),
+              translate("1 to 12 clauses. {validityDays} prints the number of validity days.", "من 1 إلى 12 بنداً. تُطبع {validityDays} كعدد أيام الصلاحية."),
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {SCOPE_CATEGORIES.flatMap((c) => [
+                scopeField(`${c.key}.exclusions`, `${translate(c.en, c.ar)}: ${translate("exclusions (one per line)", "غير المشمول (بند في كل سطر)")}`),
+                scopeField(`${c.key}.clientDuties`, `${translate(c.en, c.ar)}: ${translate("client duties (one per line)", "التزامات العميل (بند في كل سطر)")}`),
+              ])}
+            </div>
+            {scopeField("waterTreatmentExclusion", translate("Water treatment exclusion", "استثناء معالجة المياه"), translate("Printed as an exclusion when water treatment is not in the offer.", "يُطبع ضمن غير المشمول عندما لا يتضمن العرض معالجة المياه."))}
+          </>
+        )}
         {canManage && (
           <>
             <Textarea label={translate("Reason for the change (kept in the audit log)", "سبب التغيير (يُحفظ في السجل)")} value={note} onChange={(e) => setNote(e.currentTarget.value)} />

@@ -365,6 +365,43 @@ export default function CrmDashboardPage() {
               </section>
             </div>
 
+            {/* DE-CR-CAT-01 C-06: leads by category; gross profit only when the server sends it. */}
+            {!!data.categories?.length && (
+              <section className="rounded-lg border border-gray-100 p-2.5" data-testid="crm-categories">
+                <h3 className="mb-2 text-sm font-semibold" style={{ color: TITLE }}>
+                  {translate("By category", "حسب الفئة")}
+                </h3>
+                <Table.ScrollContainer minWidth={380}>
+                  <Table verticalSpacing={2} fz="xs">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>{translate("Category", "الفئة")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Open", "مفتوح")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Open value", "القيمة المفتوحة")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Won", "مكسوب")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Won value", "قيمة المكسوب")}</Table.Th>
+                        <Table.Th className="text-right">{translate("Lost", "مفقود")}</Table.Th>
+                        {data.categories[0].grossProfitEgp !== undefined && <Table.Th className="text-right">{translate("Deal gross profit", "إجمالي ربح الصفقات")}</Table.Th>}
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {data.categories.map((r) => (
+                        <Table.Tr key={r.category}>
+                          <Table.Td>{r.category === "none" ? translate("Not set", "غير محددة") : translate(r.category, r.nameAr || r.category)}</Table.Td>
+                          <Table.Td className="text-right">{r.open}</Table.Td>
+                          <Table.Td className="text-right">{formatAmount(r.openValueEgp, translations.currency)}</Table.Td>
+                          <Table.Td className="text-right">{r.won}</Table.Td>
+                          <Table.Td className="text-right">{formatAmount(r.wonValueEgp, translations.currency)}</Table.Td>
+                          <Table.Td className="text-right">{r.lost}</Table.Td>
+                          {r.grossProfitEgp !== undefined && <Table.Td className="text-right">{formatAmount(r.grossProfitEgp, translations.currency)}</Table.Td>}
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
+              </section>
+            )}
+
             {/* A2: leads by system type (On-Grid / Off-Grid / Hybrid / not set). */}
             {data.systemTypes && (
               <section className="rounded-lg border border-gray-100 p-2.5" data-testid="crm-system-types">

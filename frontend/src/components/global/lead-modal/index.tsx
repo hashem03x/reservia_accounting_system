@@ -3,14 +3,15 @@ import { useLanguage } from "@/context/LanguageContext";
 import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
-import { CRM_CHANNELS, CRM_FORM_SEGMENTS, CRM_GOVERNORATES, CRM_SOURCES, CRM_SYSTEM_TYPES, CrmChannel, CrmLead, CrmRole, CrmSegment, CrmSource, CrmSystemType } from "@/types/crm";
+import { CRM_CHANNELS, CRM_FORM_SEGMENTS, CRM_GOVERNORATES, CRM_SOURCES, CrmChannel, CrmLead, CrmRole, CrmSegment, CrmSource } from "@/types/crm";
 import { Button, NumberInput, Select, Text, TextInput } from "@mantine/core";
 import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
-import { segmentLabel, systemTypeLabel } from "@/pages/crm/_shared/lead-display";
-import { CRM_DEAL_TYPES, CrmDealType, dealTypeLabel, isOmDealType, sizeError } from "@/pages/crm/_shared/lead-size";
+import { segmentLabel } from "@/pages/crm/_shared/lead-display";
+import { CRM_DEAL_TYPES, CrmDealType, dealTypeLabel, findCategory, isOmDealType, sizeError, usesKwp } from "@/pages/crm/_shared/lead-size";
+import useCrmCategories from "@/pages/crm/_shared/use-categories";
 import LeadOmFields, { EMPTY_LEAD_OM, LeadOmValue, leadOmPayload } from "@/pages/crm/_shared/lead-om-fields";
-import { LeadCommentsField, LeadSizeField } from "@/pages/crm/_shared/lead-size-field";
+import { LeadCategorySelect, LeadCommentsField, LeadSizeField } from "@/pages/crm/_shared/lead-size-field";
 
 const CHANNEL_LABELS: Record<CrmChannel, { en: string; ar: string }> = {
   phone: { en: "Phone", ar: "هاتف" },
@@ -46,13 +47,13 @@ export default function LeadModal({
   const [campaign, setCampaign] = useState("");
   const [channel, setChannel] = useState<CrmChannel | "">("");
   const [segment, setSegment] = useState<CrmSegment | "">("");
-  const [systemType, setSystemType] = useState<CrmSystemType | "">("");
+  const [category, setCategory] = useState("");
   const [source, setSource] = useState<CrmSource | "">("");
   const [governorate, setGovernorate] = useState("");
   const [valueEgp, setValueEgp] = useState<string | number>("");
   // Developer Note Rev 01, Part C: deal type (A - O&M contract), the mandatory size (L2/L6) and Comments (L1).
   const [dealType, setDealType] = useState<CrmDealType>("new_system");
-  const [systemSizeKwp, setSystemSizeKwp] = useState<number | "">("");
+  const [size, setSize] = useState<number | "">("");
   const [comments, setComments] = useState("");
   const [submitted, setSubmitted] = useState(false);
   // L-T1 retest: the size message shows beside the field as soon as the user has started the form.
@@ -79,12 +80,12 @@ export default function LeadModal({
     setCampaign("");
     setChannel("");
     setSegment("");
-    setSystemType("");
+    setCategory("");
     setSource("");
     setGovernorate("");
     setValueEgp("");
     setDealType("new_system");
-    setSystemSizeKwp("");
+    setSize("");
     setComments("");
     setSubmitted(false);
     setSizeTouched(false);
@@ -98,7 +99,9 @@ export default function LeadModal({
     setTimeout(reset, 250);
   }
 
-  const sizeProblem = sizeError(translate, systemSizeKwp, dealType);
+  const categories = useCrmCategories(opened);
+  const chosen = findCategory(categories, category);
+  const sizeProblem = sizeError(translate, size, dealType, chosen);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -120,12 +123,12 @@ export default function LeadModal({
           campaign: campaign.trim() || undefined,
           channel,
           segment: segment || undefined,
-          systemType: systemType || undefined,
+          category: category || undefined,
           source: source || undefined,
           governorate: governorate || undefined,
           valueEgp: valueEgp === "" ? undefined : Number(valueEgp),
           dealType,
-          systemSizeKwp: Number(systemSizeKwp),
+          ...(usesKwp(chosen, dealType) ? { systemSizeKwp: Number(size) } : { sizeValue: Number(size) }),
           comments: comments.trim() || undefined,
           ...(isOmDealType(dealType) ? leadOmPayload(om) : {}),
           owner: canSetOwner && owner ? owner : undefined,
@@ -184,26 +187,27 @@ export default function LeadModal({
           allowDeselect={false}
           data-testid="lead-deal-type"
         />
+        <LeadCategorySelect
+          categories={categories}
+          value={category}
+          onChange={(v) => {
+            // A number of lights is not a kWp figure: the size is asked again when the unit changes.
+            if (findCategory(categories, v)?.sizeUnit !== chosen?.sizeUnit && !(usesKwp(findCategory(categories, v), dealType) && usesKwp(chosen, dealType))) setSize("");
+            setCategory(v);
+          }}
+        />
         <LeadSizeField
-          value={systemSizeKwp}
+          value={size}
           onChange={(v) => {
             setSizeTouched(true);
-            setSystemSizeKwp(v);
+            setSize(v);
           }}
+          category={chosen}
           dealType={dealType}
           segment={segment}
           error={submitted || sizeTouched || phone ? sizeProblem : null}
         />
         {isOmDealType(dealType) && <LeadOmFields value={om} onChange={setOm} />}
-        <Select
-          value={systemType || null}
-          onChange={(v) => setSystemType((v as CrmSystemType) || "")}
-          data={CRM_SYSTEM_TYPES.map((s) => ({ value: s, label: systemTypeLabel(translate)(s) }))}
-          label={translate("System type (optional)", "نوع النظام (اختياري)")}
-          description={translate("Decides the Deal Engine category (Hybrid opens as an HYB project).", "يحدد فئة محرك الصفقات (الهجين يفتح كمشروع HYB).")}
-          clearable
-          data-testid="lead-system-type"
-        />
         <Select
           value={source || null}
           onChange={(v) => setSource((v as CrmSource) || "")}
