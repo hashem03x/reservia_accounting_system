@@ -71,7 +71,7 @@ exports.SYSTEMS = {
     roles: ['md', 'admin', 'sales', 'technical', 'bdm', 'commercial_director', 'sales_viewer', 'marketing'],
   },
   // Reservia Commercial - engineering estimation, BOQ, pricing and quotation workflow for solar
-  // projects (On-Grid, Off-Grid, Agriculture Pumping, Utility Scale, Street Lighting, Solar Water
+  // projects (On-Grid, Off-Grid, Agriculture Pumping, Utility Scale, Solar Lighting, Solar Water
   // Heaters). Roles mirror the two-stage-plus-MD commercial approval workflow: member (create/edit
   // projects, no approval rights), sales / technical (either can give the Stage 1 gross-profit
   // sign-off), commercial_director (Stage 2 allocations sign-off, opens only after Stage 1), md

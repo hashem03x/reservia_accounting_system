@@ -357,8 +357,11 @@ function finalLineTotalOf(line) {
   return line.total * (1 + (line.categoryAdditionPct || 0) - (line.discountPct || 0));
 }
 
+// DE-CR-CAT-01 5.3: the floor itself may be released, and solving for it lands a hair under in floating point.
+const isBelowGpFloor = (gpPct, floor) => gpPct < floor - 1e-9;
+
 module.exports = {
-  grossProfitOf, withGrossProfit, finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, V13_DEFAULT_LEVERS, LEVER_KEYS,
+  isBelowGpFloor, grossProfitOf, withGrossProfit, finalLineTotalOf, lineAfterCategoryAddition, BRIEF_DEFAULT_LEVERS, V13_DEFAULT_LEVERS, LEVER_KEYS,
   PRICING_METHODS, methodOf, markupMultiplier, resultingGpPct, pricingLeversOf,
   priceCommercialRevision, priceLines, pickLevers,
 };

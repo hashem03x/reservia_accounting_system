@@ -5,18 +5,31 @@ const { FORM_SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, SOURCES, GOVERNORAT
 const { STAGES } = require('../../crm/stageRules');
 const { toDateOnly } = require('../../crm/businessDate');
 const { EGYPT_REGIONS } = require('../../commercial/regions');
-const { DEAL_TYPES, sizeError } = require('../../crm/leadSize');
+const { DEAL_TYPES, sizeError, usesKwp } = require('../../crm/leadSize');
+const categoryRegistry = require('../../commercial/categoryRegistry');
 const { COMMENT_MAX_LENGTH } = require('../../crm/constants');
 
 // Developer Note Rev 01, Part C. L2/L6: the size is required on New Lead and the message names the
 // field ("Approx. system size (kWp)", or "Installed system size (kWp)" for an O&M contract lead).
 // On an edit it may be left out, but never cleared. L1: Comments - internal, up to 1,000 characters.
+// DE-CR-CAT-01: a non-PV category's size is `sizeValue` in its own unit; kWp is then never asked for.
 const sizeCheck = ({ required }) =>
-  check('systemSizeKwp').custom((value, { req }) => {
-    const message = sizeError(value, { dealType: req.body.dealType || req.leadDealType || 'new_system', required });
-    if (message) throw new Error(message);
-    return true;
-  });
+  ['systemSizeKwp', 'sizeValue'].map(field =>
+    check(field).custom((value, { req }) => {
+      const context = { dealType: req.body.dealType || req.leadDealType || 'new_system', category: req.body.category };
+      if (usesKwp(context) !== (field === 'systemSizeKwp')) return true;
+      const message = sizeError(value, { ...context, required });
+      if (message) throw new Error(message);
+      return true;
+    })
+  );
+const categoryCheck = () =>
+  check('category')
+    .optional({ nullable: true, checkFalsy: true })
+    .custom(value => {
+      if (!categoryRegistry.isKnown(value)) throw new Error(`Category must be one of: ${categoryRegistry.names().join(', ')}.`);
+      return true;
+    });
 const dealTypeCheck = () => check('dealType').optional({ nullable: true }).isIn(DEAL_TYPES).withMessage('Deal type must be New system, O&M contract, Expansion or Service call.');
 // M2 / M3: the O&M lead's installed system and the existing customer / project it links to.
 const omChecks = () => [
@@ -62,7 +75,8 @@ exports.createLeadValidator = [
   check('partnerName').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),
   check('monthlyBillEgp').optional({ nullable: true }).isFloat({ min: 0 }),
   dealTypeCheck(),
-  sizeCheck({ required: true }),
+  categoryCheck(),
+  ...sizeCheck({ required: true }),
   commentsCheck(),
   ...omChecks(),
   check('valueEgp').optional({ nullable: true }).isFloat({ min: 0 }),
@@ -130,7 +144,8 @@ exports.updateLeadDetailsValidator = [
   check('systemType').optional({ nullable: true }).isIn(SYSTEM_TYPES).withMessage('System type must be On-Grid, Off-Grid or Hybrid.'),
   check('monthlyBillEgp').optional({ nullable: true }).isFloat({ min: 0 }),
   dealTypeCheck(),
-  sizeCheck({ required: false }),
+  categoryCheck(),
+  ...sizeCheck({ required: false }),
   commentsCheck(),
   ...omChecks(),
   check('partnerName').optional({ nullable: true }).isString().trim().isLength({ max: 150 }),

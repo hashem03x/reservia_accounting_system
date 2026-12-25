@@ -13,8 +13,8 @@ const { engineSettings } = require('./dealEngineSettings');
 const { assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 const { canonicalMaterialKey, canonicalizePart } = require('../../utils/commercial/materialKey');
 const { normalizeUnit } = require('./supplierPricing');
-const { ENGINE_SPECS, missingSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
-const { ratingOf } = require('../../utils/commercial/itemRating');
+const { completeSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
+const { ratingOf, approvalGated } = require('../../utils/commercial/itemRating');
 
 // Deal Engine C21-C24 / Spec Part 2 section 5 - supplier price list upload. Nothing is written to the
 // Price Book without a preview; the confirm writes only the rows shown as Update (and New rows the
@@ -423,7 +423,7 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
         // eslint-disable-next-line no-await-in-loop
         const attrs = { ...(attr ? { [attr]: row.ratedValue } : {}), ...(row.techData || {}) };
         // A4: complete technical data in the file's extra columns makes the new item usable at once.
-        const complete = !!ENGINE_SPECS[row.category] && !missingSpecs(row.category, attrs).length && !!row.techData;
+        const complete = completeSpecs(row.category, attrs) && !!row.techData;
         item = await MaterialItem.create({
           category: row.category, brand: row.brand, model: row.model, spec: row.spec, unit: row.unit, n1: row.ratedValue ?? null, attrs,
           unitPrice: row.egp, currency: 'EGP', status: complete ? 'Available' : 'PLACEHOLDER', sourceWorkbook: `Supplier upload ${supplier.code}`, sourceSheet: upload.fileName, key: row.key, supplierPrices: [entry], createdBy: user._id,
@@ -444,7 +444,7 @@ async function confirmUpload(uploadId, { createNew = [] } = {}, { user, role, ro
           const fill = Object.fromEntries(Object.entries(row.techData).filter(([k]) => item.attrs == null || item.attrs[k] == null));
           if (Object.keys(fill).length) {
             item.attrs = { ...(item.attrs || {}), ...fill };
-            if (item.status === 'PLACEHOLDER' && ENGINE_SPECS[item.category] && !missingSpecs(item.category, item.attrs).length) item.status = 'Available';
+            if (item.status === 'PLACEHOLDER' && !approvalGated(item) && completeSpecs(item.category, item.attrs)) item.status = 'Available';
             item.markModified('attrs');
           }
         }

@@ -12,6 +12,7 @@ const { getNextDealNumber, proposalNumberFor, proposedErpProjectNumberFor } = re
 const { normalizeEgyptianPhone } = require('../../utils/crm/phone');
 const { SOURCES, GOVERNORATE_NAMES_EN, normalizeGovernorate } = require('../../utils/crm/constants');
 const { systemTypeOfCategory } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const leadService = require('../crm/leadService');
 
 // Deal Engine & CRM enhancements (1 Dec 2026): a project created from the Deal Engine also creates its
@@ -65,14 +66,22 @@ function optionalAmount(v, label, errors) {
   return n;
 }
 
-/** Validates the CRM part of the New Project form. Returns { values, errors }. */
-function validateCrmInput(raw) {
+/**
+ * Validates the CRM part of the New Project form. Returns { values, errors }.
+ * DE-CR-CAT-01: the size is in the category's own unit (`estimatedSize`; `estimatedKwp` also carries it
+ * for a PV category) and may be left out on a basic start (B-04). `estimatedKwp` is set for PV only.
+ * A basic start may also leave out channel and source (B-03): only a NEW lead needs them
+ * (createProjectWithLead), and they are never defaulted - that would falsify marketing attribution.
+ */
+function validateCrmInput(raw, options = {}) {
   const errors = [];
   const crm = raw && typeof raw === 'object' ? raw : {};
   const values = {};
-  if (!MANUAL_CHANNELS.includes(crm.channel)) errors.push(`Choose how the customer reached us (the CRM channel): ${MANUAL_CHANNELS.join(', ')}.`);
-  else values.channel = crm.channel;
+  const basic = (options.startMode ?? crm.startMode) === 'basic';
+  if (MANUAL_CHANNELS.includes(crm.channel)) values.channel = crm.channel;
+  else if (!basic || crm.channel) errors.push(`Choose how the customer reached us (the CRM channel): ${MANUAL_CHANNELS.join(', ')}.`);
   if (crm.channel === 'whatsapp' && !crm.source) values.source = 'WhatsApp Direct';
+  else if (basic && !crm.source) values.source = null;
   else if (!SOURCES.includes(crm.source)) errors.push(`Choose where the customer came from (the CRM source): ${SOURCES.join(', ')}.`);
   else values.source = crm.source;
   if (crm.governorate) {
@@ -83,9 +92,17 @@ function validateCrmInput(raw) {
   values.partnerName = crm.partnerName ? String(crm.partnerName).trim().slice(0, 150) || null : null;
   // Developer Note Rev 01, L4: the same size rule as New Lead - "Estimated capacity, kWp" is mandatory
   // (above 0, up to two decimals); it becomes the new lead's size and the project's estimated capacity.
-  const sizeMessage = sizeError(crm.estimatedKwp, { required: true, label: 'Estimated capacity, kWp' });
-  if (sizeMessage) errors.push(sizeMessage);
-  else values.estimatedKwp = Number(crm.estimatedKwp);
+  const category = categoryRegistry.get(options.category ?? crm.category);
+  const pv = !category || category.isPv;
+  const size = options.estimatedSize ?? crm.estimatedSize ?? (pv ? crm.estimatedKwp : undefined);
+  if (!(basic && (size === undefined || size === null || size === ''))) {
+    const sizeMessage = sizeError(size, { required: true, label: pv ? 'Estimated capacity, kWp' : category.sizeLabelEn });
+    if (sizeMessage) errors.push(sizeMessage);
+    else {
+      values.size = Number(size);
+      if (pv) values.estimatedKwp = Number(size);
+    }
+  }
   values.estimatedValueEgp = optionalAmount(crm.estimatedValueEgp, 'Estimated project value (EGP)', errors);
   return { values, errors };
 }
@@ -159,8 +176,17 @@ async function createProjectWithLead({ header, crm, user, roles, requestId: rawR
   const again = await findByRequestId(requestId);
   if (again) return again;
   const plan = await planLead(header.customer);
+  if (plan.mode === 'created' && (!crm.channel || !crm.source)) {
+    throw new ApiError(`"${plan.customer.name}" is a new customer in the CRM - choose both how they reached us (the channel) and where they came from (the source).`, 400);
+  }
   const isCrmUser = (user.systemMemberships || []).some(m => m.system === 'CRM' && m.isActive);
   const at = new Date();
+  await categoryRegistry.load();
+  const category = categoryRegistry.get(header.category);
+  const pv = !category || category.isPv;
+  const size = header.estimatedSize?.value ?? crm.size ?? (pv ? crm.estimatedKwp : null) ?? null;
+  const estimatedKwp = pv ? size : null;
+  const unit = pv ? 'kWp' : category.sizeUnit;
   const session = await mongoose.startSession();
   let project;
   let lead;
@@ -171,9 +197,10 @@ async function createProjectWithLead({ header, crm, user, roles, requestId: rawR
         ...header,
         projectCode: await getNextProjectCode(header.category, session),
         createdBy: user._id,
-        estimatedValueEgp: crm.estimatedValueEgp,
-        estimatedKwp: crm.estimatedKwp,
-        leadSource: crm.source,
+        estimatedValueEgp: crm.estimatedValueEgp ?? header.estimatedValueEgp ?? null,
+        estimatedKwp,
+        ...(size === null ? {} : { estimatedSize: { value: size, unit } }),
+        leadSource: crm.source || null,
         createRequestId: requestId || undefined,
         crmLeadLink: { origin: 'deal_engine', mode: plan.mode, at, by: user._id, byName: user.name || null },
       });
@@ -181,7 +208,7 @@ async function createProjectWithLead({ header, crm, user, roles, requestId: rawR
       project.proposalNumber = proposalNumberFor(project.dealNumber, 1);
       project.proposedErpProjectNumber = proposedErpProjectNumberFor(project.dealNumber);
       const where = header.country === 'Egypt' ? header.region : [header.country, header.region].filter(Boolean).join(', ');
-      const note = `Created from the Deal Engine with project ${project.projectCode} "${project.name}" (deal ${project.dealNumber}, ${header.category}${header.subCategory ? ` - ${header.subCategory}` : ''}, ${where || 'location not set'}${crm.estimatedKwp != null ? `, ~${crm.estimatedKwp} kWp` : ''}${crm.estimatedValueEgp != null ? `, ~EGP ${crm.estimatedValueEgp.toLocaleString('en-US')}` : ''}) by ${user.name || 'a user'}.`;
+      const note = `Created from the Deal Engine with project ${project.projectCode} "${project.name}" (deal ${project.dealNumber}, ${header.category}${header.subCategory ? ` - ${header.subCategory}` : ''}, ${where || 'location not set'}${size === null ? '' : `, ~${size} ${unit}`}${crm.estimatedValueEgp != null ? `, ~EGP ${crm.estimatedValueEgp.toLocaleString('en-US')}` : ''}) by ${user.name || 'a user'}.`;
       if (plan.mode === 'created') {
         lead = await leadService.createLeadInSession(
           {
@@ -192,10 +219,12 @@ async function createProjectWithLead({ header, crm, user, roles, requestId: rawR
             source: crm.source,
             partnerName: crm.partnerName,
             segment: segmentFor(header),
-            systemType: systemTypeOfCategory(header.category),
+            category: category?.name || null,
+            systemType: systemTypeOfCategory(category?.name),
             governorate: crm.governorate || null,
             regionOverride: header.country === 'Egypt' ? header.region || null : null,
-            systemSizeKwp: crm.estimatedKwp,
+            systemSizeKwp: estimatedKwp,
+            sizeValue: pv ? null : size,
             valueEgp: crm.estimatedValueEgp,
             // "Handled by" = the creating MD/BDM when they work in the CRM; else unassigned for the CRM managers.
             owner: isCrmUser ? user._id : null,

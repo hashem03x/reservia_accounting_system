@@ -41,12 +41,24 @@ function fingerprintsOf(r) {
   const input = r.engineeringInput || {};
   const lines = r.boqLines || [];
   const technicalInput = pick(pick(input, CUSTOMER_INPUT_KEYS, false), PRICE_INPUT_KEYS, false);
+  // DE-CR-CAT-01: each new field is included only when a line has it, so an earlier PV revision keeps
+  // the fingerprints it was signed with (stable() drops undefined keys).
+  const technicalDetail = l => ({
+    cd: l.customerDescription || undefined, bm: l.brandModel || undefined, se: l.section || undefined, sh: l.showToCustomer === false ? false : undefined,
+    bc: l.byClient === true ? true : undefined, zr: l.zeroCostReason || undefined, in: l.internalNote || undefined, sk: l.scopeKey && l.scopeKey !== 'main' ? l.scopeKey : undefined,
+  });
+  const commercialDetail = l => ({
+    vb: l.vatBasis || undefined, tc: l.typedUnitCost ?? undefined, sn: l.supplierNameTyped || undefined, ow: l.ownWork || undefined,
+    qd: l.quoteDate || undefined, qv: l.quoteValidUntil || undefined, qf: l.quoteFile || undefined,
+  });
+  const scopes = (r.extraScopes || []).map(s => ({ key: s.key, input: s.engineeringInput }));
   return {
-    technical: hash({ input: technicalInput, lines: lines.map(l => ({ c: l.component, d: scrubMoneyText(l.description || ''), u: l.unit, q: round(l.qty) })) }),
+    technical: hash({ input: technicalInput, lines: lines.map(l => ({ c: l.component, d: scrubMoneyText(l.description || ''), u: l.unit, q: round(l.qty), ...technicalDetail(l) })), scopes: scopes.length ? scopes : undefined, mode: r.engineeringMode === 'basic' ? 'basic' : undefined }),
     customer: hash(pick(input, CUSTOMER_INPUT_KEYS, true)),
     commercial: hash({
       prices: pick(input, PRICE_INPUT_KEYS, true),
-      lines: lines.map(l => ({ c: l.component, p: round(l.unitPrice), t: round(l.total), s: l.priceSource || null, sc: l.supplierCode || null })),
+      lines: lines.map(l => ({ c: l.component, p: round(l.unitPrice), t: round(l.total), s: l.priceSource || null, sc: l.supplierCode || null, ...commercialDetail(l) })),
+      om: r.omBuild ? { price: r.omBuild.yearlyPrice ?? null, years: r.omBuild.years ?? null } : undefined,
       pricing: Object.fromEntries(Object.entries(r.pricing || {}).map(([k, v]) => [k, round(v)])),
     }),
   };

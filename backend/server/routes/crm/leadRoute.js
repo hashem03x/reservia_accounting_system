@@ -14,6 +14,7 @@ const {
   sizeSuggestionValidator,
 } = require('../../utils/validators/crm/leadValidators');
 const leadAttachmentRoute = require('./leadAttachmentRoute');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 
 const router = express.Router();
 
@@ -29,9 +30,12 @@ router.get('/export-cron', leadController.exportLeadsCron);
 // sent. "Hiding a menu item is not authorization" - this is the actual server-side gate the
 // frontend's SystemGuard/RoleGuard merely reflects in the UI.
 router.use(authController.protect, requireCrmAccess);
+// The validators and filters below read the category settings (DE-CR-CAT-01 C-02).
+router.use((req, res, next) => categoryRegistry.load().then(() => next(), next));
 
 // Registered before '/:id' so it is never matched as an id.
 router.get('/pipeline', leadController.getPipelineSummary);
+router.get('/categories', leadController.getCategories);
 // Go-live section 5.5: CSV export = Admin for md/admin/bdm only - everyone else = None.
 // 30 Nov 2026 (B2): the Marketing Coordinator has the BDM's CRM rights.
 router.get('/export', requireCrmRole('md', 'admin', 'bdm', 'marketing'), leadController.exportLeads);

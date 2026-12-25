@@ -2,6 +2,7 @@ const { Schema, model } = require('mongoose');
 const { STAGES, SEGMENTS, SYSTEM_TYPES, CHANNELS, LOST_REASONS, FIRST_REPLY_VIA } = require('../../utils/crm/constants');
 const { toDateOnly } = require('../../utils/crm/businessDate');
 const { DEAL_TYPES } = require('../../utils/crm/leadSize');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 
 // Change Request 2, item 2: a follow-up is a CALENDAR DATE, stored as 'YYYY-MM-DD'. Legacy
 // documents still hold a BSON Date (written as `new Date('2026-11-12')`, i.e. UTC midnight); this
@@ -88,6 +89,11 @@ const leadSchema = new Schema(
     segment: { type: String, enum: SEGMENTS, default: 'unknown' },
     // 30 Nov 2026 (A2): On-Grid / Off-Grid / Hybrid - decides the Deal Engine category (HYB for Hybrid).
     systemType: { type: String, enum: [...SYSTEM_TYPES, null], default: null },
+    // DE-CR-CAT-01 Rev 03, C-03: the Deal Engine category chosen on the lead (null = derived from
+    // systemType, utils/crm/leadSize.js#categoryOfLead), and its size in the category's own unit for
+    // a non-PV category - systemSizeKwp below stays the PV size only.
+    category: { type: String, trim: true, default: null, validate: { validator: v => v == null || categoryRegistry.isKnown(v), message: '"{VALUE}" is not a Deal Engine category.' } },
+    sizeValue: { type: Number, min: 0, default: null },
     governorate: { type: String, trim: true, maxlength: 100, default: null },
     // CRM/Deal Engine Pending Fixes (19 Nov 2026), item 3: a one-time region choice made AT Proposal
     // sent, when the governorate's nearest-Rates-region mapping is wrong for this specific deal. Takes
@@ -264,6 +270,7 @@ leadSchema.index({ stage: 1 });
 leadSchema.index({ owner: 1 });
 leadSchema.index({ segment: 1 });
 leadSchema.index({ systemType: 1 });
+leadSchema.index({ category: 1 });
 leadSchema.index({ archived: 1 });
 leadSchema.index({ createdAt: -1 });
 leadSchema.index({ submittedAt: -1 });

@@ -1,6 +1,7 @@
 'use strict';
 
 const { offerPriceInfo, linePriceFields } = require('./supplierPricing');
+const { isSupplied, isFullyPriced, unpricedLines } = require('../../utils/commercial/boqLineRules');
 
 // Reservia Deal Engine - supplier selection on BOQ lines (pure; no database access).
 //
@@ -116,7 +117,6 @@ function supplierSummary(lines) {
   let materialQty = 0;
   for (const l of all) {
     if (l.materialItemKey && typeof l.qty === 'number') materialQty += l.qty;
-    if (l.unitPrice == null || l.total == null) counts.unpriced += 1;
     const c = l.supplierComparison;
     if (!c) continue;
     if (c.status === 'reference') {
@@ -137,6 +137,8 @@ function supplierSummary(lines) {
     highestTotal += qty * Math.max(c.best.unitPrice, ...valid.map(o => o.unitPrice));
     if (c.status === 'manual') overrideExtra += qty * (c.selected.unitPrice - c.best.unitPrice);
   }
+  // F-03: blank cost, or 0 without a reason. A quantity-0 or "by client" line is never "unpriced".
+  counts.unpriced = unpricedLines(all).length;
   return {
     items: all.length,
     materialLines: all.filter(l => l.materialItemKey).length,
@@ -155,14 +157,14 @@ function supplierSummary(lines) {
     tieCount: counts.ties,
     comparedCount: counts.compared,
     multiOfferCount: counts.multiOffer,
-    fullyPriced: counts.unpriced === 0,
+    fullyPriced: isFullyPriced(all),
   };
 }
 
 /** C20-style blockers from supplier selection: invalid manual choices (one reason per line). */
 function selectionBlockers(lines) {
   return (lines || [])
-    .filter(l => l.supplierComparison && l.supplierComparison.status === 'selection-invalid')
+    .filter(l => isSupplied(l) && l.supplierComparison && l.supplierComparison.status === 'selection-invalid')
     .map(l => `${l.component} (${l.description}): the manually selected supplier is no longer valid - ${l.supplierComparison.selection?.invalidReason || 'choose another supplier or reset to Best Price'}`);
 }
 

@@ -1,5 +1,6 @@
 const { Schema, model } = require('mongoose');
-const { CATEGORIES, SCOPES } = require('../../utils/commercial/constants');
+const { SCOPES } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 // Explicit require (not just the string `ref:` name) - same reasoning as supplierModel.js's own
 // import on this file: whichever caller populates `projectManager` first must never hit Mongoose's
 // MissingSchemaError depending on what else happened to load first.
@@ -21,7 +22,8 @@ const commercialProjectSchema = new Schema(
     // Region Management (18 Dec 2026): the area within the region (e.g. Dahab in South Sinai) - its
     // distance from Cairo decides the transport band. Null on projects created before it existed.
     area: { type: String, trim: true, default: null },
-    category: { type: String, required: true, enum: CATEGORIES },
+    // A category of the settings table (DE-CR-CAT-01 C-02), or an earlier name of one.
+    category: { type: String, required: true, validate: { validator: categoryRegistry.isKnown, message: '"{VALUE}" is not a Deal Engine category.' } },
     subCategory: { type: String, trim: true, default: null },
     currency: { type: String, required: true, default: 'EGP' },
     fxRate: { type: Number, default: null, min: 0 },
@@ -111,6 +113,21 @@ const commercialProjectSchema = new Schema(
     // Prefilled from the lead at handoff - an estimate for the estimator, never a priced figure.
     estimatedValueEgp: { type: Number, min: 0, default: null },
     estimatedKwp: { type: Number, min: 0, default: null },
+    // DE-CR-CAT-01 Rev 03, 5.1 (B-02 to B-04). The size in the category's own unit; estimatedKwp above
+    // stays the PV figure and is never filled for lighting or water heating.
+    estimatedSize: { type: new Schema({ value: { type: Number, min: 0, default: null }, unit: { type: String, default: null } }, { _id: false }), default: undefined },
+    startedBasic: { type: Boolean, default: undefined },
+    oneLineScope: { type: String, trim: true, maxlength: 300, default: undefined },
+    nextStep: { type: String, trim: true, maxlength: 300, default: undefined },
+    nextStepDate: { type: Date, default: undefined },
+    // Absent = decided from the current revision, as on every project created before this field.
+    engineeringStatus: { type: String, enum: ['Not started', 'In progress', 'Complete', 'Not needed'], default: undefined },
+    engineeringStatusReason: { type: String, trim: true, maxlength: 500, default: undefined },
+    engineeringStatusBy: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
+    engineeringStatusByName: { type: String, default: undefined },
+    engineeringStatusAt: { type: Date, default: undefined },
+    // PB-09: the real person-days, crane days and trips of the finished job.
+    jobActuals: { type: Schema.Types.Mixed, default: undefined },
     // Deal Engine C8: the customer's tariff band and voltage level (EgyptERA tariffs differ by both).
     tariffBand: { type: String, trim: true, maxlength: 80, default: null },
     voltageLevel: { type: String, enum: ['LV', 'MV', 'HV', null], default: null },

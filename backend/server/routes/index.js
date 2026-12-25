@@ -152,6 +152,11 @@ const mountRoutes = app => {
   app.use('/api/v1/admin/platform', require('./portal/platformAdminRoute'));
   app.use('/api/v1/audit-log', require('./portal/auditLogRoute'));
 
+  // DE-CR-CAT-01 Rev 03, C-02: the Deal Engine categories are settings; keeps the in-memory copy that
+  // schemas and validators read fresh. A failed refresh keeps the last good copy, never fails a request.
+  app.use(['/api/v1/commercial', '/api/v1/crm'], (req, res, next) => {
+    require('../utils/commercial/categoryRegistry').load().catch(error => console.error('[Commercial] categories not refreshed:', error.message)).then(() => next());
+  });
   // Reservia CRM (Developer Brief) - leads, pipeline, activity timeline (services/crm/leadService.js).
   app.use('/api/v1/crm/leads', require('./crm/leadRoute'));
   app.use('/api/v1/crm/whatsapp', require('./crm/whatsappRoute'));
@@ -195,6 +200,8 @@ const mountRoutes = app => {
   app.use('/api/v1/commercial/dashboard', require('./commercial/dashboardRoute'));
   // QA finding B3 - the Finance-managed pricing configuration (levers + VAT).
   app.use('/api/v1/commercial/pricing-config', require('./commercial/pricingConfigRoute'));
+  app.use('/api/v1/commercial/categories', require('./commercial/categoryRoute'));
+  app.use('/api/v1/commercial/service-rates', require('./commercial/serviceRatesRoute'));
   // Hybrid Sizing and Feasibility Rules (6 Dec 2026 completion) - global configuration.
   app.use('/api/v1/commercial/hybrid-config', require('./commercial/hybridSizingConfigRoute'));
   // QA finding B5 - CRM -> Commercial handoff (staff-session, CRM-access gated; see the route file).

@@ -32,6 +32,24 @@ const boqLineSchema = new Schema(
   { _id: true }
 );
 
+// One line of the Deal Engine BOQ handed over with a Won deal (DE-CR-CAT-01 C-07): every line, manual
+// and service lines included, as text - it needs no catalog product and posts nothing.
+const dealBoqLineSchema = new Schema(
+  {
+    component: { type: String, required: true },
+    description: { type: String, default: null },
+    scopeKey: { type: String, default: null },
+    section: { type: String, default: null },
+    unit: { type: String, default: null },
+    quantity: { type: Number, default: null },
+    unitCost: { type: Number, default: null },
+    totalCost: { type: Number, default: null },
+    // The client does this line: no cost to Reservia.
+    byClient: { type: Boolean, default: false },
+  },
+  { _id: false }
+);
+
 // One line of a Project's Average Cost structure (see docs section "Project - Average Cost").
 // References a real ChartOfAccount document (never just an account name/label) so the relationship
 // is queryable in both directions - see projectModel.js's pre('validate') hook below and
@@ -157,6 +175,9 @@ const projectSchema = new Schema(
     customerPaymentTerms: { type: documentPaymentTermsSchema, default: null },
     // The project's BOQ lines - see boqLineSchema above. Empty for every existing project.
     boqLines: { type: [boqLineSchema], default: [] },
+    // Set only by the Won handover: the deal's category and its full BOQ (see dealBoqLineSchema).
+    category: { type: String, default: null },
+    dealBoqLines: { type: [dealBoqLineSchema], default: undefined },
     averageCost: {
       type: Number,
       default: 0,

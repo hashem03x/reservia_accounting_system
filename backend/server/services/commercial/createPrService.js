@@ -94,7 +94,7 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   const line = revision.boqLines.find(l => l.component === component);
   if (!line) throw new ApiError(`BOQ line "${component}" not found on this revision.`, 404);
-  if (!(line.qty > 0) || !(netLineUnitPrice(line) > 0)) throw new ApiError('This BOQ line has no priced quantity to procure.', 400);
+  if (line.byClient || !(line.qty > 0) || !(netLineUnitPrice(line) > 0)) throw new ApiError('This BOQ line has no priced quantity to procure.', 400);
 
   const project = await CommercialProject.findById(revision.project).select('erpProject dealNumber');
   if (!project) throw new ApiError('Deal Engine project not found.', 404);

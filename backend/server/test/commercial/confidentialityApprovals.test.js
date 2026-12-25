@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 const XLSX = require('xlsx');
 
 // Deal Engine (26 Nov 2026):
@@ -130,7 +131,10 @@ async function deal(t, input = INPUT, extra = {}) {
   assert.equal(p.status, 201, JSON.stringify(p.body));
   const r = await api('POST', `/api/v1/commercial/revisions/project/${p.body.data.project._id}`, { user: t.tech, body: { engineeringInput: input } });
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  return { project: p.body.data.project, revision: r.body.data };
+  await priceAllLines(api, t.md, r.body.data._id);
+  // still the Technical Engineer's view, as the tests below expect
+  const view = await api('GET', `/api/v1/commercial/revisions/${r.body.data._id}`, { user: t.tech });
+  return { project: p.body.data.project, revision: view.body.data };
 }
 
 // --- money detection on raw API responses ------------------------------------------------------

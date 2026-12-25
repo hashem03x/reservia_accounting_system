@@ -12,13 +12,18 @@ const { getNextProjectCode } = require('../../services/commercial/projectCodeSer
 const revisionService = require('../../services/commercial/revisionService');
 const { ensureDealIdentifiers } = require('../../services/commercial/dealNumberService');
 const { waitingOn } = require('../../services/commercial/approvalService');
-const { CATEGORIES, SCOPES } = require('../../utils/commercial/constants');
+const { SCOPES } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { BOQ_UNITS } = require('../../services/commercial/boqManualLines');
+const { hasOpenItems } = require('../../services/commercial/proposalScopes');
+const { approvalBlockedByLines } = require('../../services/commercial/approvalService');
+const { syncLeadCategoryFromProject } = require('../../services/crm/commercialHandoffService');
 const { resolveProjectRegion, resolveProjectArea, locate, LEGACY_REGIONS, EGYPT_REGIONS, RATES_MATRIX_COUNTRIES, COMMERCIAL_COUNTRIES, canonicalCountry } = require('../../utils/commercial/regions');
 const pricingConfigService = require('../../services/commercial/pricingConfigService');
 const dealEngineSettings = require('../../services/commercial/dealEngineSettings');
 const { repriceAfterSiteChange } = require('../../services/commercial/projectSiteService');
 const sharedCustomers = require('../../services/customer/sharedCustomerService');
-const { shapeProjectForRole, shapeRevisionForRole, assertCanIssueProposal } = require('../../utils/commercial/dealEnginePermissions');
+const { shapeProjectForRole, shapeRevisionForRole, assertCanIssueProposal, canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
 const { assertSelectableProjectManager } = require('../../services/project/projectManagerService');
 const { syncProjectManagerToErp } = require('../../services/commercial/projectService');
 const ProjectManager = require('../../models/project/projectManagerModel');
@@ -31,7 +36,7 @@ const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map
 // Fields a project edit may change (QA B1: "Name, customer, country, region and scope"), plus the
 // optional header details the New Project form also sets. Identifiers, rollups, CRM linkage and
 // outcome are never writable through this endpoint.
-const EDITABLE_FIELDS = ['name', 'customer', 'country', 'region', 'area', 'category', 'subCategory', 'scope', 'currency', 'fxRate', 'designerUser', 'tariffBand', 'voltageLevel', 'projectManager'];
+const EDITABLE_FIELDS = ['oneLineScope', 'nextStep', 'nextStepDate', 'name', 'customer', 'country', 'region', 'area', 'category', 'subCategory', 'scope', 'currency', 'fxRate', 'designerUser', 'tariffBand', 'voltageLevel', 'projectManager'];
 // A change to any of these alters the figures of the current revision (rates, VAT, engine).
 const RECALC_FIELDS = ['country', 'region', 'area', 'category'];
 // Region Management (18 Dec 2026): the fields whose change is a site (pricing-impacting) change.
@@ -71,8 +76,27 @@ async function validateHeader(body, { existing = null } = {}) {
     }
   }
   if (creating || has('category')) {
-    if (!CATEGORIES.includes(body.category)) errors.push(`Category must be one of: ${CATEGORIES.join(', ')}.`);
-    else values.category = body.category;
+    await categoryRegistry.load();
+    const wanted = categoryRegistry.get(body.category);
+    // C-01: an earlier name of the stored category ("Street Lighting") is not a change.
+    const same = !!existing && !!wanted && categoryRegistry.canonical(existing.category) === wanted.name;
+    if (!wanted || (!same && wanted.active === false)) errors.push(`Category must be one of: ${categoryRegistry.names({ activeOnly: true }).join(', ')}.`);
+    else if (!same) values.category = wanted.name;
+  }
+  for (const [field, max] of [['oneLineScope', 300], ['nextStep', 300]]) {
+    if (has(field)) values[field] = String(body[field] ?? '').trim().slice(0, max) || undefined;
+  }
+  if (has('nextStepDate')) {
+    const date = body.nextStepDate ? new Date(body.nextStepDate) : null;
+    if (date && Number.isNaN(date.getTime())) errors.push('The next step date is not valid.');
+    else values.nextStepDate = date || undefined;
+  }
+  // The owner may sign Stage 1 on their deals, so it is chosen at creation only, never through an edit.
+  if (creating && body.owner) {
+    const id = body.owner?._id || body.owner;
+    const owner = mongoose.isValidObjectId(id) ? await User.findOne({ _id: id, isDeleted: { $ne: true }, systemMemberships: { $elemMatch: { system: 'COMMERCIAL', isActive: true } } }).select('_id').lean() : null;
+    if (!owner) errors.push('The owner must be an active Deal Engine user.');
+    else values.owner = owner._id;
   }
   if (creating || has('country')) {
     const raw = String(body.country ?? '').trim();
@@ -150,11 +174,13 @@ async function validateHeader(body, { existing = null } = {}) {
 exports.listProjects = asyncHandler(async (req, res) => {
   // ?archived=true: the Archived projects view (read-only for everyone; archive/restore/delete are MD-only).
   const filter = { archived: req.query.archived === 'true' };
-  if (req.query.category) filter.category = req.query.category;
+  await categoryRegistry.load();
+  const { category, ...query_ } = req.query;
+  if (category) filter.category = { $in: categoryRegistry.namesFor(String(category)) };
   if (req.query.outcome) filter.outcome = req.query.outcome;
   // Performance: count and page query are independent - run together (one round trip, not two).
   const mongooseQuery = CommercialProject.find(filter);
-  const { mongooseQuery: query } = new ApiFeatures(mongooseQuery, req.query).paginate(0).sort().filter(filter).limitFields();
+  const { mongooseQuery: query } = new ApiFeatures(mongooseQuery, query_).paginate(0).sort().filter(filter).limitFields();
   const [countDocuments, projects] = await Promise.all([CommercialProject.countDocuments(filter), query]);
   const paginationResult = ApiFeatures.paginationResultFor(req.query, countDocuments);
   const data = projects.map(p => shapeProjectForRole(p.toObject(), req.commercialRoles));
@@ -199,10 +225,34 @@ exports.getProject = asyncHandler(async (req, res, next) => {
   if (!project) return next(new ApiError('Deal Engine project not found.', 404));
   const data = project.toObject();
   if (data.currentRevision) data.currentRevision.waitingOn = waitingOn(project.currentRevision);
+  await categoryRegistry.load();
+  const { scopes } = await pricingConfigService.getEffectiveConfig(project._id);
+  // 5.2: the approval panel flags typed lines above this with no quote file. A limit, not a cost.
+  data.state = { ...projectState(data, project.currentRevision), quoteFileAboveEgp: scopes.shared.quoteFileAboveEgp };
   // Developer Note Rev 01, L5: the lead's estimate next to the design kWp, flagged above a 30% gap.
   data.capacityCheck = await capacityCheckFor(project, project.currentRevision);
   res.status(200).json(apiResponse('Project retrieved successfully', true, shapeProjectForRole(data, req.commercialRoles)));
 });
+
+const hasBoqLines = revision => !!revision && [revision, ...(revision.options || [])].some(r => r?.boqLines?.length || r?.manualLines?.length);
+
+/** Section 5 of the change request: where the project stands, derived from its current revision. */
+function projectState(data, revision) {
+  const basic = revision ? revision.engineeringMode === 'basic' : !!data.startedBasic;
+  // B-15: open completion items show "In progress" over a stored "Complete" (which stays stored).
+  const options = revision ? getRevisionOptions(revision) : [];
+  const open = data.engineeringStatus !== 'Not needed' && (options.length ? options : revision ? [revision] : []).some(hasOpenItems);
+  const engineeringStatus = (open ? 'In progress' : data.engineeringStatus)
+    || (!revision || basic ? 'Not started' : revision.status === 'Draft' ? 'In progress' : 'Complete');
+  const blocked = revision?.boqLines?.length ? approvalBlockedByLines(revision) : null;
+  const signed = !!revision && (['stage1', 'stage2', 'md'].some(k => revision[k]?.status === 'Approved') || (revision.stage2?.signatures || []).some(s => s.status === 'Approved'));
+  const stage = revision?.releaseStatus === 'APPROVED FOR ISSUE' ? 'Released'
+    : signed ? 'Approval'
+      : !revision?.boqLines?.length ? (!revision || basic ? 'Basic' : 'BOQ in progress')
+        : blocked || revision.status === 'Draft' ? 'BOQ in progress' : 'Ready for pricing';
+  const size = data.estimatedSize?.value != null ? data.estimatedSize : data.estimatedKwp != null ? { value: data.estimatedKwp, unit: 'kWp' } : null;
+  return { basic, engineeringStatus, stage, sizeText: size ? `${size.value} ${size.unit || ''}`.trim() : null, categoryLocked: hasBoqLines(revision), notReady: blocked ? [blocked] : [] };
+}
 
 /** Creates the project header (validated) with its deal identifiers and, if engineeringInput is supplied, its first revision. */
 // 1 Dec 2026: a project created from the Deal Engine also creates its CRM lead (or links the customer's
@@ -210,10 +260,25 @@ exports.getProject = asyncHandler(async (req, res, next) => {
 // the server (the button is hidden too). See services/commercial/dealEngineLeadService.js.
 exports.createProject = asyncHandler(async (req, res, next) => {
   dealEngineLeadService.assertCanCreate(req.commercialRoles);
-  const { engineeringInput, crmLead, requestId, ...body } = req.body;
+  const { engineeringInput, crmLead, requestId, startMode, estimatedSize, estimatedValueEgp, ...body } = req.body;
+  const basic = startMode === 'basic';
+  if (basic && !body.country) body.country = 'Egypt';
   const { values, errors } = await validateHeader(body);
-  const crm = dealEngineLeadService.validateCrmInput(crmLead);
+  await categoryRegistry.load();
+  const category = categoryRegistry.get(values.category);
+  const sent = estimatedSize ?? crmLead?.estimatedSize ?? (!category || category.isPv ? crmLead?.estimatedKwp : undefined);
+  const size = sent && typeof sent === 'object' ? sent.value : sent;
+  const crm = dealEngineLeadService.validateCrmInput({ ...crmLead, estimatedSize: size, estimatedValueEgp: crmLead?.estimatedValueEgp ?? estimatedValueEgp }, { category: values.category, startMode, estimatedSize: size });
+  if (basic) {
+    // B-02: the basic start's mandatory fields.
+    if (!values.region) errors.push('Choose the region.');
+    if (!values.oneLineScope) errors.push('Describe the scope in one line.');
+    if (!body.owner) errors.push('Choose who owns the project.');
+    values.startedBasic = true;
+  }
   if (errors.length || crm.errors.length) return next(new ApiError([...errors, ...crm.errors].join(' '), 400));
+  if (crm.values.size !== undefined) values.estimatedSize = { value: crm.values.size, unit: !category || category.isPv ? 'kWp' : category.sizeUnit };
+  values.estimatedValueEgp = crm.values.estimatedValueEgp;
 
   const { project, lead, mode, duplicate } = await dealEngineLeadService.createProjectWithLead({ header: values, crm: crm.values, user: req.user, roles: req.commercialRoles, requestId });
   const crmInfo = lead ? { _id: lead._id, refCode: lead.refCode, stage: lead.stage, mode } : null;
@@ -222,7 +287,7 @@ exports.createProject = asyncHandler(async (req, res, next) => {
     return res.status(200).json(apiResponse(`This project was already created (${what}) - nothing new was created.`, true, { project: shapeProjectForRole(project, req.commercialRoles), crmLead: crmInfo, duplicate: true }));
   }
 
-  if (engineeringInput) {
+  if (engineeringInput && !basic) {
     const revision = await revisionService.createRevision(project._id, engineeringInput, { userId: req.user._id });
     return res.status(201).json(apiResponse(`Project and first revision created successfully; ${what}.`, true, { project: shapeProjectForRole(project, req.commercialRoles), revision: shapeRevisionForRole(revision, req.commercialRoles), crmLead: crmInfo }));
   }
@@ -245,8 +310,10 @@ exports.updateProject = asyncHandler(async (req, res, next) => {
   const { values, errors } = await validateHeader(body, { existing: project });
   if (errors.length) return next(new ApiError(errors.join(' '), 400));
 
-  if (values.category && values.category !== project.category && project.currentRevision) {
-    return next(new ApiError('The category cannot change once a revision exists - the engineering inputs belong to the original category. Duplicate the project into the new category instead.', 400));
+  // C-03 / C-06: the category can change until the current revision has its first BOQ line.
+  if (values.category && project.currentRevision) {
+    const current = await CommercialRevision.findById(project.currentRevision).lean();
+    if (hasBoqLines(current)) return next(new ApiError('The category cannot change once the project has BOQ lines. Duplicate the project into the new category instead.', 400));
   }
 
   const changes = [];
@@ -262,6 +329,15 @@ exports.updateProject = asyncHandler(async (req, res, next) => {
   if (!changes.length && !identifiersAdded) return res.status(200).json(apiResponse('No changes.', true, shapeProjectForRole(project, req.commercialRoles)));
 
   for (const { field, to } of changes) project[field] = to;
+  const categoryChanged = changes.some(c => c.field === 'category');
+  if (categoryChanged) {
+    const def = categoryRegistry.get(project.category);
+    const unit = def.isPv ? 'kWp' : def.sizeUnit;
+    // A size in another unit means nothing in the new category.
+    if (project.estimatedSize?.unit && project.estimatedSize.unit !== unit) project.estimatedSize = undefined;
+    if (!def.isPv) project.estimatedKwp = null;
+    if (project.currentRevision) await CommercialRevision.updateOne({ _id: project.currentRevision }, { $set: { engineeringInput: {}, engineeringResult: {}, extraScopes: [], removedLines: [], lineEdits: [], engineeringWarnings: [] } });
+  }
   const needsRecalc = changes.some(c => RECALC_FIELDS.includes(c.field));
   let invalidated = null;
   if (needsRecalc && project.currentRevision) {
@@ -280,6 +356,7 @@ exports.updateProject = asyncHandler(async (req, res, next) => {
     historyIndex = project.editHistory.length - 1;
   }
   await project.save();
+  if (categoryChanged) await syncLeadCategoryFromProject(project, { userId: req.user._id });
   // Region Management (18 Dec 2026): reprice the current revision (every option) for the new site
   // straight away, and record the before/after figures on the same history entry.
   let repricing = null;
@@ -305,12 +382,16 @@ exports.duplicateProject = asyncHandler(async (req, res, next) => {
   const project = new CommercialProject({
     projectCode, name: `${source.name} (copy)`, customer: source.customer, country: source.country, region: source.region, area: source.area || null,
     category: source.category, subCategory: source.subCategory, currency: source.currency, fxRate: source.fxRate, scope: source.scope,
+    estimatedSize: source.estimatedSize, startedBasic: source.startedBasic, oneLineScope: source.oneLineScope,
     createdBy: req.user._id,
   });
   await ensureDealIdentifiers(project);
   await project.save();
   if (source.currentRevision) {
-    const revision = await revisionService.createRevision(project._id, source.currentRevision.engineeringInput, { userId: req.user._id });
+    const from = source.currentRevision.toObject();
+    const revision = await revisionService.createRevision(project._id, from.engineeringInput, {
+      userId: req.user._id, engineeringMode: from.engineeringMode || undefined, manualLines: from.manualLines, removedLines: from.removedLines, lineEdits: from.lineEdits, extraScopes: from.extraScopes,
+    });
     return res.status(201).json(apiResponse('Project duplicated successfully', true, { project: shapeProjectForRole(project, req.commercialRoles), revision: shapeRevisionForRole(revision, req.commercialRoles) }));
   }
   res.status(201).json(apiResponse('Project duplicated successfully', true, { project: shapeProjectForRole(project, req.commercialRoles) }));
@@ -387,8 +468,11 @@ exports.getFormOptions = asyncHandler(async (req, res) => {
   // region table (utils/commercial/regions.js + the MD's Pricing Config areas) - no yields or rates.
   const settings = await engineSettingsFor(null);
   const regionDetails = dealEngineSettings.regionTable(settings).map(r => ({ region: r.region, transportBasis: r.transportBasis, bands: r.bands, areas: r.areas.map(a => ({ name: a.name, distanceKm: a.distanceKm, band: a.band })) }));
+  await categoryRegistry.load();
+  const margins = canSeePricing(req.commercialRoles);
+  const categoryDetails = categoryRegistry.list({ activeOnly: true }).map(({ targetGpPct, gpFloorPct, ...c }) => ({ ...c, ...(margins ? { targetGpPct, gpFloorPct } : {}), sections: categoryRegistry.sectionsFor(c.name) }));
   res.status(200).json(apiResponse('Form options', true, {
-    categories: CATEGORIES, scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionDetails, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES,
+    categoryDetails, boqUnits: BOQ_UNITS, categories: categoryRegistry.names({ activeOnly: true }), scopes: SCOPES, regionsByCountry: { Egypt: EGYPT_REGIONS }, regionDetails, regionRequiredCountries: RATES_MATRIX_COUNTRIES, countries: COMMERCIAL_COUNTRIES,
     // The CRM lead created with a new project (MD / BDM only): its channel, source and governorate lists.
     canCreateProject: dealEngineLeadService.canCreateWithLead(req.commercialRoles),
     crmLead: { channels: dealEngineLeadService.MANUAL_CHANNELS, sources: CRM_SOURCES, governorates: CRM_GOVERNORATES },

@@ -14,10 +14,12 @@ const { linePriceFields } = require('./supplierPricing');
 const { applySupplierSelections } = require('./boqSupplierSelection');
 const { priceAcrossEquivalents } = require('./equivalentPricing');
 const ratesMatrix = require('./ratesMatrix');
-const { usesRatesMatrix, canonicalCountry } = require('../../utils/commercial/regions');
+const { usesRatesMatrix, canonicalCountry, locate } = require('../../utils/commercial/regions');
+const { scopeSettings } = require('../../utils/commercial/scopeDefaults');
 const siteRates = require('./siteRates');
 const pricingService = require('./commercialPricingService');
 const { applyManualAndPickedLines } = require('./boqManualLines');
+const scopeEngine = require('./scopeEngine');
 const hybridSizing = require('./hybridSizingEngine');
 const hybridSizingConfig = require('./hybridSizingConfigService');
 
@@ -1038,29 +1040,83 @@ async function runHybrid({ engineeringInput = {}, manualOverrides, country = 'Eg
   };
 }
 
-async function buildBoq({ category, engineeringInput, country: rawCountry, region, area = null, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [], projectId = null }) {
+const scopeOf = l => l.scopeKey || 'main';
+const sameLine = (entry, line) => entry.component === line.component && (entry.scopeKey || 'main') === scopeOf(line);
+
+/** F-02: lines the user removed stay removed, and a scale-down stays, through every calculation. */
+function applyLineChoices(lines, removedLines = [], lineEdits = []) {
+  if (!removedLines.length && !lineEdits.length) return lines;
+  // A locked line (WB-40) leaves only through the locked-line action, which records it as locked.
+  return lines.filter(l => !removedLines.some(r => sameLine(r, l) && (!l.locked || r.locked))).map(line => {
+    const edit = lineEdits.find(e => sameLine(e, line));
+    if (!edit) return line;
+    const out = { ...line };
+    for (const k of ['customerDescription', 'internalNote', 'zeroCostReason']) if (edit[k]) out[k] = edit[k];
+    if (edit.showToCustomer === false) out.showToCustomer = false;
+    if (edit.byClient === true) Object.assign(out, { byClient: true, unitPrice: 0, total: 0, flag: null });
+    else {
+      if (edit.byClient === false) delete out.byClient;
+      if (edit.zeroCostReason && out.source !== 'override') Object.assign(out, { unitPrice: 0, total: 0, flag: null });
+    }
+    return out;
+  });
+}
+
+async function buildBoq({ category, engineeringInput, country: rawCountry, region, area = null, manualOverrides = {}, engineSettings = null, supplierSelections = new Map(), manualLines = [], itemPicks = [], projectId = null, engineeringMode = null, scopes = null, extraScopes = [], removedLines = [], lineEdits = [] }) {
   // One spelling for every engine (onGridEngine compares to 'Egypt'): a project stored as "egypt" before
   // the country fix is priced exactly like an "Egypt" one.
   const country = canonicalCountry(rawCountry) || rawCountry;
+  const project = { country, region, area };
+  const engineContext = { project, scopes: scopes || scopeSettings(null), areaSettings: engineSettings };
   // Supplier selection (boqSupplierSelection.js), once for every category: a manual supplier choice
   // re-prices its line from that supplier's offer (under any typed override), then the BOQ total is
   // the sum of the lines as before.
   // A4 (D-5): AUTO lines of simple rated items take the lowest valid supplier price among every
   // Price Book item meeting the same requirement (equivalentPricing.js), before manual choices apply.
   const withSelections = async built => {
+    const taken = new Set(built.lines.map(l => l.component));
+    const extras = [];
+    const extraLines = [];
+    const warnings = [...(built.warnings || [])];
+    const oms = built.om ? [{ scopeKey: 'main', om: built.om }] : [];
+    for (const scope of extraScopes) {
+      // eslint-disable-next-line no-await-in-loop
+      const s = await scopeEngine.buildScope(scope.category, scope.engineeringInput, { ...engineContext, combinedWithPv: true, scopeKey: scope.key });
+      const named = s.lines.map(l => (taken.has(l.component) ? { ...l, component: `${l.component} (${scopeEngine.SCOPE_WORDS[scope.key]})` } : l));
+      named.forEach(l => taken.add(l.component));
+      extraLines.push(...applyManualOverrides(named, manualOverrides));
+      extras.push({ key: scope.key, category: scope.category, engineeringInput: scope.engineeringInput, engineeringResult: resultWithOpenItems(s) });
+      warnings.push(...s.warnings);
+      if (s.om) oms.push({ scopeKey: scope.key, om: s.om });
+    }
+    const chosen = applyLineChoices([...built.lines, ...extraLines], removedLines, lineEdits);
     // 1 Dec 2026: BOQ-tab lines and picked items are rebuilt into the BOQ on every calculation (boqManualLines.js).
-    const withManual = await applyManualAndPickedLines(built.lines, { manualLines, itemPicks });
-    const lines = applySupplierSelections(await priceAcrossEquivalents(withManual, supplierSelections), supplierSelections);
-    return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0) };
+    const needsRates = manualLines.some(m => m.rateKey && typeof m.unitPrice !== 'number');
+    const rates = needsRates ? await scopeEngine.ratesFor(project, ratesSite(project, engineSettings)) : null;
+    const withManual = await applyManualAndPickedLines(chosen, { manualLines, itemPicks, rates });
+    const lines = scopeEngine.applyContingency(applySupplierSelections(await priceAcrossEquivalents(withManual, supplierSelections), supplierSelections));
+    return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0), extraScopes: extras, warnings, oms };
   };
+  // B-05: a basic-mode BOQ is the typed lines only - no engine runs and nothing is sized.
+  if (engineeringMode === 'basic') return withSelections({ engineeringResult: {}, lines: [], kWp: null });
   if (category === 'On-Grid C&I' || category === 'Utility Scale') return withSelections(await runOnGridOrUtility({ category, engineeringInput, country, region, area, manualOverrides, engineSettings }));
   if (category === 'Off-Grid') return withSelections(await runOffGrid({ engineeringInput, manualOverrides, country, region, area, engineSettings }));
   if (category === 'Agriculture Pumping') return withSelections(await runAgriculturePumping({ engineeringInput, manualOverrides }));
   if (category === 'Hybrid') return withSelections(await runHybrid({ engineeringInput, manualOverrides, country, region, area, engineSettings, projectId }));
-  // Street Lighting / Solar Water Heating: no complete engineering source in any of the three
-  // workbooks (see the implementation plan) - flagged rather than faked.
-  throw new ApiError(`Category "${category}" has no complete engineering/BOQ model yet - its source workbooks only have placeholder Price Book entries, not a sizing formula. Enter BOQ lines manually.`, 400);
+  if (scopeEngine.engineFor(category)) {
+    const s = await scopeEngine.buildScope(category, engineeringInput, engineContext);
+    return withSelections({ engineeringResult: resultWithOpenItems(s), lines: applyManualOverrides(s.lines, manualOverrides), kWp: null, warnings: s.warnings, om: s.om });
+  }
+  throw new ApiError(`Category "${category}" has no engineering calculation - price it with BOQ lines.`, 400);
 }
+
+// B-15: what still stops "Complete" is kept with the result, so reading a project never re-runs an engine.
+function resultWithOpenItems({ result, errors }) {
+  const openItems = errors.filter(e => e.completionOnly).map(({ field, message }) => ({ field, message }));
+  return openItems.length ? { ...result, openItems } : result;
+}
+
+const ratesSite = (project, settings) => locate(project.region, project.area || null, settings);
 
 /**
  * Prices a BOQ with an explicit set of levers (the caller - revisionService.js - resolves them from
@@ -1084,7 +1140,8 @@ function priceBoq({ boqTotal, kWp, vatPct, levers = {}, discountAuthorityPct = n
  */
 async function verifyAcCableSizing(revision, project) {
   const category = project && project.category;
-  if (!(category === 'On-Grid C&I' || category === 'Utility Scale')) return { applicable: false, ok: true, problems: [] };
+  // B-18: a basic-mode BOQ is typed by hand - there is no calculated feeder to verify.
+  if (revision.engineeringMode === 'basic' || !(category === 'On-Grid C&I' || category === 'Utility Scale')) return { applicable: false, ok: true, problems: [] };
   const er = revision.engineeringResult || {};
   const ei = revision.engineeringInput || {};
   const ac = er.acCable;

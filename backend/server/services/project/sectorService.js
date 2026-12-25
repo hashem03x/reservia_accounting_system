@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Sector = require('../../models/project/sectorModel');
 const ApiError = require('../../utils/apiError');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 
 const { SECTOR_NAME_COLLATION } = Sector;
 
@@ -148,6 +149,20 @@ async function resolveProjectSector(value, { currentValue = null, session } = {}
   return sector.name;
 }
 
+/**
+ * The ERP sector of a Deal Engine category (DE-CR-CAT-01): a Sector under the category's current or an
+ * earlier name ("Solar Lighting" / "Street Lighting") matches. With none, the usual refusal names the category.
+ */
+async function resolveCategorySector(category, { session } = {}) {
+  await categoryRegistry.load();
+  for (const name of [category, ...categoryRegistry.namesFor(category)]) {
+    // eslint-disable-next-line no-await-in-loop
+    const sector = await findSectorByName(name, session);
+    if (sector?.isActive) return sector.name;
+  }
+  return resolveProjectSector(category, { session });
+}
+
 module.exports = {
   listSectors,
   getSector,
@@ -155,6 +170,7 @@ module.exports = {
   updateSector,
   deleteSector,
   resolveProjectSector,
+  resolveCategorySector,
   findSectorByName,
   countProjectsUsingSector,
 };

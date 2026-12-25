@@ -21,8 +21,37 @@ const revisionOptions = require('../../services/commercial/revisionOptions');
 // Off-Grid's appliance list vs. Agriculture Pumping's irrigation/tree rows) - each
 // services/commercial/*Engine.js function defines and validates its own input/output shape; this
 // schema does not re-describe it.
+
+// DE-CR-CAT-01 Rev 03 (5.2, F-02 to F-07, LB-38, WB-40): what a BOQ line carries beyond quantity and
+// price. Shared by calculated lines and by the manual lines they are rebuilt from. Every field is
+// optional and absent on earlier revisions; utils/commercial/boqLineRules.js is the one place that
+// reads them to decide "priced", "blocks release" and "printed for the customer".
+const LINE_DETAIL_FIELDS = {
+  section: { type: String, default: undefined }, // a section key of the category (categoryRegistry.sectionsFor)
+  customerDescription: { type: String, trim: true, maxlength: 300, default: undefined }, // the only text that prints
+  internalNote: { type: String, trim: true, maxlength: 1000, default: undefined }, // never on a customer copy
+  brandModel: { type: String, trim: true, maxlength: 160, default: undefined },
+  zeroCostReason: { type: String, trim: true, maxlength: 300, default: undefined },
+  showToCustomer: { type: Boolean, default: undefined }, // absent = shown
+  byClient: { type: Boolean, default: undefined }, // LI-42 / WI-42: zero cost, printed as an exclusion
+  // 'main' (absent) or the extra scope the line belongs to in a combined project (C-04).
+  scopeKey: { type: String, enum: ['main', 'lighting', 'water_heating'], default: undefined },
+  templateCode: { type: String, default: undefined }, // 'LB-13', 'WB-08'
+  locked: { type: Boolean, default: undefined }, // WB-40: zero only with an engineer's reason
+  rateKey: { type: String, default: undefined }, // priced from the service rates (6.1)
+  vatBasis: { type: String, enum: ['excl', 'incl', 'not_stated'], default: undefined },
+  typedUnitCost: { type: Number, min: 0, default: undefined }, // as typed; unitPrice is always ex-VAT
+  supplierNameTyped: { type: String, trim: true, maxlength: 160, default: undefined },
+  ownWork: { type: Boolean, default: undefined }, // "Reservia own work" instead of a supplier
+  quoteDate: { type: Date, default: undefined },
+  quoteValidUntil: { type: Date, default: undefined },
+  quoteFile: { type: Schema.Types.Mixed, default: undefined }, // { attachmentId, name }
+  sortOrder: { type: Number, default: undefined },
+};
+
 const boqLineSchema = new Schema(
   {
+    ...LINE_DETAIL_FIELDS,
     lineNo: { type: Schema.Types.Mixed, required: true }, // number, or "15.1" style for Utility-Scale adders
     component: { type: String, required: true },
     description: { type: String, default: '' },
@@ -141,6 +170,7 @@ const boqLineSchema = new Schema(
 // optionSchema below without redeclaring the same fields; no change to its shape or behavior.
 const manualLineSchema = new Schema(
   {
+    ...LINE_DETAIL_FIELDS,
     component: { type: String, required: true, trim: true, maxlength: 120 },
     description: { type: String, trim: true, maxlength: 300, default: '' },
     costGroup: { type: String, trim: true, maxlength: 60, default: null },
@@ -175,6 +205,26 @@ const itemPickSchema = new Schema(
 // have its own fully independent copy without hand-duplicating ~35 fields. The legacy top-level
 // `pricing`/`pricingConfigApplied` fields are left exactly as they were (inline literals, untouched)
 // so no existing revision's stored shape or Mongoose subdocument `_id` behavior changes.
+// DE-CR-CAT-01 Rev 03: what a revision (and each of its options) holds beyond the PV calculation.
+const SCOPE_FIELDS = {
+  // 'basic' = priced without an engineering calculation (section 5). Absent = engineered, as before.
+  engineeringMode: { type: String, enum: ['engineered', 'basic', null], default: undefined },
+  // F-02: generated lines the user removed ({ component, templateCode, scopeKey, by, byName, at, reason }).
+  // Recalculating leaves them out; bringing one back is an explicit action.
+  removedLines: { type: [Schema.Types.Mixed], default: undefined },
+  // Scale-down of a generated line to "by client" / a reasoned zero, kept through recalculation:
+  // { component, byClient, zeroCostReason, showToCustomer, customerDescription, internalNote, by, byName, at }.
+  lineEdits: { type: [Schema.Types.Mixed], default: undefined },
+  // C-04: scopes added to a PV project: { key, category, engineeringInput, engineeringResult }.
+  extraScopes: { type: [Schema.Types.Mixed], default: undefined },
+  // One subtotal per scope: { key, category, cogs, netExclVat, vatAmt, grossInclVat, grossProfit, grossProfitPct }.
+  scopeTotals: { type: [Schema.Types.Mixed], default: undefined },
+  // { code, message, scopeKey, reason, reasonBy, reasonByName, reasonAt } - B-14.
+  engineeringWarnings: { type: [Schema.Types.Mixed], default: undefined },
+  // 3.7 / 4.8: the yearly O&M built from visits, labour, transport and reserves (never from kWp).
+  omBuild: { type: Schema.Types.Mixed, default: undefined },
+};
+
 const optionPricingSchema = new Schema(
   {
     pricingMethod: { type: String, enum: ['pool', 'gp', null], default: null },
@@ -273,6 +323,7 @@ const optionSchema = new Schema(
     paymentTermsOverride: { type: Schema.Types.Mixed, default: null },
     // Developer Note Rev 01, M4: the option's "O&M (annual service)" section choice (services/commercial/omSection.js).
     omSection: { type: Schema.Types.Mixed, default: null },
+    ...SCOPE_FIELDS,
   },
   { _id: false }
 );
@@ -459,6 +510,7 @@ const commercialRevisionSchema = new Schema(
     dieselComparison: { type: Schema.Types.Mixed, default: null },
     // Developer Note Rev 01, M4: the BOQ's O&M section choice (a legacy / single-option revision, and the mirror of the viewed option).
     omSection: { type: Schema.Types.Mixed, default: null },
+    ...SCOPE_FIELDS,
 
     stage1: { type: approvalStageSchema, default: () => ({}) },
     stage2: { type: approvalStageSchema, default: () => ({}) },

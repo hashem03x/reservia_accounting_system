@@ -2,6 +2,7 @@ const asyncHandler = require('express-async-handler');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const apiResponse = require('../../utils/apiResponse');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const { canSeePricing, canSeeCosts, assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 
 // Reservia Commercial dashboard - every KPI here is computed from persisted CommercialProject/
@@ -10,6 +11,7 @@ const { canSeePricing, canSeeCosts, assertCanAccessEnginePage } = require('../..
 exports.getDashboard = asyncHandler(async (req, res) => {
   // 30 Nov 2026 (Part B3): the Deal Engine dashboard is hidden from Sales and the Marketing Coordinator.
   assertCanAccessEnginePage(req.commercialRoles, 'dashboard', 'view');
+  await categoryRegistry.load();
   // The money KPIs cover the same active portfolio as the counts: an archived project (and the
   // orphan revisions of a permanently deleted one) leaves the Estimated Project Value, the material
   // cost, the gross profit and the average margin (3 Dec 2026). Performance: the active project ids
@@ -24,18 +26,20 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     CommercialProject.find({ archived: false }).sort({ createdAt: -1 }).limit(10).select('projectCode name category createdAt updatedAt'),
     // DE-CR-OPT-01 (14 Dec 2026): outcome/selectedOptionKey needed per project for the money KPIs
     // (which option's figures count) and the new win-share metrics below.
-    CommercialProject.find({ archived: false }).select('_id outcome selectedOptionKey').lean(),
+    CommercialProject.find({ archived: false }).select('_id outcome selectedOptionKey category estimatedKwp').lean(),
   ]);
   const activeProjectIds = activeProjects.map(p => p._id);
   const projectById = new Map(activeProjects.map(p => [String(p._id), p]));
 
-  const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal options optionSetActive');
+  const currentRevisions = await CommercialRevision.find({ isCurrent: true, project: { $in: activeProjectIds } }).select('project pricing boqTotal options optionSetActive scopeTotals engineeringInput engineeringResult boqLines.component boqLines.qty boqLines.unitCapacityKwh');
   // Gross profit = net price - COGS (commercialPricingService.js#withGrossProfit), also for revisions
   // priced before the definition changed.
   // eslint-disable-next-line global-require
   const { withGrossProfit } = require('../../services/commercial/commercialPricingService');
   // eslint-disable-next-line global-require
-  const { getOptions, getOption, recommendedOption } = require('../../services/commercial/revisionOptions');
+  const { getOptions, getOption } = require('../../services/commercial/revisionOptions');
+  // eslint-disable-next-line global-require
+  const { countedOption, summarize } = require('../../services/commercial/categoryBreakdown');
 
   // DE-CR-OPT-01: for a multi-option deal, the money KPIs use the SELECTED option once Won, else
   // the RECOMMENDED option (there is no other single "the" figure for a deal still offering 3
@@ -58,7 +62,7 @@ exports.getDashboard = asyncHandler(async (req, res) => {
           else nonRecommendedWins += 1;
         }
       }
-      const chosen = proj?.outcome === 'Won' && proj.selectedOptionKey ? getOption(r, proj.selectedOptionKey) : recommendedOption(r);
+      const chosen = countedOption(proj, r);
       const p = withGrossProfit(chosen?.pricing) || {};
       acc.estimatedProjectValue += p.grossInclVat || 0;
       acc.estimatedMaterialCost += chosen?.boqTotal || 0;
@@ -68,6 +72,16 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     },
     { estimatedProjectValue: 0, estimatedMaterialCost: 0, expectedGrossProfit: 0, marginSum: 0, marginCount: 0 }
   );
+  const revisionByProject = new Map(currentRevisions.map(r => [String(r.project), r]));
+  const categories = summarize(
+    activeProjects.map(project => {
+      const revision = revisionByProject.get(String(project._id));
+      return { project, option: revision ? countedOption(project, revision) : null };
+    })
+  );
+  // A category stored under an earlier name counts with today's name.
+  const counts = new Map();
+  for (const c of byCategory) counts.set(categoryRegistry.canonical(c._id), (counts.get(categoryRegistry.canonical(c._id)) || 0) + c.count);
   const mostSelectedOption = Object.entries(winShareByOption).sort((a, b) => b[1] - a[1])[0];
 
   const data = {
@@ -80,8 +94,10 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     totalEstimatedMaterialCost: totals.estimatedMaterialCost,
     expectedGrossProfit: totals.expectedGrossProfit,
     averageMarginPct: totals.marginCount ? totals.marginSum / totals.marginCount : null,
-    projectsByCategory: byCategory.map(c => ({ category: c._id, count: c.count })),
-    recentProjects,
+    projectsByCategory: [...counts].map(([category, count]) => ({ category, count })),
+    categories,
+    totalPvKwp: Math.round(categories.reduce((s, c) => s + (c.kwp || 0), 0) * 100) / 100,
+    recentProjects: recentProjects.map(p => ({ ...p.toObject(), category: categoryRegistry.canonical(p.category) })),
     // DE-CR-OPT-01 (14 Dec 2026), Part 1 section 9 - these are all zero/null on a portfolio with no
     // multi-option deals, so they carry no meaning (and no risk) for any deployment before this
     // feature was used even once.
@@ -105,6 +121,7 @@ exports.getDashboard = asyncHandler(async (req, res) => {
     delete data.totalEstimatedProjectValue;
     delete data.expectedGrossProfit;
     delete data.averageMarginPct;
+    data.categories = categories.map(({ value, grossProfit, ...row }) => row);
     data.omRevenue = { wonContracts: data.omRevenue.wonContracts, activeContracts: data.omRevenue.activeContracts, openPipeline: data.omRevenue.openPipeline };
   }
 

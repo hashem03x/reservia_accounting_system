@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Region Management (18 Dec 2026): the complete region list with areas, distance-band transport
 // (Near <= 150 km < Medium <= 400 km < Far), a yield per region, the region-change history entry,
@@ -322,7 +323,7 @@ async function projectWithApprovedRevision(t, extra = {}) {
   const project = await CommercialProject.create({ projectCode: `ONG-R${seq}`, name: 'Region test', customer: customer._id, country: 'Egypt', region: CAIRO, category: 'On-Grid C&I', subCategory: 'Factory', dealNumber: `DEAL-2026-77${String(seq).padStart(4, '0')}`, owner: t.sales._id, ...extra });
   const created = await api('POST', `/api/v1/commercial/revisions/project/${project._id}`, { user: t.tech, body: { engineeringInput: REF_INPUT } });
   assert.equal(created.status, 201, JSON.stringify(created.body));
-  const rev = created.body.data;
+  const rev = await priceAllLines(api, t.tech, created.body.data._id);
   assert.equal((await api('PATCH', `/api/v1/commercial/approvals/${rev._id}/stage1`, { user: t.sales, body: { status: 'Approved' } })).status, 200);
   return { project, rev };
 }

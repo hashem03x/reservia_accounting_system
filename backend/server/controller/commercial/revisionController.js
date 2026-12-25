@@ -9,6 +9,8 @@ const pricingConfigService = require('../../services/commercial/pricingConfigSer
 const { waitingOn, optionTierSummaryForRole } = require('../../services/commercial/approvalService');
 const { optionCapacity, liveKey } = require('../../services/commercial/revisionOptions');
 const revisionOptions = require('../../services/commercial/revisionOptions');
+const { saveManualLineToPriceBook } = require('../../services/commercial/savePriceBookItem');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const boqExport = require('../../services/commercial/boqExportService');
 const { setFileHeaders } = require('../../utils/contentDisposition');
 const { submitToWorkflow } = require('../../services/workflow/workflowIntegration');
@@ -55,6 +57,9 @@ async function recordPolicyOverride(revision, { userId, userName, reason, policy
   await revision.save();
   return revision;
 }
+
+// A basic-mode revision has no engineering input yet: the first one is checked like a first revision.
+const storedInputOf = revision => (revision?.engineeringInput && Object.keys(revision.engineeringInput).length ? revision.engineeringInput : undefined);
 
 const STAGE_POPULATE = ['stage1.approver', 'stage2.approver', 'md.approver'].map(path => ({ path, select: 'name' }));
 
@@ -163,7 +168,7 @@ exports.recomputeRevision = asyncHandler(async (req, res, next) => {
   // Pricing confidentiality: a non-pricing role (Technical, BDM, Procurement...) can not type a price
   // (price inputs, unit-price overrides, re-applying the pricing levers), and the price inputs it
   // never saw are kept rather than wiped by its form.
-  const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: current.engineeringInput, manualOverrides, storedLines: current.boqLines, applyCurrentConfig: applyCurrentConfig === true });
+  const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: storedInputOf(current), manualOverrides, storedLines: current.boqLines, applyCurrentConfig: applyCurrentConfig === true });
   const { salesLimits, policyVersion } = await salesLimitsForProject(current.project);
   let revision = await revisionService.recomputeCurrentRevision(req.params.id, safeInput, {
     manualOverrides, pricingOverrides, applyCurrentConfig: applyCurrentConfig === true, userId: req.user._id,
@@ -247,7 +252,7 @@ exports.setLinePricing = asyncHandler(async (req, res) => {
 exports.exportBoq = asyncHandler(async (req, res) => {
   const format = String(req.query.format || 'xlsx').toLowerCase();
   if (!['xlsx', 'csv'].includes(format)) throw new ApiError('Export format must be xlsx or csv.', 400);
-  const ctx = { roles: req.commercialRoles, user: req.user };
+  const ctx = { roles: req.commercialRoles, user: req.user, customer: req.query.customer === 'true' };
   const file = format === 'csv' ? await boqExport.buildCsv(req.params.id, ctx) : await boqExport.buildXlsx(req.params.id, ctx);
   setFileHeaders(res, { fileName: file.fileName, contentType: file.contentType, size: file.buffer.length });
   res.status(200).end(file.buffer);
@@ -255,7 +260,7 @@ exports.exportBoq = asyncHandler(async (req, res) => {
 
 /** Creates a brand-new revision (never edits a previous one) against the same project. Same field-level gate as recompute above. */
 exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
-  const { engineeringInput, manualOverrides, pricingOverrides, overrideReason, requestId } = req.body;
+  const { engineeringInput, manualOverrides, pricingOverrides, overrideReason, requestId, lineDecisions } = req.body;
   assertEngineeringInputWriteAllowed(req.commercialRoles, engineeringInput);
   assertPricingWriteAllowed(req.commercialRoles, pricingOverrides);
   const isOverride = isPolicyLeverOverride(req.commercialRoles, pricingOverrides);
@@ -263,10 +268,11 @@ exports.createRevisionForProject = asyncHandler(async (req, res, next) => {
   const project = await CommercialProject.findById(req.params.projectId).select('category');
   if (!project) return next(new ApiError('Deal Engine project not found.', 404));
   const previous = await CommercialRevision.findOne({ project: project._id, isCurrent: true }).select('engineeringInput boqLines').lean();
-  const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: previous?.engineeringInput, manualOverrides, storedLines: previous?.boqLines });
+  await categoryRegistry.load();
+  const safeInput = guardPriceWrites(req.commercialRoles, { engineeringInput, storedInput: storedInputOf(previous), manualOverrides, storedLines: previous?.boqLines });
   const { salesLimits, policyVersion } = await salesLimitsForProject(project);
   let revision = await revisionService.createRevision(req.params.projectId, safeInput, {
-    manualOverrides, pricingOverrides, userId: req.user._id, roles: req.commercialRoles, salesLimits, requestId,
+    manualOverrides, pricingOverrides, userId: req.user._id, roles: req.commercialRoles, salesLimits, requestId, lineDecisions,
   });
   const duplicate = !!revision.$locals?.duplicateOf;
   if (isOverride) revision = await recordPolicyOverride(revision, { userId: req.user._id, userName: req.user.name, reason: overrideReason, policyVersion });
@@ -298,6 +304,55 @@ exports.updateManualLine = asyncHandler(async (req, res) => {
 exports.removeManualLine = asyncHandler(async (req, res) => {
   const revision = await revisionService.removeManualLine(req.params.id, req.params.lineId, actor(req));
   await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line removed and the revision recalculated.');
+});
+exports.copyManualLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.copyManualLine(req.params.id, req.params.lineId, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line copied and the revision recalculated.');
+});
+exports.reorderManualLines = asyncHandler(async (req, res) => {
+  const revision = await revisionService.reorderManualLines(req.params.id, req.body?.order, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ lines reordered.');
+});
+exports.editGeneratedLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.editGeneratedLine(req.params.id, req.params.component, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'BOQ line updated and the revision recalculated.');
+});
+exports.restoreAllLines = asyncHandler(async (req, res) => {
+  const revision = await revisionService.restoreAllLines(req.params.id, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Removed lines restored and the revision recalculated.');
+});
+exports.setScope = asyncHandler(async (req, res) => {
+  assertEngineeringInputWriteAllowed(req.commercialRoles, req.body?.engineeringInput);
+  const revision = await revisionService.setScope(req.params.id, req.params.key, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Scope saved and the revision recalculated.');
+});
+exports.removeScope = asyncHandler(async (req, res) => {
+  assertEngineeringInputWriteAllowed(req.commercialRoles, { scope: req.params.key });
+  const revision = await revisionService.removeScope(req.params.id, req.params.key, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Scope removed and the revision recalculated.');
+});
+exports.setWarningReason = asyncHandler(async (req, res) => {
+  assertEngineeringInputWriteAllowed(req.commercialRoles, { warningReason: true });
+  const revision = await revisionService.setWarningReason(req.params.id, req.params.code, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Reason saved.');
+});
+exports.setTargetPrice = asyncHandler(async (req, res) => {
+  const revision = await revisionService.setTargetPrice(req.params.id, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Target price applied.');
+});
+exports.saveToPriceBook = asyncHandler(async (req, res) => {
+  // Not lean: ?option=B reads that option's own lines.
+  const revision = (await CommercialRevision.findById(req.params.id))?.toObject();
+  const line = revision?.manualLines?.find(m => String(m._id) === req.params.lineId);
+  if (!line) throw new ApiError('That BOQ line was not added on the BOQ tab (or was already removed).', 404);
+  let vatPct = revision.pricing?.vatPct;
+  if (typeof vatPct !== 'number') {
+    const project = await CommercialProject.findById(revision.project).select('country').lean();
+    vatPct = pricingConfigService.vatFor(await pricingConfigService.getEffectiveConfig(revision.project), project?.country);
+  }
+  const { status, item } = await saveManualLineToPriceBook({ line, vatPct, updateExisting: req.body?.updateExisting === true, user: req.user, roles: req.commercialRoles });
+  const message = { created: 'Saved to the Price Book.', updated: 'The Price Book item was updated.', exists: 'This item is already in the Price Book.' }[status];
+  res.status(200).json(apiResponse(message, true, { status, item }));
 });
 exports.setItemPick = asyncHandler(async (req, res) => {
   const clear = req.method === 'DELETE';

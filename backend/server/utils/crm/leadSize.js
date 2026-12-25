@@ -17,21 +17,36 @@
 // Part A, M1: "New system" (default - every lead before this change), "O&M contract", "Expansion",
 // "Service call". O&M contract and Service call are about a system that is already installed (L6:
 // "Installed system size") and open an O&M record, not a solar project (services/crm/commercialHandoffService.js).
+const registry = require('../commercial/categoryRegistry');
+const { SYSTEM_TYPE_TO_CATEGORY } = require('../commercial/constants');
+
 const DEAL_TYPES = ['new_system', 'om_contract', 'expansion', 'service_call'];
 const DEAL_TYPE_LABELS = { new_system: 'New system', om_contract: 'O&M contract', expansion: 'Expansion', service_call: 'Service call' };
 const OM_DEAL_TYPES = ['om_contract', 'service_call'];
 
-const sizeLabel = dealType => (OM_DEAL_TYPES.includes(dealType) ? 'Installed system size (kWp)' : 'Approx. system size (kWp)');
+// DE-CR-CAT-01 Rev 03, C-03: the lead carries a Deal Engine category. A lead saved without one (and
+// every integration that only sets systemType) reads it from the system type - no migration.
+const categoryOfLead = lead => (lead?.category ? registry.canonical(lead.category) : SYSTEM_TYPE_TO_CATEGORY[lead?.systemType] || null);
+
+/** False only for a solar lead of a non-PV category, whose size is in the category's own unit (sizeValue). O&M leads are about an installed PV system. */
+const usesKwp = ({ category, dealType } = {}) => OM_DEAL_TYPES.includes(dealType) || !registry.get(category) || registry.isPv(category);
+
+const leadSizeOf = lead => (usesKwp(lead || {}) ? lead?.systemSizeKwp : lead?.sizeValue) ?? null;
+
+const sizeLabel = (dealType, category) => {
+  if (!usesKwp({ category, dealType })) return registry.get(category).sizeLabelEn;
+  return OM_DEAL_TYPES.includes(dealType) ? 'Installed system size (kWp)' : 'Approx. system size (kWp)';
+};
 
 /** True when the lead has no usable size (null, 0 or negative) - the "Size missing" flag. */
-const sizeMissing = lead => !(Number(lead?.systemSizeKwp) > 0);
+const sizeMissing = lead => !(Number(leadSizeOf(lead)) > 0);
 
 /**
  * Why `value` is not a valid lead size, naming the field, or null when it is. `required` = it must be
  * given (New Lead); otherwise undefined is fine (an edit that leaves the size alone).
  */
-function sizeError(value, { dealType = 'new_system', required = true, label: fieldLabel = null } = {}) {
-  const label = fieldLabel || sizeLabel(dealType);
+function sizeError(value, { dealType = 'new_system', category = null, required = true, label: fieldLabel = null } = {}) {
+  const label = fieldLabel || sizeLabel(dealType, category);
   if (value === undefined && !required) return null;
   if (value === undefined || value === null || value === '') return `${label} is required - a number above 0 with up to two decimals.`;
   const n = typeof value === 'number' ? value : Number(String(value).trim());
@@ -130,7 +145,7 @@ function suggestSize({ segment, monthlyBillEgp, monthlyKwh, pumpHp } = {}, { yie
 }
 
 module.exports = {
-  DEAL_TYPES, DEAL_TYPE_LABELS, OM_DEAL_TYPES, sizeLabel, sizeMissing, sizeError, suggestSize,
+  DEAL_TYPES, DEAL_TYPE_LABELS, OM_DEAL_TYPES, categoryOfLead, usesKwp, leadSizeOf, sizeLabel, sizeMissing, sizeError, suggestSize,
   householdBill, householdKwhFromBill,
   YIELD_KWH_PER_KWP, BUSINESS_TARIFF_EGP_PER_KWH,
 };

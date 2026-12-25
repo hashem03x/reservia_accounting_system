@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Supplier-aware BOQ: automatic supplier price comparison, Best Price selection, manual supplier
 // override with persistent re-pricing, Reset to Best Price, invalid selections, summary, GP, proposal,
@@ -425,6 +426,7 @@ maybeTest('14 the chosen supplier is suspended: the next recalculation flags the
   const t = await team();
   const { B } = await quotePvModule();
   const { revision } = await deal(t);
+  await priceAllLines(api, t.md, revision._id);
   assert.equal((await select(t.md, revision._id, 'PV Modules', { supplierId: String(B._id) })).status, 200);
   await CommercialSupplier.updateOne({ _id: B._id }, { $set: { status: 'Suspended' } });
   assert.equal((await recalc(t.md, revision._id)).status, 200);

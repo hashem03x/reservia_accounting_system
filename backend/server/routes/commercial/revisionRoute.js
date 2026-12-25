@@ -2,6 +2,7 @@ const express = require('express');
 const authController = require('../../controller/user/authController');
 const { requireCommercialAccess, requireCommercialRole } = require('../../middleware/commercialAccess');
 const revisionController = require('../../controller/commercial/revisionController');
+const { optionAOnly, requireEngineeringEditor } = require('../../controller/commercial/boqController');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
 const commercialOptionScope = require('../../middleware/commercialOptionScope');
 
@@ -28,8 +29,17 @@ router.patch('/:id/boq-lines/:component/vendor', requireActiveProject('revision'
 router.patch('/:id/boq-lines/:component/supplier', requireActiveProject('revision'), revisionController.selectBoqLineSupplier);
 // 1 Dec 2026: lines added on the BOQ tab, and the Price Book item of a placeholder line (DC Circuit Breaker).
 router.post('/:id/manual-lines', requireActiveProject('revision'), revisionController.addManualLine);
+router.patch('/:id/manual-lines/reorder', requireActiveProject('revision'), revisionController.reorderManualLines);
+router.post('/:id/manual-lines/:lineId/copy', requireActiveProject('revision'), revisionController.copyManualLine);
+router.post('/:id/manual-lines/:lineId/save-to-price-book', requireActiveProject('revision'), revisionController.saveToPriceBook);
 router.patch('/:id/manual-lines/:lineId', requireActiveProject('revision'), revisionController.updateManualLine);
 router.delete('/:id/manual-lines/:lineId', requireActiveProject('revision'), revisionController.removeManualLine);
+router.post('/:id/generated-lines/restore-all', requireActiveProject('revision'), revisionController.restoreAllLines);
+router.patch('/:id/generated-lines/:component', requireActiveProject('revision'), revisionController.editGeneratedLine);
+router.put('/:id/scopes/:key', optionAOnly, requireEngineeringEditor, requireActiveProject('revision'), revisionController.setScope);
+router.delete('/:id/scopes/:key', optionAOnly, requireEngineeringEditor, requireActiveProject('revision'), revisionController.removeScope);
+router.patch('/:id/warnings/:code', requireEngineeringEditor, requireActiveProject('revision'), revisionController.setWarningReason);
+router.put('/:id/target-price', requireActiveProject('revision'), revisionController.setTargetPrice);
 router.put('/:id/boq-lines/:component/item', requireActiveProject('revision'), revisionController.setItemPick);
 router.delete('/:id/boq-lines/:component/item', requireActiveProject('revision'), revisionController.setItemPick);
 router.get('/:id/boq-lines/:component/procurement-status', revisionController.getBoqLineProcurementStatus);

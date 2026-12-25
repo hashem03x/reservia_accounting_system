@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Deal Engine & CRM enhancements (1 Dec 2026): DC Circuit Breaker BOQ line, CRM lead on project
 // creation (MD / BDM), role-specific approval tasks, and BOQ selling prices that keep their category
@@ -284,6 +285,7 @@ const decide = (user, id, stage, status = 'Approved') => api('PATCH', `/api/v1/c
 maybeTest('3: approval tasks - each role sees exactly what it may sign now; tasks leave the list once decided; no price anywhere; procurement refused', async () => {
   const t = await team();
   const { revisionId, project } = await deal(t);
+  await priceAllLines(api, t.md, revisionId);
   await CommercialRevision.updateOne({ _id: revisionId }, { $set: { 'pricing.grossProfitPct': 0.3 } });
   const other = await makeUser('Other Sales', ['sales']);
   const proc = await makeUser('Mona Procurement', ['procurement']);
@@ -330,6 +332,7 @@ maybeTest('3: approval tasks - each role sees exactly what it may sign now; task
 maybeTest('3: MD sign-off tasks only when the MD must sign (never for a platform admin); a Draft revision, a Lost or archived deal has no tasks', async () => {
   const t = await team();
   const a = await deal(t);
+  await priceAllLines(api, t.md, a.revisionId);
   // net above EGP 1.5M -> MD sign-off needed after Stages 1 and 2
   await CommercialRevision.updateOne({ _id: a.revisionId }, { $set: { 'pricing.grossProfitPct': 0.3, 'pricing.netExclVat': 2000000 } });
   await ok(decide(t.tech, a.revisionId, 'STAGE1'));

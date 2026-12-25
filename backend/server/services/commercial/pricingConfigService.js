@@ -3,7 +3,8 @@
 const ApiError = require('../../utils/apiError');
 const PricingConfig = require('../../models/commercial/pricingConfigModel');
 const { V13_DEFAULT_LEVERS, LEVER_KEYS, methodOf, markupMultiplier, resultingGpPct } = require('./commercialPricingService');
-const { CATEGORIES } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { scopeSettings, validateScopes } = require('../../utils/commercial/scopeDefaults');
 const { canonicalCountry } = require('../../utils/commercial/regions');
 const { engineSettings, proposalSettings, validateEngine, validateProposal } = require('./dealEngineSettings');
 
@@ -49,7 +50,7 @@ function normalize(doc) {
   // would otherwise read back as undefined (never invented as anything but 0, the one honest value
   // for "this configuration predates the field").
   const levers = { ...doc.levers, supplierDiscountPct: doc.levers?.supplierDiscountPct ?? 0 };
-  return { ...doc, levers, pricingMethod, ...leverResult(levers, pricingMethod), vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc) };
+  return { ...doc, levers, pricingMethod, ...leverResult(levers, pricingMethod), vatPctByCountry: vat, categoryOverrides: doc.categoryOverrides || {}, engine: engineSettings(doc), proposal: proposalSettings(doc), scopes: scopeSettings(doc) };
 }
 
 /** The markup multiplier and the resulting GP % (no category addition or discount) of a set of levers. */
@@ -126,7 +127,9 @@ async function buildNextConfig(current, patch) {
     erpCostAccountCodes: { ...current.erpCostAccountCodes },
     engine: current.engine,
     proposal: current.proposal,
+    scopes: current.scopes || scopeSettings(null),
   };
+  if (patch.scopes !== undefined) next.scopes = validateScopes(patch.scopes, next.scopes);
   if (patch.engine !== undefined) next.engine = validateEngine(patch.engine, current.engine);
   if (patch.proposal !== undefined) next.proposal = validateProposal(patch.proposal, current.proposal);
   if (patch.levers && typeof patch.levers === 'object') {
@@ -157,7 +160,7 @@ async function buildNextConfig(current, patch) {
     }
     const overrides = {};
     for (const [category, levers] of Object.entries(patch.categoryOverrides)) {
-      if (!CATEGORIES.includes(category)) throw new ApiError(`Unknown category "${category}".`, 400);
+      if (!categoryRegistry.isKnown(category)) throw new ApiError(`Unknown category "${category}".`, 400);
       if (!levers || typeof levers !== 'object') continue;
       const clean = {};
       for (const k of LEVER_KEYS) {
@@ -201,7 +204,7 @@ async function buildNextConfig(current, patch) {
   if (patch.salesLimitsBySector && typeof patch.salesLimitsBySector === 'object') {
     const overrides = {};
     for (const [category, limits] of Object.entries(patch.salesLimitsBySector)) {
-      if (!CATEGORIES.includes(category)) throw new ApiError(`Unknown category "${category}".`, 400);
+      if (!categoryRegistry.isKnown(category)) throw new ApiError(`Unknown category "${category}".`, 400);
       if (!limits || typeof limits !== 'object') continue;
       const clean = {};
       for (const k of SALES_LIMIT_KEYS) {
@@ -291,7 +294,7 @@ async function updateConfig(patch, { userId = null, userName = null } = {}) {
     pricingMethod: current.pricingMethod,
     levers: current.levers, vatPctByCountry: current.vatPctByCountry, categoryOverrides: current.categoryOverrides,
     discountAuthorityPct: current.discountAuthorityPct, salesLimits: current.salesLimits, salesLimitsBySector: current.salesLimitsBySector, personalLimits: current.personalLimits || [],
-    requireMdApprovalForPolicyChange: current.requireMdApprovalForPolicyChange, engine: current.engine, proposal: current.proposal,
+    requireMdApprovalForPolicyChange: current.requireMdApprovalForPolicyChange, engine: current.engine, proposal: current.proposal, scopes: current.scopes,
   };
   const version = current.version + 1;
   const updated = await PricingConfig.findOneAndUpdate(
@@ -364,7 +367,7 @@ const { AsyncLocalStorage } = require('async_hooks');
 const mongoose = require('mongoose');
 
 /** The settings a project can override - every editable field of the configuration. */
-const CONFIG_FIELDS = ['levers', 'vatPctByCountry', 'discountAuthorityPct', 'salesLimits', 'salesLimitsBySector', 'personalLimits', 'requireMdApprovalForPolicyChange', 'erpCostAccountCodes', 'engine', 'proposal'];
+const CONFIG_FIELDS = ['levers', 'vatPctByCountry', 'discountAuthorityPct', 'salesLimits', 'salesLimitsBySector', 'personalLimits', 'requireMdApprovalForPolicyChange', 'erpCostAccountCodes', 'engine', 'proposal', 'scopes'];
 const ProjectPricingConfig = () => require('../../models/commercial/projectPricingConfigModel'); // eslint-disable-line global-require
 
 const isPlainObject = v => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;

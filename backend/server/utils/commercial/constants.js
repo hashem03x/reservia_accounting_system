@@ -1,7 +1,10 @@
 // Reservia Commercial - shared enums, mirrors the convention in utils/crm/constants.js.
 
+const categoryRegistry = require('./categoryRegistry');
+
 // 'Hybrid' (30 Nov 2026): a first-class system type next to On-Grid and Off-Grid (project code HYB).
-const CATEGORIES = ['On-Grid C&I', 'Off-Grid', 'Hybrid', 'Agriculture Pumping', 'Utility Scale', 'Street Lighting', 'Solar Water Heating'];
+// The BUILT-IN names only: the live list, settings included, is categoryRegistry.names() (DE-CR-CAT-01 C-02).
+const CATEGORIES = categoryRegistry.BUILT_IN.map(c => c.name);
 // The CRM lead's system type (utils/crm/constants.js SYSTEM_TYPES) -> the Deal Engine category it opens as.
 const SYSTEM_TYPE_TO_CATEGORY = { on_grid: 'On-Grid C&I', off_grid: 'Off-Grid', hybrid: 'Hybrid' };
 

@@ -5,8 +5,8 @@ const ApiError = require('../../utils/apiError');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const auditService = require('../system/auditService');
-const { ENGINE_SPECS, missingSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
-const { APPROVABLE_CATEGORIES, EQUIVALENT_CATEGORIES, ratingOf } = require('../../utils/commercial/itemRating');
+const { ENGINE_SPECS, missingSpecs, completeSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
+const { EQUIVALENT_CATEGORIES, ratingOf, isApprovable, fromManualLine, approvalGated } = require('../../utils/commercial/itemRating');
 const { canonicalMaterialKey } = require('../../utils/commercial/materialKey');
 const { assertCanAccessEnginePage } = require('../../utils/commercial/dealEnginePermissions');
 
@@ -59,7 +59,7 @@ async function mergeItems({ keepId, mergeIds } = {}, { user, roles }) {
   }
   keep.supplierPrices = [...bySupplier.values()];
   keep.priceHistory.sort((a, b) => new Date(a.effectiveDate) - new Date(b.effectiveDate));
-  if (keep.status === 'PLACEHOLDER' && ENGINE_SPECS[keep.category] && !missingSpecs(keep.category, keep.attrs).length) keep.status = 'Available';
+  if (keep.status === 'PLACEHOLDER' && !approvalGated(keep) && completeSpecs(keep.category, keep.attrs)) keep.status = 'Available';
   keep.markModified('attrs');
   await keep.save();
 
@@ -87,7 +87,7 @@ async function mergeItems({ keepId, mergeIds } = {}, { user, roles }) {
 /* ------------------------------------------------------------------ approved for pricing */
 
 function approvalProblem(item) {
-  if (!APPROVABLE_CATEGORIES.includes(item.category)) {
+  if (!isApprovable(item)) {
     return `"${item.brand} ${item.model}" is a ${item.category} - "Approved for pricing" is not allowed for PV modules, inverters, batteries or AC cable; those need full technical data.`;
   }
   if (EQUIVALENT_CATEGORIES.includes(item.category) && ratingOf(item) === null) {
@@ -107,7 +107,9 @@ async function setItemApproval(itemId, approved, { user, roles }) {
     if (problem) throw new ApiError(problem, 400);
   }
   const value = approved ? { at: new Date(), by: user?._id || null, byName: user?.name || null, upload: null } : null;
-  await MaterialItem.updateOne({ _id: item._id }, { $set: { approvedForPricing: value } });
+  // A saved manual line of a category with no technical data has nothing else to wait for.
+  const status = fromManualLine(item) && !ENGINE_SPECS[item.category] ? { status: approved ? 'Available' : 'PLACEHOLDER' } : {};
+  await MaterialItem.updateOne({ _id: item._id }, { $set: { approvedForPricing: value, ...status } });
   await auditService.record({ user: actorOf(user), role: 'md', module: 'COMMERCIAL', entity: 'MaterialItem', entityId: item._id, entityLabel: item.key, action: approved ? 'material.approvedForPricing.set' : 'material.approvedForPricing.clear', before: { approvedForPricing: item.approvedForPricing || null }, after: { approvedForPricing: value } });
   return MaterialItem.findById(item._id);
 }
@@ -199,7 +201,7 @@ async function importTechnicalData({ rows }, { user, roles, apply = false }) {
     const changes = {};
     for (const [k, v] of Object.entries(attrs)) if ((item.attrs || {})[k] !== v) changes[k] = { from: (item.attrs || {})[k] ?? null, to: v };
     const nextAttrs = { ...(item.attrs || {}), ...attrs };
-    const becomesAvailable = item.status === 'PLACEHOLDER' && !!ENGINE_SPECS[item.category] && !missingSpecs(item.category, nextAttrs).length;
+    const becomesAvailable = item.status === 'PLACEHOLDER' && !approvalGated(item) && completeSpecs(item.category, nextAttrs);
     out.push({ rowNo: i + 2, key: item.key, category: item.category, status: errors.length ? 'Error' : Object.keys(changes).length ? 'Update' : 'Unchanged', errors, changes, becomesAvailable, missingAfter: missingSpecs(item.category, nextAttrs) });
     if (apply && !errors.length && Object.keys(changes).length) {
       item.attrs = nextAttrs;

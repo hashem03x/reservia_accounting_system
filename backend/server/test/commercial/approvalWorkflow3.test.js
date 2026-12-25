@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Approval workflow 3 (30 Nov 2026 developer requirements, Part C; Part E acceptance tests):
 //   Stage 1 = Sales Engineer (own deal) OR Technical Engineer, one signature
@@ -114,6 +115,7 @@ async function deal(t, owner) {
   assert.equal(p.status, 201, p.text);
   const r = await api('POST', `/api/v1/commercial/revisions/project/${p.body.data.project._id}`, { user: t.md, body: { engineeringInput: INPUT } });
   assert.equal(r.status, 201, r.text);
+  await priceAllLines(api, t.md, r.body.data._id);
   if (owner) await mongoose.model('CommercialProject').updateOne({ _id: p.body.data.project._id }, { $set: { owner: owner._id } });
   // keep the deal below every MD reason (GP floor too) unless a test sets one
   await CommercialRevision.updateOne({ _id: r.body.data._id }, { $set: { 'pricing.grossProfitPct': 0.3 } });

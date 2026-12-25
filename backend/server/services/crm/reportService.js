@@ -1,6 +1,8 @@
 'use strict';
 const mongoose = require('mongoose');
 const Lead = require('../../models/crm/leadModel');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { categoryOfLead } = require('../../utils/crm/leadSize');
 const StageHistory = require('../../models/crm/stageHistoryModel');
 const CrmTarget = require('../../models/crm/targetModel');
 const CrmAdSpend = require('../../models/crm/adSpendModel');
@@ -403,6 +405,40 @@ async function getTeamTotals({ year, month }) {
 }
 
 /**
+ * DE-CR-CAT-01 C-06: lead value by category, and - for roles that see Deal Engine prices - the gross
+ * profit of the deals linked to those leads. Only categories with a lead are listed.
+ */
+async function getCategoryBlock({ ownerId, includeGp = false }) {
+  await categoryRegistry.load();
+  const match = { archived: { $ne: true } };
+  if (ownerId) match.owner = oid(ownerId);
+  const leads = await Lead.collection.find(match, { projection: { category: 1, systemType: 1, stage: 1, valueEgp: 1, 'commercial.project': 1 } }).toArray();
+  const rows = new Map();
+  const rowFor = category => {
+    if (!rows.has(category)) {
+      const nameAr = categoryRegistry.get(category)?.nameAr || null;
+      rows.set(category, { category, nameAr, open: 0, openValueEgp: 0, won: 0, wonValueEgp: 0, lost: 0, ...(includeGp ? { grossProfitEgp: 0 } : {}) });
+    }
+    return rows.get(category);
+  };
+  for (const lead of leads) {
+    const row = rowFor(categoryOfLead(lead) || 'none');
+    if (lead.stage === 'lost') row.lost += 1;
+    else {
+      const key = lead.stage === 'won' ? 'won' : 'open';
+      row[key] += 1;
+      row[`${key}ValueEgp`] += lead.valueEgp || 0;
+    }
+  }
+  if (includeGp) {
+    const projectIds = leads.filter(l => l.stage !== 'lost' && l.commercial?.project).map(l => l.commercial.project);
+    // eslint-disable-next-line global-require
+    for (const g of await require('../commercial/categoryBreakdown').forProjects(projectIds)) rowFor(g.category).grossProfitEgp += g.grossProfit;
+  }
+  return [...rows.values()].sort((a, b) => b.openValueEgp + b.wonValueEgp - (a.openValueEgp + a.wonValueEgp));
+}
+
+/**
  * 30 Nov 2026 (A2): leads by system type (On-Grid / Off-Grid / Hybrid / not set) - open pipeline count
  * and value, and won / lost counts. Every type is always listed, even at zero.
  */
@@ -435,8 +471,8 @@ async function getSystemTypeBlock({ ownerId }) {
  * trusted from the client) - see controller/crm/reportController.js. When `ownerId` is set,
  * `team` carries the SAME organization-wide totals the Pipeline board shows.
  */
-async function getDashboard({ year, month, ownerId }) {
-  const [targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes] = await Promise.all([
+async function getDashboard({ year, month, ownerId, includeGp = false }) {
+  const [targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes, categories] = await Promise.all([
     getTargetsBlock({ year, month, ownerId }),
     getPipelineBlock({ ownerId }),
     getSpeedBlock({ year, month, ownerId }),
@@ -445,13 +481,15 @@ async function getDashboard({ year, month, ownerId }) {
     getThisWeekBlock({ ownerId }),
     ownerId ? getTeamTotals({ year, month }) : null,
     getSystemTypeBlock({ ownerId }),
+    getCategoryBlock({ ownerId, includeGp }),
   ]);
-  return { year, month, owner: ownerId || null, targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes };
+  return { year, month, owner: ownerId || null, targets, pipeline, speed, segmentQuality, wonLost, thisWeek, team, systemTypes, categories };
 }
 
 module.exports = {
   getDashboard,
   getSystemTypeBlock,
+  getCategoryBlock,
   getTargetsBlock,
   getPipelineBlock,
   getSpeedBlock,

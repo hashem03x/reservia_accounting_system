@@ -1,6 +1,8 @@
 'use strict';
 
 const { lineAfterCategoryAddition, finalLineTotalOf } = require('./commercialPricingService');
+const { customerLines } = require('../../utils/commercial/boqLineRules');
+const { lineText, byClientTexts } = require('./proposalScopes');
 
 const path = require('path');
 const PDFDocument = require('pdfkit');
@@ -65,9 +67,14 @@ function qtyText(qty, unit) {
 /** Internal BOQ wording that must never reach a customer document (client retest 18 Dec 2026). */
 const INTERNAL_PLACEHOLDER = /NOT AVAILABLE|quote required|manual entry required|price book/i;
 
-function scopeRows(boqLines, eng = {}) {
+function scopeRows(boqLines, eng = {}, { legacy = false } = {}) {
+  // F-04 to F-06: only supplied, visible lines; typed lines print their customer text and nothing else.
+  // `legacy` re-renders a snapshot issued before this rule exactly as it was issued (T-17).
+  const printed = legacy
+    ? boqLines || []
+    : customerLines(boqLines).map(l => (l.source === 'manual' || l.customerDescription ? { ...l, component: l.component.replace(/\s*\(manual\)$/i, ''), description: '', typedText: lineText(l) } : l));
   const items = new Map();
-  for (const l of boqLines || []) {
+  for (const l of printed) {
     const hit = SCOPE_ITEMS.find(([rx]) => rx.test(l.component));
     const item = hit ? hit[1] : l.component;
     const e = items.get(item) || { item, lines: [] };
@@ -75,7 +82,7 @@ function scopeRows(boqLines, eng = {}) {
     items.set(item, e);
   }
   const byComponent = (e, rx) => e.lines.find(l => rx.test(l.component));
-  const describe = e => {
+  const describeGenerated = e => {
     const first = e.lines[0];
     switch (e.item) {
       case 'PV modules':
@@ -118,6 +125,12 @@ function scopeRows(boqLines, eng = {}) {
         // Other engines' lines: the description only if it carries no price wording or internal placeholder.
         return /EGP|price|rate/i.test(first.description || '') || INTERNAL_PLACEHOLDER.test(first.description || '') ? '' : first.description || '';
     }
+  };
+  // A typed line adds its own customer text; the generated wording never reads it.
+  const describe = e => {
+    const generated = e.lines.filter(l => !l.typedText);
+    const typed = e.lines.filter(l => l.typedText).map(l => l.typedText);
+    return [...new Set([generated.length ? describeGenerated({ ...e, lines: generated }) : '', ...typed].filter(Boolean))].join('; ');
   };
   const quantity = e => {
     if (['Earthing and accessories', 'Installation', 'Transport', 'Site logistics'].includes(e.item)) return '1 lot';
@@ -372,6 +385,10 @@ function renderProposalPdf(data, { copy = 'customer', draft = false } = {}) {
 function writeBody(w, d, internal) {
   const { settings: s } = d;
   w.title(internal ? 'Commercial Proposal - internal copy' : 'Commercial Proposal', d.title);
+  if (d.budgetOffer) {
+    w.heading('Budget offer');
+    w.para(d.budgetOffer, { size: 10.5 });
+  }
   w.table(
     [{ header: 'Item', width: 0.3 }, { header: 'Detail', width: 0.7 }],
     [
@@ -393,7 +410,8 @@ function writeBody(w, d, internal) {
   if (multi) {
     const recommendedIdx = d.comparisonTable.findIndex(o => o.isRecommended);
     w.heading('Option comparison');
-    w.table(
+    if (d.pv === false) scopeComparison(w, d, recommendedIdx);
+    else w.table(
       [
         { header: 'Option', width: 0.15 },
         { header: 'Capacity', width: 0.08, align: 'right' },
@@ -471,20 +489,25 @@ function writeBody(w, d, internal) {
       }
       w.title(`Option ${od.key}: ${od.name}${od.isRecommended ? ' (Recommended)' : ''}`, od.title);
     }
-    writeOptionSections(w, d, od, multi ? `${od.key}.` : '');
+    if (od.pv === false) writeScopeOption(w, d, od, multi ? `${od.key}.` : '');
+    else writeOptionSections(w, d, od, multi ? `${od.key}.` : '');
   });
 
   // Shared closing sections (numbered after the option sections of a single-option proposal).
   const single = sections[0];
-  const n0 = multi ? 1 : single.feasibility && single.feasibility.headline ? 6 : 5;
+  // A lighting or water heating offer never carries the PV delivery, warranty or grid paragraphs.
+  const scoped = d.pv === false;
+  const n0 = multi ? 1 : scoped ? single.nextSection || 6 : single.feasibility && single.feasibility.headline ? 6 : 5;
   if (multi) {
     w.doc.addPage();
     w.y = PAGE.top;
   }
-  w.heading(`${n0}. Delivery and warranty`);
-  w.bullets(s.deliveryWarranty);
+  // One O&M statement: the project's own replaces the general PV O&M sentence.
+  const omSold = sections.some(od => od.om?.sold);
+  w.heading(`${n0}. ${scoped ? 'Delivery' : 'Delivery and warranty'}`);
+  w.bullets(scoped ? [d.scopeTexts.delivery] : s.deliveryWarranty.filter(t => !omSold || !/^operation and maintenance/i.test(t)));
   w.heading(`${n0 + 1}. Terms and conditions`);
-  w.bullets(s.terms, { numbered: true });
+  w.bullets(scoped ? d.scopeTexts.terms.map(t => t.replace('{validityDays}', s.validityDays)) : s.terms, { numbered: true });
   w.y += 6;
   w.signatures(s.company);
 
@@ -509,6 +532,7 @@ function writeOptionSections(w, d, od, prefix) {
   const s = d.settings;
   const h = f && f.headline;
   const num = k => `${prefix}${k}${prefix ? '' : '.'}`;
+  const others = od.scopes || [];
 
   // 1. Summary
   w.heading(`${num(1)} Summary`);
@@ -522,7 +546,9 @@ function writeOptionSections(w, d, od, prefix) {
   } else {
     w.para(`Reservia proposes ${e.designKwp ? `${article(e.designKwp)} ${e.designKwp} kWp ` : 'a '}${od.systemNoun}, supply and installation, as detailed below.`);
   }
+  for (const o of others) w.para(`The offer also includes a ${o.noun}${o.headline ? `: ${o.headline}` : ''}.`);
   const summaryRows = [
+    ...subtotalRows(od).map(([label, t]) => [`${label} subtotal, excl. VAT`, egpText(t.netExclVat)]),
     ['Total system price, excl. VAT', egpText(p.netExclVat)],
     [`VAT ${pct(p.vatPct, 0).replace('.0', '')}`, egpText(p.vatAmt)],
     ['Total system price, incl. VAT', egpText(p.grossInclVat)],
@@ -533,8 +559,18 @@ function writeOptionSections(w, d, od, prefix) {
 
   // 2. Scope
   w.heading(`${num(2)} Scope of supply and installation`);
-  w.table([{ header: 'Item', width: 0.24 }, { header: 'Description', width: 0.58 }, { header: 'Qty', width: 0.18, align: 'right' }], scopeRows(od.boqLines, e));
-  w.para(`${s.inclusions} ${s.exclusions}`);
+  if (others.length) w.subheading('Solar PV system');
+  w.table([{ header: 'Item', width: 0.24 }, { header: 'Description', width: 0.58 }, { header: 'Qty', width: 0.18, align: 'right' }], scopeRows(od.pvLines || od.boqLines, e, { legacy: !d.outputVersion }));
+  w.para(`${others.length ? 'Solar PV system: ' : ''}${s.inclusions} ${s.exclusions}`);
+  // LI-42 / WI-42: the PV lines left to the client (the other scopes list theirs under exclusions).
+  const byClient = d.outputVersion ? byClientTexts(od.pvLines || od.boqLines) : [];
+  if (byClient.length) w.para(`Not included, by the client: ${byClient.join('; ')}.`);
+  for (const o of others) {
+    w.subheading(o.name);
+    scopeTable(w, o);
+    performanceTables(w, o);
+    exclusionLists(w, o);
+  }
 
   // 3. Technical design
   if (e.designKwp) {
@@ -611,12 +647,15 @@ function writeOptionSections(w, d, od, prefix) {
   w.table(
     [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
     [
+      ...subtotalRows(od).map(([label, t]) => [`${label} subtotal, excl. VAT`, egp(t.netExclVat)]),
       ['Supply, installation, testing and commissioning, excl. VAT', egp(p.netExclVat)],
       [`VAT ${pct(p.vatPct, 0).replace('.0', '')}`, egp(p.vatAmt)],
       ['Total, incl. VAT', egp(p.grossInclVat)],
     ],
-    { boldRows: [2] }
+    { boldRows: [2 + subtotalRows(od).length] }
   );
+  unitPrices(w, others);
+  for (const o of others) warrantyPara(w, `${o.name} warranty`, o.warranty);
   // Client retest 18 Dec 2026: this option's warranty - the equipment it contains, with its brand.
   if (od.warrantyItems && od.warrantyItems.length) w.para(`Warranty: ${od.warrantyItems.map(i => `${i.label}${i.brand ? ` (${i.brand})` : ''} - ${i.text}`).join('; ')}.`);
   const terms = od.paymentTerms || s.paymentTerms;
@@ -636,6 +675,151 @@ function writeOptionSections(w, d, od, prefix) {
     if (om.escalationPct != null) w.para(`The yearly O&M fee is fixed for this term; renewal fees rise by ${Number((om.escalationPct * 100).toFixed(1))}% a year.`, { size: 8.5, color: '#555' });
     w.para('The O&M fee is separate from the system price above and is not included in it.', { size: 8.5, italic: true, color: '#555' });
   }
+  if (others.length) omParagraph(w, od.om);
+}
+
+/** PR-02: one subtotal per scope of a combined project; nothing for a single scope. */
+function subtotalRows(od) {
+  return od.pvTotals ? [['Solar PV', od.pvTotals], ...od.scopes.map(s => [s.name, s.totals])] : [];
+}
+
+function scopeTable(w, o) {
+  w.table([{ header: 'Section', width: 0.28 }, { header: 'What is included', width: 0.72 }], o.rows.length ? o.rows : [['-', 'To be confirmed']]);
+}
+
+function performanceTables(w, o) {
+  if (o.performance.length) w.table([{ header: 'Performance', width: 0.34 }, { header: 'Value', width: 0.66 }], o.performance);
+  if (o.savings) {
+    w.subheading('Savings');
+    w.table(
+      [{ header: '', width: 0.45 }, { header: 'Value', width: 0.55 }],
+      [
+        ['Tariff or fuel price used', o.savings.tariffText],
+        ['Price date', Number.isNaN(Date.parse(o.savings.date)) ? o.savings.date : dateText(o.savings.date)],
+        ['Price source', o.savings.source],
+        ['Estimated saving a year', egpText(o.savings.yearlySavingEgp)],
+      ]
+    );
+    w.para('The saving uses your current heater, its efficiency and the price above. It is an estimate, not a forecast.', { italic: true, size: 8.5, color: GREY });
+  }
+}
+
+function exclusionLists(w, o) {
+  if (o.exclusions.length) {
+    w.para('Not included:');
+    w.bullets(o.exclusions);
+  }
+  if (o.clientDuties.length) {
+    w.para('To be provided by you:');
+    w.bullets(o.clientDuties);
+  }
+}
+
+function unitPrices(w, described) {
+  const rows = described.filter(o => o.unitPrice).map(o => [o.unitPrice.label, egp(o.unitPrice.value)]);
+  if (rows.length) w.table([{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }], rows);
+}
+
+function warrantyPara(w, label, rows) {
+  if (rows.length) w.para(`${label}: ${rows.map(([what, text]) => `${what} - ${text}`).join('; ')}.`);
+}
+
+/** The one O&M statement of a lighting / water heating scope. */
+function omParagraph(w, om) {
+  if (!om) return;
+  w.subheading('Operation and maintenance');
+  const s = om.sold;
+  if (!s) return w.para(`Warranty visits in the first year: ${om.warrantyVisits}.`);
+  w.table(
+    [{ header: '', width: 0.55 }, { header: 'Value', width: 0.45 }],
+    [
+      ['Term', `${s.years} year${s.years === 1 ? '' : 's'}`],
+      ...(s.visitsPerYear ? [['Service visits a year', String(s.visitsPerYear)]] : []),
+      ...(s.repairHours ? [['Repair time', `within ${s.repairHours} hours`]] : []),
+      ['Yearly price, excl. VAT', egpText(s.yearlyPrice)],
+    ]
+  );
+  w.para('The O&M price is separate from the price above and is not included in it.', { size: 8.5, italic: true, color: '#555' });
+}
+
+/** Section 7: the comparison of lighting / water heating options - no PV columns. */
+function scopeComparison(w, d, recommendedIdx) {
+  w.table(
+    [
+      { header: 'Option', width: 0.16 },
+      { header: 'Size', width: 0.22 },
+      { header: 'Price excl. VAT', width: 0.14, align: 'right' },
+      { header: 'Price incl. VAT', width: 0.14, align: 'right' },
+      { header: 'Unit price excl. VAT', width: 0.13, align: 'right' },
+      { header: 'Warranty', width: 0.21 },
+    ],
+    d.comparisonTable.map(o => [
+      `${o.key}. ${o.name}${o.isRecommended ? ' (Recommended)' : ''}`,
+      o.size || '-',
+      egpText(o.netPrice),
+      egpText(o.finalPrice),
+      o.unitPrice ? egpText(o.unitPrice.value) : '-',
+      o.warrantyHeadline || '-',
+    ]),
+    { boldRows: recommendedIdx >= 0 ? [recommendedIdx] : [], size: 7.5 }
+  );
+}
+
+/** Summary, scope, performance, exclusions and price of ONE lighting / water heating option. */
+function writeScopeOption(w, d, od, prefix) {
+  const p = od.pricing;
+  let n = 1;
+  const heading = text => {
+    w.heading(`${prefix}${n}${prefix ? '' : '.'} ${text}`);
+    n += 1;
+  };
+  const single = od.scopes.length === 1;
+  const installs = od.scopes.some(o => o.installs);
+
+  heading('Summary');
+  for (const o of od.scopes) w.para(`Reservia proposes a ${o.noun}${o.headline ? `: ${o.headline}` : ''}, supply${o.installs ? ' and installation' : ''} as detailed below.`);
+  const vatRow = [`VAT ${pct(p.vatPct, 0).replace('.0', '')}`, egpText(p.vatAmt)];
+  w.table(
+    [{ header: '', width: 0.5 }, { header: 'Value', width: 0.5, align: 'right' }],
+    [
+      ...(single ? [] : od.scopes.map(o => [`${o.name} subtotal, excl. VAT`, egpText(o.totals.netExclVat)])),
+      ['Total price, excl. VAT', egpText(p.netExclVat)],
+      vatRow,
+      ['Total price, incl. VAT', egpText(p.grossInclVat)],
+      ...od.scopes.filter(o => o.unitPrice).map(o => [o.unitPrice.label, egpText(o.unitPrice.value)]),
+    ]
+  );
+
+  heading('Scope of supply');
+  for (const o of od.scopes) {
+    if (!single) w.subheading(o.name);
+    scopeTable(w, o);
+  }
+  if (od.scopes.some(o => o.performance.length || o.savings)) {
+    heading('Performance');
+    for (const o of od.scopes) performanceTables(w, o);
+  }
+  heading('Exclusions and client duties');
+  for (const o of od.scopes) {
+    if (!single) w.subheading(o.name);
+    exclusionLists(w, o);
+  }
+
+  heading('Price and payment');
+  w.table(
+    [{ header: '', width: 0.72 }, { header: 'EGP', width: 0.28, align: 'right' }],
+    [
+      [`Supply${installs ? ' and installation' : ''}, excl. VAT`, egp(p.netExclVat)],
+      [vatRow[0], egp(p.vatAmt)],
+      ['Total, incl. VAT', egp(p.grossInclVat)],
+    ],
+    { boldRows: [2] }
+  );
+  for (const o of od.scopes) warrantyPara(w, single ? 'Warranty' : `${o.name} warranty`, o.warranty);
+  const terms = od.paymentTerms || d.settings.paymentTerms;
+  w.para(`Payment terms: ${od.smallDeal ? terms.small : terms.standard} Prices are in Egyptian pounds and valid until ${dateText(d.validUntil)}. ${d.scopeTexts.priceNote}`);
+  omParagraph(w, od.om);
+  od.nextSection = n;
 }
 
 /** Internal copy: the priced BOQ and the pricing stack of ONE option. */
@@ -687,6 +871,15 @@ function writeInternalOption(w, od, label) {
     })(),
     { boldRows: [1, 6, 10, 12] }
   );
+  for (const o of od.scopes || []) {
+    if (!o.shares.length) continue;
+    w.heading(`Internal: ${label}${o.name} - cost by section`);
+    w.table(
+      [{ header: 'Section', width: 0.6 }, { header: 'Cost EGP', width: 0.2, align: 'right' }, { header: 'Share', width: 0.2, align: 'right' }],
+      o.shares.map(([name, cost, share]) => [name, egp2(cost), pct(share)])
+    );
+    if (o.unitPrice) w.para(`${o.unitPrice.label}: EGP ${egp(o.unitPrice.value)}.`, { size: 8.5 });
+  }
   if (od.approvalTier) w.para(`Approval tier for this option alone: ${od.approvalTier.tier}${od.approvalTier.reasons?.length ? ` (${od.approvalTier.reasons.join('; ')})` : ''}.`, { size: 8.5 });
 }
 

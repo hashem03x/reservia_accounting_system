@@ -3,7 +3,7 @@ const ApiError = require('../../utils/apiError');
 const CommercialSandboxSimulation = require('../../models/commercial/commercialSandboxSimulationModel');
 const { calculateDeal } = require('./revisionService');
 const { getNextSimulationCode } = require('./sandboxCodeService');
-const { CATEGORIES } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const { resolveProjectRegion, canonicalCountry, COMMERCIAL_COUNTRIES } = require('../../utils/commercial/regions');
 
 // MD Project Sandbox (Deal Engine simulation feature, 8 Dec 2026) - a private BOQ/pricing
@@ -17,7 +17,7 @@ const { resolveProjectRegion, canonicalCountry, COMMERCIAL_COUNTRIES } = require
 const SUMMARY_FIELDS = 'simCode name category country region status lastCalculatedAt createdAt updatedAt lastResult.boqTotal lastResult.pricing.cogs lastResult.pricing.netExclVat lastResult.pricing.grossProfit lastResult.pricing.grossProfitPct lastResult.pricing.designKwp scenarios';
 
 function assertCategory(category) {
-  if (!CATEGORIES.includes(category)) throw new ApiError(`Category must be one of: ${CATEGORIES.join(', ')}.`, 400);
+  if (!categoryRegistry.isKnown(category)) throw new ApiError(`Category must be one of: ${categoryRegistry.names({ activeOnly: true }).join(', ')}.`, 400);
 }
 
 function assertOwnerId(id) {

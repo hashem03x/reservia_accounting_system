@@ -91,7 +91,65 @@ const ENGINE_SPECS = {
   'Submersible Pump': PUMP_FIELDS(),
   'Pump Motor': PUMP_FIELDS(),
   'Solar Pump Drive': PUMP_FIELDS(),
+  // DE-CR-CAT-01 Rev 03, PB-01 to PB-05. `needed`: the lighting / water calculations read it. Never
+  // `required`: an item with nothing entered stays usable on a BOQ by hand (PB-03 keeps old items).
+  'Solar Light': [
+    num('lumens', 'Lumens', 'lm', true),
+    num('inputW', 'Input power', 'W', true),
+    num('panelWp', 'Panel', 'Wp', true),
+    num('batteryWh', 'Battery', 'Wh', true),
+    { key: 'batteryChemistry', label: 'Battery chemistry', unit: '', type: 'choice', options: ['LiFePO4', 'Lead-acid'], needed: true },
+    num('colourTempK', 'Colour temperature', 'K'),
+    text('ipRating', 'IP rating'),
+    text('ikRating', 'IK rating'),
+    num('heightMinM', 'Mounting height, minimum', 'm', true),
+    num('heightMaxM', 'Mounting height, maximum', 'm', true),
+    num('spacingMinM', 'Spacing, minimum', 'm', true),
+    num('spacingMaxM', 'Spacing, maximum', 'm', true),
+    num('maxAirTempC', 'Maximum air temperature', '°C', true),
+    num('warrantyYears', 'Warranty', 'years', true),
+    num('batteryWarrantyYears', 'Battery warranty', 'years'),
+    num('nominalW', 'Nominal watts (label only)', 'W'),
+  ],
+  'Pole and Bracket': [
+    num('heightM', 'Height', 'm', true),
+    text('material', 'Material'),
+    text('coating', 'Coating'),
+    text('basePlateMm', 'Base plate size (mm)'),
+    num('armLengthM', 'Arm length', 'm'),
+  ],
+  'Solar Water Heater': [
+    num('tankLitres', 'Tank', 'L', true),
+    num('collectorM2', 'Collector area', 'm2', true),
+    text('collectorType', 'Collector type'),
+    num('emptyWeightKg', 'Empty weight', 'kg', true),
+    num('ratedPressureBar', 'Rated pressure', 'bar'),
+    num('elementKw', 'Electric element', 'kW'),
+    { key: 'safetyIncluded', label: 'Safety parts included', unit: '', type: 'list', options: ['relief_valve', 'mixing_valve', 'expansion_vessel'], needed: true },
+    num('warrantyYears', 'Warranty', 'years', true),
+    num('collectorWarrantyYears', 'Collector warranty', 'years'),
+  ],
+  'Solar Collector': [
+    num('collectorM2', 'Collector area', 'm2', true),
+    text('collectorType', 'Collector type'),
+    num('efficiencyPct', 'Efficiency', '%'),
+    num('emptyWeightKg', 'Empty weight', 'kg', true),
+    text('certificate', 'Test certificate (file name or reference)'),
+    num('warrantyYears', 'Warranty', 'years', true),
+  ],
+  'Hot Water Part': [
+    { key: 'partType', label: 'Part type', unit: '', type: 'choice', options: ['tank', 'pump_station', 'valve', 'vessel', 'pipe', 'heater'], needed: true },
+    num('size', 'Size', '', true),
+    text('sizeUnit', 'Size unit'),
+  ],
 };
+
+function num(key, label, unit, needed = false) {
+  return { key, label, unit, required: false, positive: true, needed };
+}
+function text(key, label) {
+  return { key, label, unit: '', required: false, type: 'text' };
+}
 
 function PUMP_FIELDS() {
   return [
@@ -114,8 +172,28 @@ function missingSpecs(category, attrs) {
   return fields.filter(f => f.required && !validValue(f, a[f.key])).map(f => f.label);
 }
 
+/** Labels of the data a calculation reads that is not entered. Information only: never blocks use by hand. */
+function neededSpecs(category, attrs) {
+  const a = attrs || {};
+  return (ENGINE_SPECS[category] || []).filter(f => f.needed && !validValue(f, a[f.key])).map(f => f.label);
+}
+
+/** Nothing is left to enter for the engines: what a PLACEHOLDER item needs to become Available. */
+const completeSpecs = (category, attrs) => !!ENGINE_SPECS[category] && !missingSpecs(category, attrs).length && !neededSpecs(category, attrs).length;
+
+const optionOf = (field, v) => field.options.find(o => o.toLowerCase().replace(/[^a-z0-9]/g, '') === String(v).toLowerCase().replace(/[^a-z0-9]/g, '')) || null;
+
+/** "relief valve; mixing_valve" or an array -> known options, or null when one is not known. "none" = []. */
+function listValue(field, raw) {
+  const parts = (Array.isArray(raw) ? raw : String(raw).split(/[;,|+]/)).map(s => String(s).trim()).filter(s => s && s.toLowerCase() !== 'none');
+  const found = parts.map(s => optionOf(field, s));
+  return found.includes(null) ? null : [...new Set(found)];
+}
+
 function validValue(field, v) {
   if (field.type === 'text') return typeof v === 'string' && v.trim() !== '';
+  if (field.type === 'choice') return field.options.includes(v);
+  if (field.type === 'list') return Array.isArray(v);
   if (!isNum(v)) return false;
   if (field.positive && !(v > 0)) return false;
   if (field.negative && !(v < 0)) return false;
@@ -146,6 +224,12 @@ function cleanSpecPatch(category, patch) {
       out[k] = String(raw).trim().slice(0, 120);
       continue;
     }
+    if (field.type === 'choice' || field.type === 'list') {
+      const value = field.type === 'choice' ? optionOf(field, raw) : listValue(field, raw);
+      if (value === null) errors.push(`${field.label} must be one of: ${field.options.join(', ')}.`);
+      else out[k] = value;
+      continue;
+    }
     const v = Number(raw);
     if (!validValue(field, v)) {
       errors.push(`${field.label} must be ${field.negative ? 'a negative number' : 'a positive number'}${field.unit ? ` (${field.unit})` : ''}.`);
@@ -156,4 +240,4 @@ function cleanSpecPatch(category, patch) {
   return { attrs: out, errors };
 }
 
-module.exports = { ENGINE_SPECS, missingSpecs, cleanSpecPatch };
+module.exports = { ENGINE_SPECS, missingSpecs, neededSpecs, completeSpecs, cleanSpecPatch };

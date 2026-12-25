@@ -3,7 +3,8 @@
 const ApiError = require('../../utils/apiError');
 const { EGYPT_REGIONS, regionDefinition, regionAreas, distanceBand, DEFAULT_BAND_LIMITS } = require('../../utils/commercial/regions');
 const { OM_DEFAULTS, validateOm } = require('../../utils/commercial/omPolicy');
-const { CATEGORIES } = require('../../utils/commercial/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { SCOPE_TEXTS } = require('./proposalScopes');
 
 // Deal Engine settings that are DATA, not code (Deal Engine Changes Required, 12 Nov 2026, and Spec
 // Part 2). Stored on the versioned, audited pricing configuration (pricingConfigService) in two
@@ -161,6 +162,7 @@ const PROPOSAL_DEFAULTS = Object.freeze({
     },
   },
   priceNote: 'Equipment prices are based on supplier quotations current at the date of this proposal.',
+  scopes: SCOPE_TEXTS,
   // Developer Note Rev 01, P1: the "Warranty" column of the proposal's option comparison - a short
   // form of the delivery and warranty text below (edit both together on Pricing Config > Proposal).
   warrantySummary: 'Modules 12-yr product / 25-yr performance; inverter 5 yr; workmanship 2 yr',
@@ -357,6 +359,22 @@ function validateOptionTemplates(patch, current) {
 }
 
 /** Validates a `proposal` patch (text blocks) against the current settings; returns the next settings. */
+/** DE-CR-CAT-01, section 7: the wording of lighting, water heating and budget offers (proposalScopes.js). */
+function validateScopeTexts(patch, current, defaults = SCOPE_TEXTS, path = 'scopes') {
+  const next = clone(current);
+  if (!isObj(patch)) throw new ApiError(`Proposal ${path} must be an object.`, 400);
+  for (const [k, def] of Object.entries(defaults)) {
+    if (patch[k] === undefined) continue;
+    if (Array.isArray(def)) {
+      if (!Array.isArray(patch[k]) || patch[k].length > 12) throw new ApiError(`Proposal ${path}.${k} must be a list of at most 12 items.`, 400);
+      next[k] = patch[k].map(p => text(p, 800)).filter(Boolean);
+      if (k === 'terms' && !next[k].length) throw new ApiError('Terms and conditions need 1 to 12 clauses.', 400);
+    } else if (isObj(def)) next[k] = validateScopeTexts(patch[k], next[k], def, `${path}.${k}`);
+    else next[k] = text(patch[k], 800);
+  }
+  return next;
+}
+
 function validateProposal(patch, current) {
   const next = clone(current);
   if (!isObj(patch)) return next;
@@ -364,6 +382,7 @@ function validateProposal(patch, current) {
   if (patch.senderMailbox !== undefined) next.senderMailbox = text(patch.senderMailbox, 120);
   if (isObj(patch.company)) for (const k of Object.keys(next.company)) if (patch.company[k] !== undefined) next.company[k] = text(patch.company[k], 200);
   for (const k of ['inclusions', 'exclusions', 'priceNote']) if (patch[k] !== undefined) next[k] = text(patch[k], 1500);
+  if (patch.scopes !== undefined) next.scopes = validateScopeTexts(patch.scopes, next.scopes);
   if (patch.warrantySummary !== undefined) next.warrantySummary = text(patch.warrantySummary, 200);
   if (isObj(patch.warrantyByEquipment)) {
     for (const k of WARRANTY_EQUIPMENT) if (patch.warrantyByEquipment[k] !== undefined) next.warrantyByEquipment[k] = text(patch.warrantyByEquipment[k], 200);
@@ -373,7 +392,7 @@ function validateProposal(patch, current) {
     if (isObj(patch.paymentTerms.byCategory)) {
       const byCategory = {};
       for (const [category, v] of Object.entries(patch.paymentTerms.byCategory)) {
-        if (!CATEGORIES.includes(category)) throw new ApiError(`Unknown Deal Engine category "${category}" for payment terms.`, 400);
+        if (!categoryRegistry.isKnown(category)) throw new ApiError(`Unknown Deal Engine category "${category}" for payment terms.`, 400);
         const t = text(v, 500);
         if (t) byCategory[category] = t; // empty = the category uses the standard terms
       }

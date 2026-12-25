@@ -7,6 +7,7 @@ const { roleLabel, canSeePricing } = require('../../utils/commercial/dealEngineP
 const { fingerprints, changedParts } = require('../../utils/commercial/approvalFingerprint');
 const auditService = require('../system/auditService');
 const { getOptions } = require('./revisionOptions');
+const { unpricedLines, isSupplied } = require('../../utils/commercial/boqLineRules');
 
 // Reservia Deal Engine - the approval workflow. Everything is enforced HERE (server side, from the
 // authenticated user's own Commercial roles) - the Approvals tab only reflects it.
@@ -98,6 +99,18 @@ function gpPctOf(revision) {
   return values.length ? Math.min(...values) : null;
 }
 
+// DE-CR-CAT-01 5.3: the floor the revision was priced under (35% for lighting, water heating and
+// basic mode); an engineered PV revision has none stored and keeps 15%.
+const gpFloorOf = opt => opt?.pricingConfigApplied?.levers?.gpFloorPct ?? GP_FLOOR_DEFAULT;
+const belowGpFloor = (gpPct, floor) => require('./commercialPricingService').isBelowGpFloor(gpPct, floor); // eslint-disable-line global-require
+const isBelowFloor = opt => gpPctOfOption(opt) != null && belowGpFloor(gpPctOfOption(opt), gpFloorOf(opt));
+const pctText = v => `${Math.round(v * 10000) / 100}%`;
+
+function optionsOf(revision) {
+  const opts = getOptions(revision);
+  return opts.length ? opts : [revision];
+}
+
 function mdSignoffReasons(revision) {
   const reasons = [];
   const opts = getOptions(revision);
@@ -113,9 +126,8 @@ function mdSignoffReasons(revision) {
     const below = (opt.boqLines || []).filter(l => l && l.belowCost === true);
     if (below.length) reasons.push(`${opts.length > 1 ? `Option ${opt.key}: d` : 'D'}iscount below cost on: ${below.map(l => l.component).join(', ')}`);
   }
-  if (gpPctOf(revision) != null && gpPctOf(revision) < GP_FLOOR_DEFAULT) {
-    reasons.push(`Gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor${opts.length > 1 ? ' (lowest-GP option)' : ''}`);
-  }
+  const low = optionsOf(revision).find(isBelowFloor);
+  if (low) reasons.push(`Gross profit below the ${pctText(gpFloorOf(low))} floor${opts.length > 1 ? ' (lowest-GP option)' : ''}`);
   // D10: a Stage 1 / Stage 2 signature given above the signer's own net approval limit.
   const overLimit = [];
   if (revision.stage1 && revision.stage1.status === 'Approved' && revision.stage1.aboveOwnLimitEgp != null) overLimit.push({ name: revision.stage1.approverName, limit: revision.stage1.aboveOwnLimitEgp });
@@ -139,7 +151,7 @@ function optionTierSummary(revision) {
     const reasons = [];
     if (computeMdRequired(o.pricing?.netExclVat ?? 0, threshold)) reasons.push(`net price above EGP ${threshold.toLocaleString('en-US')} excl. VAT`);
     if ((o.boqLines || []).some(l => l && l.belowCost === true)) reasons.push('a BOQ line discounted below cost');
-    if (gpPct != null && gpPct < GP_FLOOR_DEFAULT) reasons.push(`gross profit below the ${GP_FLOOR_DEFAULT * 100}% floor`);
+    if (isBelowFloor(o)) reasons.push(`gross profit below the ${pctText(gpFloorOf(o))} floor`);
     return { key: o.key, name: o.name || o.key, isRecommended: !!o.isRecommended, gpPct, mdRequired: reasons.length > 0, reasons, tier: reasons.length ? 'Stage 1 + Stage 2 + MD sign-off' : 'Stage 1 + Stage 2' };
   });
   const priced = perOption.filter(p => p.gpPct != null);
@@ -220,15 +232,55 @@ function stage2Progress(revision) {
   return { approved, missing: STAGE2_SIGNERS_V3.filter(r => !approved.includes(r)), signatures: sigs };
 }
 
+/**
+ * F-03: every line that blocks approval, release and the proposal - blank cost, or a cost of 0 with no
+ * reason - across every option. Each entry's `message` names the line. Used by proposalService too.
+ */
+function unpricedRevisionLines(revision, options = getOptions(revision)) {
+  return options.flatMap(o => unpricedLines(o.boqLines).map(u => ({
+    ...u,
+    optionKey: o.key || 'A',
+    optionName: o.name || null,
+    message: options.length > 1 ? `Option ${o.key}: ${u.message}` : u.message,
+  })));
+}
+
+/** T-04: in basic mode a typed line also needs who does it - a supplier, a Price Book item or own work. */
+function missingSupplierLines(revision) {
+  return optionsOf(revision).filter(o => o.engineeringMode === 'basic').flatMap(o => (o.boqLines || [])
+    .filter(l => l.source === 'manual' && isSupplied(l) && !l.materialItemKey && !l.ownWork && !l.supplierNameTyped && !l.supplierName && !l.supplierCode)
+    .map(l => ({ component: l.component, message: `"${l.component}" has no supplier` })));
+}
+
+/** Why an approval can not be given yet (text), or null. */
+function approvalBlockedByLines(revision) {
+  if (revision.engineeringMode === 'basic' && !(revision.boqLines || []).length) return 'The BOQ has no lines.';
+  const lines = unpricedRevisionLines(revision);
+  const unsupplied = missingSupplierLines(revision);
+  const why = [];
+  if (lines.length) why.push(`${lines.map(l => l.message).join('; ')}. Price ${lines.length > 1 ? 'these lines' : 'this line'}, set the quantity to 0, or give the reason for a true 0.`);
+  if (unsupplied.length) why.push(`${unsupplied.map(l => l.message).join('; ')}. Choose the supplier, or mark it as own work.`);
+  return why.length ? why.join(' ') : null;
+}
+
+/**
+ * The lines that stop a NEW release. F-03 / T-26: a revision already released keeps it while its
+ * sign-offs stand; anything that resets them stores NOT RELEASED, which ends the protection.
+ */
+function releaseBlockingLines(revision) {
+  return revision.releaseStatus === 'APPROVED FOR ISSUE' ? [] : unpricedRevisionLines(revision);
+}
+
 function computeReleaseStatus(revision) {
   if (revision.status === 'Draft') return 'NOT RELEASED';
+  if (releaseBlockingLines(revision).length) return 'NOT RELEASED';
   if (isV3(revision)) {
     const s1 = revision.stage1?.status === 'Approved';
     const s2 = revision.stage2?.status === 'Approved';
     const md = !mdSignoffReasons(revision).length || revision.md?.status === 'Approved';
     return s1 && s2 && md ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
   }
-  const gpOk = (gpPctOf(revision) ?? 0) >= GP_FLOOR_DEFAULT;
+  const gpOk = optionsOf(revision).every(o => !belowGpFloor(gpPctOfOption(o) ?? 0, gpFloorOf(o)));
   if (isV2(revision)) {
     return STAGE_ORDER.every(s => revision[STAGE_FIELD[s]]?.status === 'Approved') && gpOk ? 'APPROVED FOR ISSUE' : 'NOT RELEASED';
   }
@@ -427,6 +479,11 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
     const sizing = await acCableSizingCheck(revision, project);
     if (!sizing.ok) throw new ApiError(`Stage 1 cannot be approved - AC cable sizing: ${sizing.problems.join(' ')}`, 400, { acCableSizing: sizing });
   }
+  // F-03 / T-19: nothing is approved while a line has no price or an unexplained 0.
+  if (status === 'Approved') {
+    const why = approvalBlockedByLines(revision);
+    if (why) throw new ApiError(`${labelFor(revision, stage)} cannot be approved: ${why}`, 400, { unpricedLines: unpricedRevisionLines(revision) });
+  }
   // Stage 2 (Sales / BDM) and the final commercial approval sign the price - not with an invalid supplier choice.
   if ((stage === 'STAGE2' || stage === 'MD') && status === 'Approved') {
     const problems = supplierSelectionProblems(revision);
@@ -438,7 +495,7 @@ async function setStageStatus(revisionId, rawStage, status, { userId, userRole, 
   if (expectedCalculatedAt && revision.lastCalculatedAt && new Date(expectedCalculatedAt).getTime() !== new Date(revision.lastCalculatedAt).getTime()) {
     throw new ApiError('This revision was recalculated after you opened it - refresh and review the new figures before deciding.', 409);
   }
-  if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved' && (gpPctOf(revision) ?? 0) < GP_FLOOR_DEFAULT) {
+  if (isV2(revision) && !isV3(revision) && stage === 'MD' && status === 'Approved' && belowGpFloor(gpPctOf(revision) ?? 0, GP_FLOOR_DEFAULT)) {
     throw new ApiError(`Gross profit is below the ${GP_FLOOR_DEFAULT * 100}% floor - the deal cannot be finally approved. Return it for revisions.`, 400);
   }
 
@@ -584,11 +641,12 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
     const st = revision[STAGE_FIELD[stage]] || {};
     const why = cannotDecideReason(revision, stage, { userId, roles, ownerId });
     const selectionProblems = (stage === 'STAGE2' || stage === 'MD') && st.status === 'Pending' && revision.isCurrent ? supplierSelectionProblems(revision) : [];
-    const approveBlockedReason = stage === 'STAGE1' && stage1Sizing && !stage1Sizing.ok
+    const lineBlock = st.status === 'Pending' && revision.isCurrent ? approvalBlockedByLines(revision) : null;
+    const approveBlockedReason = lineBlock || (stage === 'STAGE1' && stage1Sizing && !stage1Sizing.ok
       ? `AC cable sizing: ${stage1Sizing.problems.join(' ')}`
       : selectionProblems.length
         ? `BOQ supplier selection: ${selectionProblems.join(' ')}`
-        : null;
+        : null);
     return {
       approveBlockedReason,
       key: stage,
@@ -659,7 +717,7 @@ async function listApprovalTasks({ userId, roles = [] }) {
   if (!projects.length) return [];
   const byRevision = new Map(projects.map(p => [String(p.currentRevision), p]));
   const revisions = await CommercialRevision.find({ _id: { $in: [...byRevision.keys()] }, isCurrent: true, status: { $ne: 'Draft' } })
-    .select('project revisionNumber status isCurrent approvalWorkflow stage1 stage2 md mdRequired mdThresholdOverride pricing.netExclVat pricing.cogs pricing.grossProfitPct boqLines.component boqLines.belowCost lastCalculatedAt releaseStatus')
+    .select('project revisionNumber status isCurrent approvalWorkflow stage1 stage2 md mdRequired mdThresholdOverride pricing.netExclVat pricing.cogs pricing.grossProfitPct boqLines.component boqLines.belowCost pricingConfigApplied.levers engineeringMode lastCalculatedAt releaseStatus')
     .lean();
   const tasks = [];
   for (const revision of revisions) {
@@ -710,6 +768,10 @@ module.exports = {
   recordResets,
   cannotDecideReason,
   computeMdRequired,
+  unpricedRevisionLines,
+  releaseBlockingLines,
+  approvalBlockedByLines,
+  missingSupplierLines,
   computeReleaseStatus,
   syncProjectRollups,
   waitingOn,

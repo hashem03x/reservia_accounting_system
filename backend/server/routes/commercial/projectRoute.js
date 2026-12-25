@@ -2,6 +2,7 @@ const express = require('express');
 const authController = require('../../controller/user/authController');
 const { requireCommercialAccess, requireCommercialRole } = require('../../middleware/commercialAccess');
 const projectController = require('../../controller/commercial/projectController');
+const boqController = require('../../controller/commercial/boqController');
 const handoffController = require('../../controller/commercial/handoffController');
 const projectAttachmentRoute = require('./projectAttachmentRoute');
 const requireActiveProject = require('../../middleware/commercialProjectActive');
@@ -47,6 +48,16 @@ router.get('/:id/hybrid-config', hybridSizingConfigController.getProjectConfig);
 router.put('/:id/hybrid-config', requireActiveProject('project'), hybridSizingConfigController.updateProjectConfig);
 router.post('/:id/hybrid-config/reset', requireActiveProject('project'), hybridSizingConfigController.resetProjectConfig);
 router.get('/:id/hybrid-config/history', hybridSizingConfigController.getProjectHistory);
+// DE-CR-CAT-01 Rev 03: basic mode, the BOQ template and import, engine preview, engineering status.
+const { optionAOnly, requireEngineeringEditor } = boqController;
+router.patch('/:id/engineering-status', optionAOnly, requireActiveProject('project'), boqController.setEngineeringStatus);
+router.get('/:id/boq-template', optionAOnly, boqController.getBoqTemplate);
+router.post('/:id/manual-lines', optionAOnly, requireActiveProject('project'), boqController.addManualLine);
+router.post('/:id/manual-lines/bulk', optionAOnly, requireActiveProject('project'), boqController.addBulkLines);
+router.post('/:id/manual-lines/parse', optionAOnly, requireActiveProject('project'), boqController.receiveLineFile, boqController.parseLines);
+router.post('/:id/engineering/preview', optionAOnly, requireEngineeringEditor, boqController.previewEngineering);
+router.post('/:id/engineering/clashes', optionAOnly, requireEngineeringEditor, boqController.findClashes);
+router.put('/:id/job-actuals', optionAOnly, requireActiveProject('project'), boqController.saveJobActuals);
 router.use('/:projectId/attachments', projectAttachmentRoute);
 
 module.exports = router;

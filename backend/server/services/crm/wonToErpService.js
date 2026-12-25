@@ -12,7 +12,9 @@ const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const { loadMatchingContext, matchLineToProduct } = require('../commercial/boqProductMatchingService');
 const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { getNextProjectNumber } = require('../project/projectNumberService');
-const { resolveProjectSector } = require('../project/sectorService');
+const { resolveCategorySector } = require('../project/sectorService');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { lineStatus, STATUS } = require('../../utils/commercial/boqLineRules');
 const pricingConfigService = require('../commercial/pricingConfigService');
 const { systemTypeOfCategory } = require('../../utils/commercial/constants');
 
@@ -70,8 +72,9 @@ async function findCogsAccountByName(name, session) {
 // carry it. Falls back to `total`/`unitPrice` for a line calculated before this feature existed
 // (netTotal absent) - for those, total already IS the (undiscounted) cost, so the fallback is exact,
 // not an approximation. Never reads list/net twice: a line with a real netTotal uses ONLY that.
-const netLineTotal = l => (typeof l.netTotal === 'number' ? l.netTotal : l.total);
-const netLineUnitPrice = l => (typeof l.netUnitPrice === 'number' ? l.netUnitPrice : l.unitPrice);
+// A line the client does costs Reservia nothing, whatever price it still carries.
+const netLineTotal = l => (l.byClient ? 0 : typeof l.netTotal === 'number' ? l.netTotal : l.total);
+const netLineUnitPrice = l => (l.byClient ? 0 : typeof l.netUnitPrice === 'number' ? l.netUnitPrice : l.unitPrice);
 
 async function buildAverageCostLines(revision, config, session) {
   const warnings = [];
@@ -159,7 +162,7 @@ async function buildErpBoqLines(boqLines, session) {
 
   for (const l of boqLines || []) {
     const lineTotal = netLineTotal(l);
-    if (!(lineTotal > 0) || !(l.qty > 0)) continue; // unpriced/zero-qty lines have nothing to compare
+    if (!(lineTotal > 0) || !(l.qty > 0)) continue; // by-client, unpriced and zero-qty lines have nothing to compare
 
     const { product: match, ambiguous, reason } = matchLineToProduct(l, context);
 
@@ -189,6 +192,23 @@ async function buildErpBoqLines(boqLines, session) {
   }
   const lines = [...byProduct.values()].map(({ total, ...line }) => line);
   return { lines, warnings };
+}
+
+/** C-07: every BOQ line of the Won revision. Quantity 0 is not supplied; a by-client line is recorded at zero cost. */
+function buildDealBoqLines(boqLines) {
+  return (boqLines || [])
+    .filter(l => lineStatus(l) !== STATUS.NOT_SUPPLIED)
+    .map(l => ({
+      component: l.component,
+      description: l.customerDescription || l.description || null,
+      scopeKey: l.scopeKey || null,
+      section: l.section || null,
+      unit: l.unit || null,
+      quantity: l.qty ?? null,
+      unitCost: netLineUnitPrice(l) ?? null,
+      totalCost: netLineTotal(l) ?? null,
+      byClient: l.byClient === true,
+    }));
 }
 
 // ---------------------------------------------------------------- W12: budget check
@@ -303,7 +323,7 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
       // Grid C&I" (etc.) is not yet a registered ERP Sector, this throws a clear, actionable error
       // rather than inventing one; the Won stays recorded, the ERP creation can be retried once a
       // matching Sector exists.
-      const sector = await resolveProjectSector(project.category, { session });
+      const sector = await resolveCategorySector(project.category, { session });
 
       // W7: Contract Value = NET price EXCLUDING VAT of the Won revision (the SELECTED option's own).
       const contractValue = priced.pricing?.netExclVat;
@@ -361,6 +381,8 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
             averageCostLines,
             customerPaymentTerms,
             boqLines,
+            category: categoryRegistry.canonical(project.category),
+            dealBoqLines: buildDealBoqLines(priced.boqLines),
             dealNumber: project.dealNumber || null,
             proposalNumber: proposal.proposalNumber,
             crmLeadNumber: project.crmLeadRef || null,
@@ -404,4 +426,4 @@ async function createErpProjectForWonDeal(commercialProjectId, { userId = null }
   }
 }
 
-module.exports = { createErpProjectForWonDeal, buildAverageCostLines, buildErpBoqLines, computeBudgetCheck };
+module.exports = { createErpProjectForWonDeal, buildAverageCostLines, buildErpBoqLines, buildDealBoqLines, computeBudgetCheck };

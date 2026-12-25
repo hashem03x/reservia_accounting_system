@@ -2,6 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
+const { unpricedLines } = require('../../utils/commercial/boqLineRules');
 const { priceLines, pricingLeversOf, markupMultiplier, grossProfitOf, withGrossProfit } = require('./commercialPricingService');
 
 // Deal Engine BOQ "Pricing" tab (2 Dec 2026) - the MD ONLY. The full pricing breakdown of a revision:
@@ -91,7 +92,8 @@ async function pricingBreakdown(revisionId, { roles }) {
       finalLineTotal: sum('finalLineTotal'),
       sellingTotal: sum('sellingTotal'),
       grossProfit: sum('grossProfit'),
-      unpricedLines: out.filter(l => l.lineCost == null).map(l => l.component),
+      // F-03: the same rule as approval and release - a 0 cost without a reason counts too.
+      unpricedLines: unpricedLines(lines).map(l => l.component),
     },
     // The project summary (Config v13 order): COGS, GP, sales bonus, engineering incentive, overhead,
     // contingency, EBITDA, net, VAT, final, per kWp - as stored on the revision, GP and EBITDA under

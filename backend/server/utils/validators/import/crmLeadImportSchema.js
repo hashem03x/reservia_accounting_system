@@ -1,6 +1,8 @@
 const { normalizeEgyptianPhone } = require('../../crm/phone');
 const { SEGMENTS, CHANNELS, SOURCES, GOVERNORATE_NAMES_EN } = require('../../crm/constants');
 const { parseSubmissionTimestamp } = require('../../crm/businessDate');
+const categoryRegistry = require('../../commercial/categoryRegistry');
+const { usesKwp } = require('../../crm/leadSize');
 const { processIntake, contentDigestId } = require('../../../services/crm/leadIntakeService');
 
 // Reservia CRM - bulk lead CSV import (Developer Brief: "bulk CSV import... dedupe/merge by
@@ -37,12 +39,14 @@ exports.headers = [
   'MonthlyBillEgp',
   'SystemSizeKwp',
   'ValueEgp',
+  'Category',
+  'SizeValue',
 ];
 
 // Channel is no longer mandatory as a COLUMN: an ad-platform Source implies it (ad_lead_form).
 exports.requiredHeaders = ['Phone'];
 
-exports.exampleRow = ['Ahmed Samir', '01012345678', 'ahmed@example.com', '', 'villa', 'Meta Ads', 'Villas November', '2026-11-09 10:00', '', 'Giza', '', '1800', '', ''];
+exports.exampleRow = ['Ahmed Samir', '01012345678', 'ahmed@example.com', '', 'villa', 'Meta Ads', 'Villas November', '2026-11-09 10:00', '', 'Giza', '', '1800', '', '', 'On-Grid C&I', ''];
 
 // Sources whose leads arrive through the platform's own lead form - Channel defaults accordingly.
 const SOURCE_DEFAULT_CHANNEL = { 'Meta Ads': 'ad_lead_form', TikTok: 'ad_lead_form', 'Google Ads': 'ad_lead_form', 'WhatsApp Direct': 'whatsapp' };
@@ -87,6 +91,8 @@ exports.validateRow = async function validateRow(row, context = {}) {
   const monthlyBillEgp = cell(row, 'MonthlyBillEgp');
   const systemSizeKwp = cell(row, 'SystemSizeKwp');
   const valueEgp = cell(row, 'ValueEgp');
+  const categoryRaw = cell(row, 'Category');
+  const sizeValue = cell(row, 'SizeValue');
 
   let phoneE164 = null;
   if (!phoneRaw) {
@@ -142,7 +148,17 @@ exports.validateRow = async function validateRow(row, context = {}) {
     }
   }
 
-  for (const [column, value] of [['MonthlyBillEgp', monthlyBillEgp], ['SystemSizeKwp', systemSizeKwp], ['ValueEgp', valueEgp]]) {
+  let category;
+  if (categoryRaw) {
+    await categoryRegistry.load();
+    const wanted = categoryRaw.toLowerCase();
+    category = categoryRegistry.list().find(c => [c.name, ...(c.aliases || [])].some(n => n.toLowerCase() === wanted))?.name;
+    if (!category) errors.push({ column: 'Category', value: categoryRaw, message: `Must be one of: ${categoryRegistry.names().join(', ')}.` });
+    else if (!usesKwp({ category }) && systemSizeKwp) errors.push({ column: 'SystemSizeKwp', value: systemSizeKwp, message: `${category} is not sized in kWp - leave this empty and use SizeValue.` });
+    else if (usesKwp({ category }) && sizeValue) errors.push({ column: 'SizeValue', value: sizeValue, message: `${category} is sized in kWp - leave this empty and use SystemSizeKwp.` });
+  }
+
+  for (const [column, value] of [['MonthlyBillEgp', monthlyBillEgp], ['SystemSizeKwp', systemSizeKwp], ['ValueEgp', valueEgp], ['SizeValue', sizeValue]]) {
     if (value && (Number.isNaN(Number(value)) || Number(value) < 0)) {
       errors.push({ column, value, message: 'Must be a non-negative number.' });
     }
@@ -169,6 +185,8 @@ exports.validateRow = async function validateRow(row, context = {}) {
       monthlyBillEgp: monthlyBillEgp ? Number(monthlyBillEgp) : undefined,
       systemSizeKwp: systemSizeKwp ? Number(systemSizeKwp) : undefined,
       valueEgp: valueEgp ? Number(valueEgp) : undefined,
+      category,
+      sizeValue: sizeValue ? Number(sizeValue) : undefined,
     },
   };
 };
@@ -232,4 +250,6 @@ exports.fieldSpecs = [
   { column: 'MonthlyBillEgp', required: 'no', description: 'Reported monthly electricity bill.', format: 'Number (EGP)', example: '1800' },
   { column: 'SystemSizeKwp', required: 'no', description: 'Estimated system size.', format: 'Number (kWp)', example: '5' },
   { column: 'ValueEgp', required: 'no', description: 'Estimated deal value.', format: 'Number (EGP)', example: '150000' },
+  { column: 'Category', required: 'no', description: 'Deal Engine category.', format: `One of: ${categoryRegistry.names().join(', ')}`, example: 'Solar Lighting' },
+  { column: 'SizeValue', required: 'no', description: 'Size for a category that is not sized in kWp (number of lights, litres per day).', format: 'Number', example: '47' },
 ];

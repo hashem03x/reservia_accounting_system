@@ -6,6 +6,7 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const ApiFeatures = require('../../utils/apiFeatures');
 const { canonicalMaterialKey } = require('../../utils/commercial/materialKey');
+const { waitingApproval, approvalGated, isApprovable } = require('../../utils/commercial/itemRating');
 const { assertCanAccessEnginePage, canSeeCosts, assertCanSeeCosts, redactMoney } = require('../../utils/commercial/dealEnginePermissions');
 
 // Pricing confidentiality (26 Nov 2026): Materials stays readable by every Deal Engine role that
@@ -29,7 +30,7 @@ function stripPriceQuery(query) {
   if (query.sort === undefined) delete query.sort;
   if (query.fields === undefined) delete query.fields;
 }
-const { ENGINE_SPECS, missingSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
+const { ENGINE_SPECS, missingSpecs, neededSpecs, completeSpecs, cleanSpecPatch } = require('../../utils/commercial/engineSpecs');
 const workbookImport = require('../../services/commercial/workbookImport/importService');
 const erpProductSync = require('../../services/commercial/workbookImport/erpProductSync');
 const { flagOpenRevisions } = require('../../services/commercial/priceListUploadService');
@@ -53,11 +54,15 @@ async function withSupplierNames(materials) {
   }));
 }
 
-/** Adds `missingSpecs` (labels of the technical data the design engines still need; [] = usable). */
+/**
+ * Adds `missingSpecs` (technical data without which an engine refuses the item; [] = usable),
+ * `calcMissing` (read by the lighting / water calculations; never blocks use by hand),
+ * `waitingApproval` (B-09) and `approvable`.
+ */
 function withSpecStatus(doc) {
   const m = typeof doc.toJSON === 'function' ? doc.toJSON() : doc;
-  if (m.category === undefined || m.attrs === undefined) return m;
-  return { ...m, missingSpecs: missingSpecs(m.category, m.attrs) };
+  if (m.category === undefined || (m.attrs === undefined && m.status === undefined)) return m;
+  return { ...m, missingSpecs: missingSpecs(m.category, m.attrs), calcMissing: neededSpecs(m.category, m.attrs), waitingApproval: waitingApproval(m), approvable: isApprovable(m) };
 }
 
 // Reservia Commercial - Material Price List admin. Price edits never overwrite history (the
@@ -121,6 +126,12 @@ exports.getSpecFields = asyncHandler(async (req, res) => {
   res.status(200).json(apiResponse('Spec fields', true, ENGINE_SPECS));
 });
 
+/** F-14: every category in use - the Materials filter and the BOQ item picker list these, built-in spec or not. */
+exports.listCategoriesInUse = asyncHandler(async (req, res) => {
+  const inUse = await MaterialItem.distinct('category', { archived: false });
+  res.status(200).json(apiResponse('Categories in use', true, inUse.filter(Boolean).sort((a, b) => a.localeCompare(b))));
+});
+
 exports.getMaterial = asyncHandler(async (req, res, next) => {
   const material = await MaterialItem.findById(req.params.id);
   if (!material) return next(new ApiError('Material not found.', 404));
@@ -182,6 +193,11 @@ exports.updateMaterial = asyncHandler(async (req, res, next) => {
   }
   delete rest.supplierPrices;
   delete rest.priceHistory;
+  if (waitingApproval(material)) {
+    if (approvalGated(material) && status !== undefined && status !== 'PLACEHOLDER') return next(new ApiError('This item is waiting for approval - the MD releases it with "Approved for pricing".', 400));
+    delete rest.sourceWorkbook;
+    delete rest.sourceSheet;
+  }
   // D-4: the key IS the item's ID (BOQ lines, revisions and dropdowns store it) - never changed by an
   // edit; merges, archiving and pricing approval have their own audited actions.
   for (const k of ['key', 'keyNorm', 'archived', 'archivedAt', 'archivedBy', 'mergedInto', 'mergedAt', 'mergedBy', 'approvedForPricing', '_id', 'createdBy']) delete rest[k];
@@ -214,7 +230,7 @@ exports.updateMaterial = asyncHandler(async (req, res, next) => {
   if (status !== undefined) {
     if (status === 'Available' && missing.length) return next(new ApiError(`${material.brand} ${material.model} cannot be made available yet - missing: ${missing.join(', ')}.`, 400));
     material.status = status;
-  } else if (material.status === 'PLACEHOLDER' && attrsPatch !== undefined && ENGINE_SPECS[material.category] && !missing.length) {
+  } else if (material.status === 'PLACEHOLDER' && attrsPatch !== undefined && !approvalGated(material) && completeSpecs(material.category, material.attrs)) {
     // Completed: the engines can now size with it.
     material.status = 'Available';
   }

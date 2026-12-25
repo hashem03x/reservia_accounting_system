@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Part A3 (30 Nov 2026) - per-line category addition and discount, and D10 per-person limits.
 // Acceptance (Part E): "Set 10% category addition and 5% discount on one BOQ line: only that line
@@ -164,6 +165,7 @@ maybeTest('A3: a new calculation prices every line with the category default and
 maybeTest('A3 (Part E): 10% category addition and 5% discount on ONE line - only that line changes; summary and feasibility follow; sign-offs reset', async () => {
   const t = await team();
   const { revisionId } = await deal(t);
+  await priceAllLines(api, t.md, revisionId);
   await CommercialRevision.updateOne({ _id: revisionId }, { $set: { 'pricing.grossProfitPct': 0.3 } });
   assert.equal((await sign(t.tech, revisionId, 'STAGE1')).status, 200);
   const before = await stored(revisionId);
@@ -314,6 +316,7 @@ function LEVERSOf(p) {
 maybeTest('D10: per-person limits - blank changes nothing; a personal maximum discount is enforced; signing above one\'s own net limit needs the MD', async () => {
   const t = await team();
   const { revisionId } = await deal(t);
+  await priceAllLines(api, t.md, revisionId);
   await CommercialRevision.updateOne({ _id: revisionId }, { $set: { 'pricing.grossProfitPct': 0.3 } });
   const line = pricedLine(await stored(revisionId));
   // blank: Sales may set 3% (inside the sector Sales limits)

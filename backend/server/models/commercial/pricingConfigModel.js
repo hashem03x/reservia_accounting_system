@@ -102,6 +102,9 @@ const pricingConfigSchema = new Schema(
     // text blocks. Stored sparse; defaults are merged on read.
     engine: { type: Schema.Types.Mixed, default: {} },
     proposal: { type: Schema.Types.Mixed, default: {} },
+    // DE-CR-CAT-01 Rev 03: defaults of solar lighting, solar water heating and the work around them
+    // (utils/commercial/scopeDefaults.js). Sparse, like `engine`; never read by a PV calculation.
+    scopes: { type: Schema.Types.Mixed, default: {} },
     note: { type: String, trim: true, maxlength: 500, default: '' },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     updatedByName: { type: String, default: null },

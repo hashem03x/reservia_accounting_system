@@ -16,7 +16,9 @@ const auditService = require('../system/auditService');
 const { trackEvent } = require('./amplitudeService');
 const { pickAutoAssignee, notifyAssignment, notifyReassignment, notifyUnassigned, notifyReopened, assignmentStrategy, AUTO_ASSIGN_CHANNELS } = require('./leadAssignmentService');
 const { GOVERNORATE_NAMES_EN, COMMENT_MAX_LENGTH } = require('../../utils/crm/constants');
-const { sizeError, OM_DEAL_TYPES } = require('../../utils/crm/leadSize');
+const { sizeError, OM_DEAL_TYPES, categoryOfLead, usesKwp } = require('../../utils/crm/leadSize');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { systemTypeOfCategory } = require('../../utils/commercial/constants');
 const { offerFirstReply, replyViaForActivityType, SLA_WORKING_HOURS, leadOriginAt, hoursToFirstReply } = require('./firstReplyService');
 const { touchFromIntakeInput, isAttributable, sameTouch, HISTORY_LIMIT } = require('../../utils/crm/attribution');
 
@@ -128,14 +130,26 @@ async function assertOmLinks(input) {
   }
 }
 
+/** DE-CR-CAT-01: today's name of a submitted category, null when none; an unknown one is refused. */
+function checkedCategory(name) {
+  if (!name) return null;
+  if (!categoryRegistry.isKnown(name)) throw new ApiError(`Category must be one of: ${categoryRegistry.names().join(', ')}.`, 400);
+  return categoryRegistry.canonical(name);
+}
+
 function newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTouch, lastTouch, userId }) {
+  const category = checkedCategory(input.category);
+  const dealType = input.dealType || 'new_system';
+  const pv = usesKwp({ category, dealType });
   return {
     refCode,
     name: input.name || null,
     phoneE164,
     email: input.email || null,
     segment: input.segment || 'unknown',
-    systemType: input.systemType || null,
+    systemType: category ? systemTypeOfCategory(category) : input.systemType || null,
+    category,
+    sizeValue: !pv && Number(input.sizeValue) > 0 ? Number(input.sizeValue) : null,
     governorate: input.governorate || null,
     // Change Request 1: a WhatsApp lead with no explicit source (the normal case - the
     // validator never requires one for this channel, see leadValidators.js) falls back to
@@ -145,8 +159,8 @@ function newLeadFields(input, { refCode, phoneE164, owner, submittedAt, firstTou
     channel: input.channel,
     partnerName: input.partnerName || null,
     monthlyBillEgp: input.monthlyBillEgp ?? null,
-    systemSizeKwp: Number(input.systemSizeKwp) > 0 ? Number(input.systemSizeKwp) : null,
-    dealType: input.dealType || 'new_system',
+    systemSizeKwp: pv && Number(input.systemSizeKwp) > 0 ? Number(input.systemSizeKwp) : null,
+    dealType,
     ...omFieldsOf(input),
     valueEgp: input.valueEgp ?? null,
     owner,
@@ -210,6 +224,8 @@ async function intakeLead(input, { userId = null, autoAssign = false, skipRepeat
   if (!phoneE164) throw new ApiError('Enter a valid Egyptian phone number.', 400);
   if (!input.channel) throw new ApiError('Choose how this lead reached us (the channel).', 400);
 
+  await categoryRegistry.load();
+  checkedCategory(input.category);
   await assertOmLinks(input);
   const existing = await Lead.findOne({ phoneE164 });
   if (existing) {
@@ -294,7 +310,8 @@ async function mergeRepeatEnquiry(lead, input, { userId, skipRepeatNote }) {
   if (!lead.name && input.name) fill.name = input.name;
   if (!lead.email && input.email) fill.email = String(input.email).toLowerCase();
   // L4: a repeat enquiry that brings a size fills a lead still flagged "Size missing" (never overwrites one).
-  if (!(lead.systemSizeKwp > 0) && Number(input.systemSizeKwp) > 0) fill.systemSizeKwp = Number(input.systemSizeKwp);
+  const sizeKey = usesKwp(lead) ? 'systemSizeKwp' : 'sizeValue';
+  if (!(lead[sizeKey] > 0) && Number(input[sizeKey]) > 0) fill[sizeKey] = Number(input[sizeKey]);
 
   const now = new Date();
   const { first, last } = intakeTouches(input, now);
@@ -383,8 +400,8 @@ async function reopenLostOnRepeat(lead, input, { userId = null } = {}) {
 
 // Fields a CRM user may correct on an existing lead (CRM Changes Required, item 1: the governorate
 // must be settable after intake so a failed Deal Engine sync can be fixed and retried).
-const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'systemType', 'dealType', 'monthlyBillEgp', 'systemSizeKwp', 'partnerName'];
-const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', systemType: 'System type', dealType: 'Deal type', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', partnerName: 'Partner' };
+const EDITABLE_FIELDS = ['name', 'email', 'governorate', 'segment', 'category', 'systemType', 'dealType', 'monthlyBillEgp', 'systemSizeKwp', 'sizeValue', 'partnerName'];
+const FIELD_LABELS = { name: 'Name', email: 'Email', governorate: 'Governorate', segment: 'Segment', systemType: 'System type', dealType: 'Deal type', monthlyBillEgp: 'Monthly bill (EGP)', systemSizeKwp: 'System size (kWp)', category: 'Category', sizeValue: 'Size', partnerName: 'Partner' };
 
 /**
  * Developer Note Rev 01, L1: one comment on the lead's timeline (type 'comment'), with its author and
@@ -409,11 +426,36 @@ async function updateLeadDetails(leadId, input, { userId = null } = {}) {
   const lead = await Lead.findById(leadId);
   if (!lead) throw new ApiError('Lead not found.', 404);
   if (input.governorate && !GOVERNORATE_NAMES_EN.includes(input.governorate)) throw new ApiError('Choose a governorate from the list.', 400);
+  await categoryRegistry.load();
+  // DE-CR-CAT-01: category and system type stay consistent; the size is kept in the category's own field.
+  const before = categoryOfLead(lead);
+  input = { ...input };
+  if (input.category !== undefined) {
+    input.category = checkedCategory(input.category);
+    if (input.category) input.systemType = systemTypeOfCategory(input.category);
+  } else if (input.systemType !== undefined && lead.category && systemTypeOfCategory(lead.category) !== (input.systemType || null)) {
+    input.category = null; // derived from the new system type
+  }
+  const next = {
+    category: input.category !== undefined ? input.category : lead.category,
+    dealType: input.dealType || lead.dealType || 'new_system',
+  };
+  const pv = usesKwp(next);
+  const [sizeKey, otherKey] = pv ? ['systemSizeKwp', 'sizeValue'] : ['sizeValue', 'systemSizeKwp'];
+  delete input[otherKey];
   // L2/L6: a size, when sent, is valid (> 0, two decimals) and never cleared - named for the deal type.
-  if (input.systemSizeKwp !== undefined) {
-    const message = sizeError(input.systemSizeKwp, { dealType: input.dealType || lead.dealType || 'new_system', required: false });
+  if (input[sizeKey] !== undefined) {
+    const message = sizeError(input[sizeKey], { ...next, required: false });
     if (message) throw new ApiError(message, 400);
-    input = { ...input, systemSizeKwp: Number(input.systemSizeKwp) };
+    input[sizeKey] = Number(input[sizeKey]);
+  }
+  if (lead[otherKey] != null) input[otherKey] = null;
+  // A number of lights is not a number of litres: a size in the old unit is not kept.
+  const unitOf = name => categoryRegistry.get(name)?.sizeUnit;
+  if (!pv && input.sizeValue === undefined && lead.sizeValue != null && unitOf(next.category) !== unitOf(before)) input.sizeValue = null;
+  if (input.category && input.category !== before) {
+    // eslint-disable-next-line global-require
+    await require('./commercialHandoffService').assertLeadCategoryChangeable(lead, input.category);
   }
   await assertOmLinks(input);
   const changes = [];
@@ -447,18 +489,11 @@ async function updateLeadDetails(leadId, input, { userId = null } = {}) {
   if (!changes.length) return shapeLead(lead);
   await lead.save();
   await Activity.create({ lead: lead._id, type: 'system', body: `Lead details updated. ${changes.join('; ')}.`, author: userId });
-  // A2: a system type changed after the Deal Engine project exists does not silently re-type the deal
-  // (its engineering inputs belong to the original category) - the timeline says what to do instead.
-  if (input.systemType !== undefined && lead.commercial?.project) {
+  // C-03: the category is carried to the Deal Engine project (A2: never silently once it has a revision).
+  // Only a real change: the Edit form re-sends the current category, which must never move the project.
+  if (categoryOfLead(lead) !== before && lead.commercial?.project) {
     // eslint-disable-next-line global-require
-    const { sectorForLead } = require('./commercialHandoffService');
-    // eslint-disable-next-line global-require
-    const CommercialProject = require('../../models/commercial/commercialProjectModel');
-    const project = await CommercialProject.findById(lead.commercial.project).select('category projectCode').lean();
-    const wanted = sectorForLead(lead).category;
-    if (project && project.category !== wanted) {
-      await Activity.create({ lead: lead._id, type: 'system', body: `The system type changed, but Deal Engine project ${project.projectCode} is still ${project.category}. Change its category on the project (or duplicate it into ${wanted} if it already has a revision).`, author: userId });
-    }
+    await require('./commercialHandoffService').carryLeadCategory(lead, { userId });
   }
   // Pending Fixes item 5: a renamed lead's Deal Engine project name follows it. Never fails the
   // edit itself - same "sync failures are recorded, not thrown" convention as the rest of this handoff.
@@ -580,6 +615,8 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
     governorate: input.governorate ?? lead.governorate ?? null,
     // Developer Note Rev 01, L4: no move past Contacted while the size is missing.
     systemSizeKwp: lead.systemSizeKwp ?? null,
+    sizeValue: lead.sizeValue ?? null,
+    category: lead.category,
     dealType: lead.dealType || 'new_system',
     // M1: an O&M contract / service call lead has no solar deal - its Won gate is the O&M record (wonGateBlocker).
     dealBlocker: input.to === 'won' && !OM_DEAL_TYPES.includes(lead.dealType) ? dealBlockerFor(lead, input.governorate ?? lead.governorate ?? null) : null,
@@ -591,6 +628,7 @@ async function changeStage(leadId, input, { userId = null, role, actor = null } 
     technicalAssigneeId: lead.technicalAssignee?._id || lead.technicalAssignee || null,
   };
   if (input.governorate && !GOVERNORATE_NAMES_EN.includes(input.governorate)) throw new ApiError('Choose a governorate from the list.', 400);
+  await categoryRegistry.load();
   const violations = evaluateStageTransition(ctx);
   let overridden = [];
   // Feature 5 - a Global Super Admin can override every rule an MD can (canOverride), PLUS the
@@ -806,6 +844,7 @@ async function createLeadInSession(input, { session, userId = null, note = null 
   const phoneE164 = normalizeEgyptianPhone(input.phone);
   if (!phoneE164) throw new ApiError('Enter a valid Egyptian phone number.', 400);
   if (!input.channel) throw new ApiError('Choose how this lead reached us (the channel).', 400);
+  await categoryRegistry.load();
   const now = new Date();
   const { first: firstTouch, last: lastTouch } = intakeTouches(input, now);
   const refCode = await generateRefCode(now, session);

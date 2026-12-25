@@ -9,6 +9,11 @@ const { proposalSettings, engineSettings, paymentTermsFor } = require('./dealEng
 const { renderProposalPdf } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
 const supplierPricing = require('./supplierPricing');
+const MaterialItem = require('../../models/commercial/materialItemModel');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { STATUS } = require('../../utils/commercial/boqLineRules');
+const { unpricedRevisionLines, releaseBlockingLines } = require('./approvalService');
+const scopes = require('./proposalScopes');
 
 /**
  * Developer Note Rev 01, P1: the supplier-price release rule checked on EVERY option printed on the
@@ -22,35 +27,52 @@ function releaseBlockers(revision) {
 }
 
 /**
- * Client retest 18 Dec 2026 (missing BOQ prices): every BOQ line of every option printed on the
- * proposal that has no price - quantity not 0 and no unit price or total (an engineer-entered 0 x 0
- * means "not needed" and is priced). A customer proposal is never produced with such a line; the
- * engineer prices it on the BOQ tab first. Never filled in with a guessed price.
+ * F-03 (and client retest 18 Dec 2026): every line of every printed option that blocks a customer copy -
+ * no price, or a cost of 0 with no reason (utils/commercial/boqLineRules). Never filled in with a guess.
  */
 function unpricedProposalLines(revision) {
   // eslint-disable-next-line global-require
   const opts = require('./revisionOptions').proposalOptions(revision);
   const list = opts.length ? opts : [revision];
-  const out = [];
-  for (const o of list) {
-    for (const l of o.boqLines || []) {
-      if (l.qty === 0) continue;
-      if (l.unitPrice == null || l.total == null) out.push({ optionKey: o.key || 'A', optionName: o.name || null, component: l.component, description: l.description || null });
-    }
-  }
-  return out;
+  // The approval rule (approvalService), over the printed options; plus an O&M service sold without a price.
+  const om = list.filter(scopes.omUnpriced).map(o => ({
+    component: 'O&M yearly price', description: null, status: STATUS.PRICE_NEEDED, optionKey: o.key || 'A', optionName: o.name || null,
+    message: `${list.length > 1 ? `Option ${o.key}: ` : ''}"O&M yearly price" has no price`,
+  }));
+  return [...unpricedRevisionLines(revision, list), ...om];
 }
 
-function assertNoUnpricedLines(revision, what) {
-  const missing = unpricedProposalLines(revision);
+/**
+ * What stops a customer copy. A blank price (or an O&M service sold without one) stops the draft preview
+ * and the issue, released or not (18 Dec 2026). F-03's new rule, a cost of 0 with no reason, stops the
+ * issue only, and not where a release already stands (T-26: releaseBlockingLines is empty for it).
+ */
+function blockingProposalLines(revision, { preview = false } = {}) {
+  const all = unpricedProposalLines(revision);
+  if (!preview && releaseBlockingLines(revision).length) return all;
+  return all.filter(m => m.status === STATUS.PRICE_NEEDED);
+}
+
+function assertNoUnpricedLines(revision, what, opts) {
+  const missing = blockingProposalLines(revision, opts);
   if (!missing.length) return;
-  const multi = (require('./revisionOptions').proposalOptions(revision) || []).length > 1; // eslint-disable-line global-require
-  const names = missing.map(m => (multi ? `Option ${m.optionKey}: ${m.component}` : m.component));
+  // eslint-disable-next-line global-require
+  const multi = (require('./revisionOptions').proposalOptions(revision) || []).length > 1;
+  const blank = missing.filter(m => m.status === STATUS.PRICE_NEEDED).map(m => (multi ? `Option ${m.optionKey}: ${m.component}` : m.component));
+  const reasons = missing.filter(m => m.status !== STATUS.PRICE_NEEDED).map(m => m.message);
+  if (blank.length) reasons.unshift(`${blank.length} BOQ line${blank.length > 1 ? 's have' : ' has'} no price (${blank.join(', ')})`);
   throw new ApiError(
-    `${what} cannot be produced: ${missing.length} BOQ line${missing.length > 1 ? 's have' : ' has'} no price (${names.join(', ')}). Price ${missing.length > 1 ? 'them' : 'it'} on the BOQ tab (quantity 0 and price 0 if not needed) and recalculate.`,
+    `${what} cannot be produced: ${reasons.join('; ')}. Price ${missing.length > 1 ? 'them' : 'it'} on the BOQ tab (quantity 0 and price 0 if not needed) and recalculate.`,
     400,
     { unpricedLines: missing }
   );
+}
+
+/** A customer copy needs a price and at least one line that is really supplied. */
+function assertPriced(revision) {
+  if (!revision.pricing || revision.pricing.netExclVat == null) {
+    throw new ApiError('Calculate the revision before producing a proposal: it has no price yet. Calculate it, or add and price its BOQ lines.', 400);
+  }
 }
 
 const WARRANTY_LABELS = { modules: 'Modules', inverter: 'Inverter', battery: 'Battery', workmanship: 'Workmanship' };
@@ -68,7 +90,7 @@ const EQUIPMENT_LINES = {
  * An option's own warrantyHeadline (if set) still wins; with no line at all the general short form is used.
  */
 function optionWarranty(option, settings, engineering = {}) {
-  const lines = (option.boqLines || []).filter(l => l && l.qty !== 0);
+  const lines = (option.boqLines || []).filter(l => l && l.qty !== 0 && !l.byClient);
   const byEq = settings.warrantyByEquipment || {};
   const brands = { modules: engineering.moduleBrand || null, inverter: engineering.inverterBrand || null };
   const items = [];
@@ -86,11 +108,13 @@ function optionWarranty(option, settings, engineering = {}) {
 }
 
 /** Every option printed on the proposal whose equipment has no configured warranty text. */
-function warrantyGapsOf(revision, settings) {
+function warrantyGapsOf(revision, settings, category = null) {
   // eslint-disable-next-line global-require
   const opts = require('./revisionOptions').proposalOptions(revision);
   const list = opts.length ? opts : [revision];
-  return list.flatMap(o => optionWarranty(o, settings).gaps.map(g => ({ optionKey: o.key || 'A', optionName: o.name || null, equipment: WARRANTY_LABELS[g] })));
+  // The configured equipment texts are PV wording: only the PV lines of a PV option can be missing one.
+  const pvPart = o => ({ ...o, boqLines: scopes.templateOf(o.category || category) === 'pv' ? (o.boqLines || []).filter(l => !l.scopeKey || l.scopeKey === 'main') : [] });
+  return list.flatMap(o => optionWarranty(pvPart(o), settings).gaps.map(g => ({ optionKey: o.key || 'A', optionName: o.name || null, equipment: WARRANTY_LABELS[g] })));
 }
 
 /**
@@ -130,6 +154,11 @@ const STAGE_TEXT = { stage1: 'Sales and Technical (Stage 1)', stage2: 'Sales and
 function systemWords(project, revision) {
   const ei = revision.engineeringInput || {};
   const mount = /ground/i.test(ei.structureType || '') ? 'ground-mounted' : 'rooftop';
+  const template = scopes.templateOf(project.category);
+  if (template !== 'pv') {
+    const noun = scopes.nounOf({ template, category: categoryRegistry.canonical(project.category) });
+    return { title: `${noun.charAt(0).toUpperCase()}${noun.slice(1)}, supply and installation`, noun };
+  }
   switch (project.category) {
     case 'Off-Grid':
       return { title: 'off-grid solar PV system with battery storage, supply and installation', noun: 'off-grid solar PV system' };
@@ -150,7 +179,12 @@ function systemWords(project, revision) {
  * `revision` directly, now computed from one OPTION (same field names: pricing/boqLines/
  * feasibility/engineeringResult/engineeringInput/ruleVersion - see revisionOptions.js).
  */
-function buildOptionData({ project, option, words, settings }) {
+function buildOptionData({ project, option: whole, words, settings, items = new Map() }) {
+  const groups = scopes.scopeGroups(whole, project);
+  const main = groups.find(g => g.key === 'main');
+  const pv = main?.template === 'pv';
+  // C-04: the PV figures of a combined project come from the PV lines only.
+  const option = pv && groups.length > 1 ? { ...whole, boqLines: main.lines } : whole;
   // eslint-disable-next-line global-require
   const p = option.pricing ? require('./commercialPricingService').withGrossProfit(option.pricing) : {};
   const er = option.engineeringResult || {};
@@ -162,7 +196,7 @@ function buildOptionData({ project, option, words, settings }) {
   const moduleLine = lines.find(l => /^PV Modules/i.test(l.component));
   const batteryLine = lines.find(l => /batter/i.test(l.component));
   const smallMax = settings.paymentTerms.smallDealMaxNetEgp;
-  return {
+  const data = {
     key: option.key || 'A',
     name: option.name || null,
     isRecommended: !!option.isRecommended,
@@ -185,7 +219,7 @@ function buildOptionData({ project, option, words, settings }) {
       acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
       batteryKwh: capacity.batteryKwh,
     },
-    boqLines: withoutSupplierOffers(lines),
+    boqLines: withoutSupplierOffers(whole.boqLines),
     // Developer Note Rev 01, P1 + client retest 18 Dec 2026: the warranty of THIS option - per equipment
     // it contains, with the selected brand (optionWarranty); the comparison table prints the headline.
     ...(w => ({ warrantyHeadline: w.headline, warrantyItems: w.items, warrantyGaps: w.gaps }))(optionWarranty(option, settings, {
@@ -197,6 +231,43 @@ function buildOptionData({ project, option, words, settings }) {
     // Client retest 18 Dec 2026: the category's terms (C&I 70/20/10), unless the option overrides them.
     paymentTerms: option.paymentTermsOverride || paymentTermsFor(settings, option.category || project.category),
   };
+  if (pv && groups.length === 1) return data;
+  return withScopes(data, { option: whole, project, groups, settings, items });
+}
+
+/** Adds the non-PV scopes of a lighting / water heating / combined option (section 7). */
+function withScopes(data, { option, project, groups, settings, items }) {
+  const texts = scopes.scopeTexts(settings.scopes);
+  const workmanship = String(settings.warrantyByEquipment?.workmanship || '').trim();
+  const main = groups.find(g => g.key === 'main');
+  const pv = main?.template === 'pv';
+  const described = groups.filter(g => g.template !== 'pv').map(g => scopes.describeScope(g, { option, groups, project, items, texts, workmanship }));
+  data.scopes = described;
+  data.om = scopes.omStatement(option);
+  data.scopeTexts = { budgetOffer: texts.budgetOffer, delivery: texts.delivery, priceNote: texts.priceNote, terms: texts.terms };
+  const warranty = described.flatMap(s => s.warranty.map(([label, text]) => `${label}: ${text}`)).join('; ');
+  if (pv) {
+    data.pvTotals = scopes.totalsOf(main, groups, option);
+    data.pvLines = withoutSupplierOffers(main.lines);
+    data.title = data.title.replace(', supply and installation', ` with ${described.map(s => s.name.toLowerCase()).join(' and ')}, supply and installation`);
+    data.warrantyHeadline = [data.warrantyHeadline, warranty].filter(Boolean).join('; ') || null;
+    return data;
+  }
+  const first = described[0];
+  const installs = described.some(s => s.installs);
+  data.title = `${first.noun.charAt(0).toUpperCase()}${first.noun.slice(1)}${described.slice(1).map(s => ` with ${s.name.toLowerCase()}`).join('')}, supply${installs ? ' and installation' : ''}`;
+  data.systemNoun = first.noun;
+  data.pv = false;
+  // Nothing from the PV calculation belongs on these offers.
+  data.feasibility = null;
+  data.engineering = {};
+  data.warrantyItems = [];
+  data.warrantyGaps = [];
+  data.warrantyHeadline = option.warrantyHeadline || warranty || null;
+  // The standard payment wording names PV equipment; the percentages are unchanged.
+  const terms = data.paymentTerms;
+  data.paymentTerms = Object.fromEntries(Object.entries(terms).map(([k, v]) => [k, typeof v === 'string' ? v.replace(/of modules and inverter/gi, 'of the equipment') : v]));
+  return data;
 }
 
 /**
@@ -206,6 +277,7 @@ function buildOptionData({ project, option, words, settings }) {
 function comparisonRow(optionData) {
   const h = optionData.feasibility?.headline || null;
   return {
+    ...(optionData.pv === false ? { size: optionData.scopes.map(s => s.headline).filter(Boolean).join('; '), unitPrice: optionData.scopes[0]?.unitPrice || null } : {}),
     key: optionData.key,
     name: optionData.name,
     isRecommended: optionData.isRecommended,
@@ -258,7 +330,7 @@ function approvalsOf(revision) {
  * the RECOMMENDED option (or the sole option on a single-option revision, byte-identical to before)
  * - so nothing that already reads `data.pricing` etc. directly needs to change.
  */
-function buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy = null }) {
+function buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy = null, items = new Map() }) {
   const approvals = approvalsOf(revision);
   const validUntil = new Date(issueDate.getTime() + settings.validityDays * 86400000);
   // eslint-disable-next-line global-require
@@ -270,11 +342,11 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
   // eslint-disable-next-line global-require
   const tier = require('./approvalService').optionTierSummary(revision);
   const optionData = rawOptions.map(option => {
-    const od = buildOptionData({ project, option, words: systemWords({ category: option.category || project.category }, option), settings });
+    const od = buildOptionData({ project, option, words: systemWords({ category: option.category || project.category }, option), settings, items });
     const t = tier && tier.perOption.find(x => x.key === od.key);
     if (t) od.approvalTier = { tier: t.tier, mdRequired: t.mdRequired, reasons: t.reasons };
     // Developer Note Rev 01, M4: the option's O&M section - a separate annual fee under the EPC price.
-    if (omPolicy) {
+    if (omPolicy && od.pv !== false) {
       // eslint-disable-next-line global-require
       const offer = require('./omSection').omOfferFor(option, project, omPolicy);
       if (offer && !offer.incomplete) od.omOffer = offer;
@@ -284,6 +356,8 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
   const primary = optionData.find(o => o.isRecommended) || optionData[0];
 
   const data = {
+    // Set from DE-CR-CAT-01 on. An issued snapshot without it re-renders as it was issued (T-17).
+    outputVersion: 2,
     proposalNumber,
     dealNumber: project.dealNumber || null,
     issueDate,
@@ -309,6 +383,11 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
   };
   // M4: a single-option proposal prints the O&M section from the top-level data.
   if (primary.omOffer) data.omOffer = primary.omOffer;
+  for (const k of ['scopes', 'om', 'scopeTexts', 'pv', 'pvTotals', 'pvLines']) if (primary[k] !== undefined) data[k] = primary[k];
+  // B-15: one option priced without completed engineering makes the whole document a budget offer.
+  if (rawOptions.some(o => scopes.isBudgetOffer(o, project))) {
+    data.budgetOffer = scopes.scopeTexts(settings.scopes).budgetOffer;
+  }
   if (optionData.length > 1) {
     data.comparisonTable = optionData.map(comparisonRow);
     data.options = optionData;
@@ -322,19 +401,31 @@ async function loadForDocument(revisionId) {
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   const project = await CommercialProject.findById(revision.project).populate('customer', 'name');
   if (!project) throw new ApiError('Deal Engine project not found.', 404);
-  if (!revision.pricing || revision.pricing.netExclVat == null) throw new ApiError('Calculate the revision before producing a proposal.', 400);
+  assertPriced(revision);
   return { revision, project };
 }
+
+/** The Price Book items the printed lines were picked from - their warranty years and lumens. */
+async function itemsOf(revision) {
+  // eslint-disable-next-line global-require
+  const keys = require('./revisionOptions').proposalOptions(revision).flatMap(o => (o.boqLines || []).map(l => l.materialItemKey)).filter(Boolean);
+  if (!keys.length) return new Map();
+  const items = await MaterialItem.find({ key: { $in: [...new Set(keys)] } }).select('key category attrs').lean();
+  return new Map(items.map(i => [i.key, i]));
+}
+
+/** The wording block is kept beside the PV proposal settings in Pricing Config. */
+const settingsOf = config => ({ ...proposalSettings(config), scopes: config?.proposal?.scopes });
 
 /** C14 / C16: a preview of the NEXT proposal, before (or after) approvals - always watermarked DRAFT. */
 async function previewProposal(revisionId, { copy = 'customer' } = {}) {
   const { revision, project } = await loadForDocument(revisionId);
-  // The customer copy is never generated with an unpriced line; the internal copy may be previewed.
-  if (copy !== 'internal') assertNoUnpricedLines(revision, 'The customer proposal');
+  // The customer copy is never generated with a blank price; the internal copy may be previewed.
+  if (copy !== 'internal') assertNoUnpricedLines(revision, 'The customer proposal', { preview: true });
   if (await ensureDealIdentifiers(project)) await project.save();
   const config = await pricingConfigService.getEffectiveConfig(project._id);
-  const settings = proposalSettings(config);
-  const data = buildProposalData({ project, revision, proposalNumber: project.proposalNumber || `${project.dealNumber}-P01`, issueDate: new Date(), settings, omPolicy: engineSettings(config).om });
+  const settings = settingsOf(config);
+  const data = buildProposalData({ project, revision, proposalNumber: project.proposalNumber || `${project.dealNumber}-P01`, issueDate: new Date(), settings, omPolicy: engineSettings(config).om, items: await itemsOf(revision) });
   return { pdf: await renderProposalPdf(data, { copy, draft: true }), proposalNumber: data.proposalNumber };
 }
 
@@ -387,12 +478,14 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
   if (revision.engineeringResult?.acCable?.protectionOk === false) {
     throw new ApiError(`This revision's AC cable sizing failed (${revision.engineeringResult.acCable.error || revision.engineeringResult.acCable.flag}) - recalculate it before issuing a proposal.`, 400);
   }
+  // Client retest 18 Dec 2026: an unpriced BOQ line blocks the release - no override. Checked before the
+  // release status so the refusal names the line.
+  assertNoUnpricedLines(revision, 'The proposal');
   if (revision.releaseStatus !== 'APPROVED FOR ISSUE') {
     throw new ApiError('This revision is NOT RELEASED - every required approval stage must be Approved before a proposal can be issued.', 400);
   }
 
-  // Client retest 18 Dec 2026: an unpriced BOQ line blocks the release - no override.
-  assertNoUnpricedLines(revision, 'The proposal');
+  assertPriced(revision);
 
   // C20 - stale Reference prices and non-Approved suppliers block the release, unless overridden.
   const blockers = releaseBlockers(revision);
@@ -414,9 +507,9 @@ async function issueProposal(revisionId, { userId, userName = null, crmRole = nu
   const version = (await CommercialProposal.countDocuments({ project: revision.project })) + 1;
   const proposalNumber = proposalNumberFor(project.dealNumber, version);
   const config = await pricingConfigService.getEffectiveConfig(project._id);
-  const settings = proposalSettings(config);
+  const settings = settingsOf(config);
   const issueDate = new Date();
-  const data = buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy: engineSettings(config).om });
+  const data = buildProposalData({ project, revision, proposalNumber, issueDate, settings, omPolicy: engineSettings(config).om, items: await itemsOf(revision) });
   if (releaseOverride) data.releaseOverride = releaseOverride;
   const pdf = await renderProposalPdf(data, { copy: 'customer', draft: false });
   const pdfHash = crypto.createHash('sha256').update(pdf).digest('hex');
@@ -480,12 +573,33 @@ async function listProposalsForProject(projectId) {
   return CommercialProposal.find({ project: projectId }).select('-documentSnapshot').populate('issuedBy', 'name').sort({ version: -1 });
 }
 
+/** Selling subtotals of each scope of the recommended option - no cost or GP. Empty for a single scope. */
+function scopeSubtotals(revision, project) {
+  // eslint-disable-next-line global-require
+  const option = require('./revisionOptions').recommendedOption(revision);
+  const groups = scopes.scopeGroups(option, project);
+  if (groups.length < 2) return [];
+  return groups.map(g => ({ key: g.key, category: categoryRegistry.canonical(g.category), ...scopes.totalsOf(g, groups, option) }));
+}
+
 /** C20 preview: what would block the release of this revision right now (shown on the Proposal tab). */
 async function releaseCheck(revisionId) {
   const revision = await CommercialRevision.findById(revisionId).lean();
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  const project = (await CommercialProject.findById(revision.project).lean()) || {};
   const settings = proposalSettings(await pricingConfigService.getActiveConfig());
-  return { blockers: releaseBlockers(revision), unpricedLines: unpricedProposalLines(revision), warrantyGaps: warrantyGapsOf(revision, settings), priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation, priceChangedItems: revision.priceChangedItems || [] };
+  // eslint-disable-next-line global-require
+  const options = require('./revisionOptions').proposalOptions(revision);
+  return {
+    blockers: releaseBlockers(revision),
+    unpricedLines: blockingProposalLines(revision),
+    warrantyGaps: warrantyGapsOf(revision, settings, project.category),
+    priceChangedSinceCalculation: !!revision.priceChangedSinceCalculation,
+    priceChangedItems: revision.priceChangedItems || [],
+    hasPrice: revision.pricing?.netExclVat != null,
+    budgetOffer: options.some(o => scopes.isBudgetOffer(o, project)),
+    scopeTotals: scopeSubtotals(revision, project),
+  };
 }
 
 module.exports = { releaseCheck, unpricedProposalLines, issueProposal, previewProposal, getProposalPdf, listProposalsForProject, buildProposalData, withoutSupplierOffers, systemWords, buildOptionData, comparisonRow, omComparisonFields, optionWarranty, warrantyGapsOf };

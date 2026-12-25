@@ -284,21 +284,43 @@ maybeTest('A2: CRM - system type is editable (timeline), exported, and broken do
   assert.equal(block.find(r => r.systemType === 'off_grid').open, 1);
   assert.equal(block.find(r => r.systemType === 'none').open, 0);
 
-  assert.equal(leadExport.HEADERS[leadExport.HEADERS.length - 1], 'SystemType', 'appended, never inserted');
+  // DE-CR-CAT-01 appended Category, Size, SizeUnit after SystemType, which keeps its column.
+  assert.equal(leadExport.HEADERS.indexOf('SystemType'), 19, 'appended, never inserted');
+  assert.deepEqual(leadExport.HEADERS.slice(19), ['SystemType', 'Category', 'Size', 'SizeUnit']);
   const rows = await leadExport.buildLeadExportRows({ _id: { $in: [a._id, b._id] } });
-  assert.deepEqual(rows.map(r => r[r.length - 1]), ['Hybrid', 'Hybrid']);
+  assert.deepEqual(rows.map(r => r.slice(19)), [['Hybrid', 'Hybrid', '', ''], ['Hybrid', 'Hybrid', '', '']]);
 
   // the schema refuses an unknown type
   await assert.rejects(() => makeLead({ systemType: 'solar_thermal' }), /systemType/);
 });
 
-maybeTest('A2: changing the system type after the Deal Engine project exists never re-types the deal silently - the timeline says what to do', async () => {
-  const lead = await makeLead({ systemType: 'on_grid' });
-  const { project } = await handoff.ensureProjectForLead(lead, { userId: null });
-  assert.equal(project.category, 'On-Grid C&I');
-  await Lead.updateOne({ _id: lead._id }, { $set: { commercial: { project: project._id } } });
-  await leadService.updateLeadDetails(lead._id, { systemType: 'hybrid' }, { userId: null });
-  assert.equal((await CommercialProject.findById(project._id).lean()).category, 'On-Grid C&I');
-  const notes = await Activity.find({ lead: lead._id, type: 'system' }).lean();
-  assert.ok(notes.some(n => /still On-Grid C&I/.test(n.body) && /Hybrid/.test(n.body)), notes.map(n => n.body).join(' | '));
+// DE-CR-CAT-01 C-03/C-06: with no revision the change is carried to the project; once it has BOQ
+// lines the project stays as it is. Either way the timeline says so.
+maybeTest('A2: changing the system type after the Deal Engine project exists never re-types the deal silently - the timeline says what happened', async () => {
+  const linkedProject = async () => {
+    const lead = await makeLead({ systemType: 'on_grid' });
+    const { project } = await handoff.ensureProjectForLead(lead, { userId: null });
+    assert.equal(project.category, 'On-Grid C&I');
+    await Lead.updateOne({ _id: lead._id }, { $set: { commercial: { project: project._id } } });
+    return { lead, project };
+  };
+  const notesOf = async lead => (await Activity.find({ lead: lead._id, type: 'system' }).lean()).map(n => n.body).join(' | ');
+
+  const open = await linkedProject();
+  await leadService.updateLeadDetails(open.lead._id, { systemType: 'hybrid' }, { userId: null });
+  const moved = await CommercialProject.findById(open.project._id).lean();
+  assert.equal(moved.category, 'Hybrid');
+  assert.equal(moved.projectCode, open.project.projectCode);
+  assert.match(await notesOf(open.lead), /moved from On-Grid C&I to Hybrid \(it keeps its number\)/);
+
+  const priced = await linkedProject();
+  const { insertedId } = await CommercialRevision.collection.insertOne({ project: priced.project._id, revisionNumber: 1, boqLines: [{ component: 'PV Modules', qty: 10 }] });
+  await CommercialProject.updateOne({ _id: priced.project._id }, { $set: { currentRevision: insertedId } });
+  await assert.rejects(() => leadService.updateLeadDetails(priced.lead._id, { category: 'Hybrid' }, { userId: null }), /already has BOQ lines/);
+  await leadService.updateLeadDetails(priced.lead._id, { systemType: 'hybrid' }, { userId: null });
+  const kept = await CommercialProject.findById(priced.project._id).lean();
+  assert.equal(kept.category, 'On-Grid C&I');
+  assert.equal(kept.projectCode, priced.project.projectCode);
+  assert.equal(String(kept.currentRevision), String(insertedId));
+  assert.match(await notesOf(priced.lead), /still On-Grid C&I.*into Hybrid/);
 });

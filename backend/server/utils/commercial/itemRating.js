@@ -15,8 +15,21 @@ const norm = v => String(v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const APPROVABLE_CATEGORIES = [
   'AC Breaker', 'DC Breaker', 'Electrical Protection', 'MC4 Connectors', 'Cable Lug', 'Cable Tray', 'Accessories', 'Mounting Structure', 'Metallic Panel',
   'Submersible Pump', 'Pump Motor', 'Pipe', 'Well Accessories',
+  // DE-CR-CAT-01 Rev 03, PB-01 to PB-05.
+  'Solar Light', 'Pole and Bracket', 'Solar Water Heater', 'Solar Collector', 'Hot Water Part',
 ];
 const NOT_APPROVABLE = ['PV Modules', 'On-Grid Inverter', 'Off-Grid Inverter', 'Hybrid Inverter', 'Solar Inverter (off-grid)', 'Lithium Batteries', 'AC Cable'];
+
+// B-09: an item saved from a manual BOQ line is "Waiting for approval" - PLACEHOLDER without
+// "Approved for pricing" - and is not usable by another project until then. PV modules, inverters,
+// batteries and AC cable keep their own gate (full technical data) instead of the approval.
+const MANUAL_LINE_SOURCE = 'Saved from a manual BOQ line';
+const fromManualLine = item => !!item && item.sourceWorkbook === MANUAL_LINE_SOURCE;
+const waitingApproval = item => fromManualLine(item) && item.status === 'PLACEHOLDER' && !item.approvedForPricing?.at;
+/** Waiting items that only the MD's approval (never completing data) can release. */
+const approvalGated = item => waitingApproval(item) && !NOT_APPROVABLE.includes(item.category);
+/** Where "Approved for pricing" may be set. */
+const isApprovable = item => APPROVABLE_CATEGORIES.includes(item.category) || (fromManualLine(item) && !NOT_APPROVABLE.includes(item.category));
 
 // category -> how its rating is read from `attrs` (null = the category has no rating: every item of
 // the category with the same unit is equivalent, e.g. standard MC4 connector pairs).
@@ -68,4 +81,4 @@ function ratingLabel(item) {
   return `${item.category} ${r.value} ${r.unit}`;
 }
 
-module.exports = { APPROVABLE_CATEGORIES, NOT_APPROVABLE, EQUIVALENT_CATEGORIES, COMPONENT_CATEGORY, ratingOf, isEquivalent, ratingLabel };
+module.exports = { MANUAL_LINE_SOURCE, fromManualLine, waitingApproval, approvalGated, isApprovable, APPROVABLE_CATEGORIES, NOT_APPROVABLE, EQUIVALENT_CATEGORIES, COMPONENT_CATEGORY, ratingOf, isEquivalent, ratingLabel };

@@ -17,7 +17,7 @@
 // INTEGRITY never are: a won deal stays won, Lost needs a reason, Won needs a contract value, the
 // follow-up date stays mandatory, and the technical role's restrictions stay in force.
 
-const { sizeLabel } = require('./leadSize');
+const { sizeLabel, usesKwp } = require('./leadSize');
 
 const STAGES = ['new', 'contacted', 'qualified', 'site_survey', 'proposal_sent', 'negotiation', 'won', 'lost'];
 // The six "working" stages a deal moves through before it is decided - 'won'/'lost' are terminal
@@ -185,8 +185,10 @@ function evaluateStageTransition(ctx) {
   if ('governorate' in ctx && (ctx.to === 'won' || (toIndex !== -1 && toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) && !String(ctx.governorate || '').trim()) {
     violations.push(violation('GOVERNORATE_REQUIRED'));
   }
-  if ('systemSizeKwp' in ctx && !(Number(ctx.systemSizeKwp) > 0) && SIZE_GATE_FROM.includes(ctx.from) && (ctx.to === 'won' || toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) {
-    violations.push(violation('SIZE_REQUIRED', `Size missing: enter the ${sizeLabel(ctx.dealType)} on the lead before moving it past Contacted.`));
+  // DE-CR-CAT-01: the gate reads the size of the lead's own category (kWp, or sizeValue).
+  const size = usesKwp(ctx) ? ctx.systemSizeKwp : ctx.sizeValue;
+  if ('systemSizeKwp' in ctx && !(Number(size) > 0) && SIZE_GATE_FROM.includes(ctx.from) && (ctx.to === 'won' || toIndex >= FOLLOW_UP_REQUIRED_FROM_INDEX)) {
+    violations.push(violation('SIZE_REQUIRED', `Size missing: enter the ${sizeLabel(ctx.dealType, ctx.category)} on the lead before moving it past Contacted.`));
   }
   if (ctx.to === 'won' && ctx.dealBlocker) {
     violations.push(

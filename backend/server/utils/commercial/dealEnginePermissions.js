@@ -1,7 +1,7 @@
 'use strict';
 
 const ApiError = require('../apiError');
-const { priceCommercialRevision } = require('../../services/commercial/commercialPricingService');
+const { priceCommercialRevision, isBelowGpFloor } = require('../../services/commercial/commercialPricingService');
 
 // Reservia Deal Engine - Changes Required Rev 02 (19 Nov 2026), R1-R4 + R12-R13: the ONE place the
 // tab/field visibility matrix (section 4) and the pricing-authority split (section 5) are defined.
@@ -226,9 +226,12 @@ const PRICE_INPUT_KEYS = [
 const SELLING_INPUT_KEYS = ['contingencyRate', 'profitMarginRate', 'vatRate'];
 const COST_INPUT_KEYS = PRICE_INPUT_KEYS.filter(k => !SELLING_INPUT_KEYS.includes(k));
 
+// DE-CR-CAT-01 5.2: what a line added by hand holds about its cost, supplier, quote and internal note.
+const BOQ_LINE_QUOTE_FIELDS = ['typedUnitCost', 'vatBasis', 'supplierNameTyped', 'ownWork', 'quoteDate', 'quoteValidUntil', 'quoteFile', 'internalNote'];
+
 /** BOQ line fields that carry a COST or its supplier source. */
 // finalLineTotal (2 Dec 2026) = line cost + category addition - discount: cost-derived, no markup.
-const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'finalLineTotal', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote'];
+const BOQ_LINE_PRICE_FIELDS = ['unitPrice', 'total', 'finalLineTotal', 'autoUnitPrice', 'foreignPrice', 'priceSource', 'supplierCode', 'supplierName', 'supplierStatus', 'priceFlags', 'priceCurrency', 'fxRate', 'priceCheckedAt', 'priceValidUntil', 'priceStaleReason', 'priceNote', 'supplierComparison', 'cheaperQuote', 'netUnitPrice', 'netTotal', ...BOQ_LINE_QUOTE_FIELDS];
 /** BOQ line fields that carry SELLING information (per-line pricing, Part A3). */
 const BOQ_LINE_SELLING_FIELDS = ['unitAfterCategoryAddition', 'lineAfterCategoryAddition', 'unitSellingPrice', 'lineSellingTotal', 'lineMarginPct', 'lineMargin', 'belowCost', 'markupBuild'];
 // 4 Dec 2026 ("Supplier Discount & Net COGS Pricing"): negotiated supplier terms - MORE sensitive
@@ -266,7 +269,7 @@ function costBoqLine(line, roles = []) {
 function technicalBoqLine(line) {
   const out = { ...line };
   for (const k of [...BOQ_LINE_PRICE_FIELDS, ...BOQ_LINE_SELLING_FIELDS, ...BOQ_LINE_SUPPLIER_DISCOUNT_FIELDS]) delete out[k];
-  for (const k of ['description', 'notes', 'flag']) if (out[k]) out[k] = scrubMoneyText(out[k]);
+  for (const k of ['description', 'notes', 'flag', 'zeroCostReason', 'customerDescription']) if (out[k]) out[k] = scrubMoneyText(out[k]);
   return out;
 }
 
@@ -445,6 +448,11 @@ function assertCanAccessEnginePage(roles, page, action = 'view') {
   }
 }
 
+// History entries of BOQ lines are written as `BOQ line "name" - label` (revisionService.js).
+const COST_HISTORY_LABELS = ['unit cost', 'typed cost', 'VAT basis', 'supplier', 'quote date', 'quote valid until', 'quote file', 'internal note'];
+const isLineHistory = field => String(field || '').startsWith('BOQ line "');
+const isCostHistory = field => isLineHistory(field) && COST_HISTORY_LABELS.some(label => String(field).endsWith(`" - ${label}`));
+
 /**
  * R12: redacts a plain CommercialProject object for the given roles - price/GP/release-status
  * fields disappear entirely (not just zeroed) for roles the Overview-pricing row hides them from
@@ -459,7 +467,8 @@ function shapeProjectForRole(projectObj, roles) {
     delete out.erpBudget;
     // The edit history records the deal value's old -> new value too.
     if (Array.isArray(out.editHistory)) {
-      out.editHistory = out.editHistory.map(h => ({ ...h, changes: (h.changes || []).filter(c => !isMoneyKey(c.field || '')) })).filter(h => h.changes.length);
+      // A BOQ line's entry is named after the line, so it is judged by isCostHistory below instead.
+      out.editHistory = out.editHistory.map(h => ({ ...h, changes: (h.changes || []).filter(c => isLineHistory(c.field) || !isMoneyKey(c.field || '')) })).filter(h => h.changes.length);
     }
   }
   // Region Management (18 Dec 2026): a region change's repricing figures follow the same rules as the
@@ -479,6 +488,12 @@ function shapeProjectForRole(projectObj, roles) {
       return { ...h, repricing: { ...h.repricing, options: h.repricing.options.map(o => ({ ...o, before: strip(o.before), after: strip(o.after) })) } };
     });
   }
+  // T-06 history: a change of a line's cost, supplier, quote or internal note follows the line's rules.
+  if (Array.isArray(out.editHistory) && !canSeeCosts(roles)) {
+    out.editHistory = out.editHistory
+      .map(h => ({ ...plainObject(h), changes: (h.changes || []).filter(c => !isCostHistory(c.field)).map(plainObject) }))
+      .filter(h => h.changes.length);
+  }
   if (out.currentRevision && typeof out.currentRevision === 'object') {
     out.currentRevision = shapeRevisionForRole(out.currentRevision, roles);
   }
@@ -497,6 +512,43 @@ function costRecalcSummary(summary) {
     return o;
   };
   return strip(summary);
+}
+
+const plainObject = v => (v && typeof v.toObject === 'function' ? v.toObject() : v);
+
+/** A manual line or a remembered line edit for a role without cost access. */
+function withoutCostFields(line) {
+  const out = { ...plainObject(line) };
+  for (const k of ['unitPrice', ...BOQ_LINE_QUOTE_FIELDS]) delete out[k];
+  for (const k of ['description', 'zeroCostReason', 'customerDescription']) if (out[k]) out[k] = scrubMoneyText(out[k]);
+  return out;
+}
+
+/**
+ * DE-CR-CAT-01: the revision fields added for extra scopes, subtotals and O&M, by the same rules as
+ * the rest - 'cost' (Technical Engineer: costs, never selling) or 'none' (quantities only).
+ */
+function redactScopeFields(out, level) {
+  if (Array.isArray(out.extraScopes)) {
+    out.extraScopes = out.extraScopes.map(s => {
+      if (level === 'none') return { ...s, engineeringInput: redactMoney(s.engineeringInput), engineeringResult: redactMoney(s.engineeringResult) };
+      const input = { ...s.engineeringInput };
+      for (const k of SELLING_INPUT_KEYS) delete input[k];
+      return { ...s, engineeringInput: input };
+    });
+  }
+  if (Array.isArray(out.scopeTotals)) out.scopeTotals = out.scopeTotals.map(t => ({ key: t.key, category: t.category, ...(level === 'cost' ? { cogs: t.cogs } : {}) }));
+  if (Array.isArray(out.engineeringWarnings) && level === 'none') out.engineeringWarnings = out.engineeringWarnings.map(w => ({ ...w, message: scrubMoneyText(w.message), reason: w.reason ? scrubMoneyText(w.reason) : w.reason }));
+  if (Array.isArray(out.lineEdits) && level === 'none') out.lineEdits = out.lineEdits.map(withoutCostFields);
+  if (out.omBuild) {
+    const { yearlyPrice, shareOfInstallation, ...om } = out.omBuild;
+    om.warnings = (om.warnings || []).filter(w => !w.selling);
+    if (level === 'none') {
+      delete om.yearlyCost;
+      om.lines = (om.lines || []).map(technicalBoqLine);
+    }
+    out.omBuild = om;
+  }
 }
 
 /**
@@ -529,6 +581,7 @@ function redactRevisionFields(out, roles) {
     }
     if (out.engineSettingsApplied) out.engineSettingsApplied = redactMoney(out.engineSettingsApplied);
     if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(l => costBoqLine(l, roles));
+    redactScopeFields(out, 'cost');
     if (out.recalcSummary) out.recalcSummary = costRecalcSummary(out.recalcSummary);
     if (pct) out.pricing = pct;
   } else if (!canSeePricing(roles)) {
@@ -545,7 +598,8 @@ function redactRevisionFields(out, roles) {
     }
     if (Array.isArray(out.boqLines)) out.boqLines = out.boqLines.map(technicalBoqLine);
     // 1 Dec 2026: a BOQ-tab line's typed unit cost is a cost too.
-    if (Array.isArray(out.manualLines)) out.manualLines = out.manualLines.map(m => ({ ...(typeof m.toObject === 'function' ? m.toObject() : m), unitPrice: undefined }));
+    if (Array.isArray(out.manualLines)) out.manualLines = out.manualLines.map(withoutCostFields);
+    redactScopeFields(out, 'none');
     delete out.boqTotal;
     delete out.supplierSummary;
     if (out.recalcSummary) out.recalcSummary = redactMoney(out.recalcSummary);
@@ -556,7 +610,10 @@ function redactRevisionFields(out, roles) {
   // actually stripped for them - the Design Checks card relies entirely on the matrix's
   // tab-visibility gate, which it does not share a row with. Caught by re-reading this function
   // against every PROJECT_TAB_MATRIX row, not by a failing test.
-  if (!canView(widestLevel(PROJECT_TAB_MATRIX.designChecks, roles))) delete out.engineeringResult;
+  if (!canView(widestLevel(PROJECT_TAB_MATRIX.designChecks, roles))) {
+    delete out.engineeringResult;
+    if (Array.isArray(out.extraScopes)) out.extraScopes = out.extraScopes.map(({ engineeringResult, ...scope }) => scope);
+  }
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles)) && canSeePricing(roles)) delete out.pricing;
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.feasibility, roles))) {
     delete out.feasibility;
@@ -617,7 +674,7 @@ function assertSalesPricingWithinLimits(roles, pricing, salesLimits) {
   if (discountMaxPct != null && pricing.discountPct > discountMaxPct) {
     throw new ApiError(`Discount ${pct(pricing.discountPct)} is above the ${pct(discountMaxPct)} allowed for Sales. Ask the Sales and Commercial Director.`, 400);
   }
-  if (gpFloorPct != null && pricing.grossProfitPct != null && pricing.grossProfitPct < gpFloorPct) {
+  if (gpFloorPct != null && pricing.grossProfitPct != null && isBelowGpFloor(pricing.grossProfitPct, gpFloorPct)) {
     // A BDM sets category addition/discount but may not see margins - the reason without the figures.
     if (!canSeePricing(roles)) throw new ApiError('This category addition and discount would take the deal below the gross profit floor. Ask the Sales and Commercial Director.', 400);
     throw new ApiError(`Gross profit ${pct(pricing.grossProfitPct)} is below the ${pct(gpFloorPct)} floor. Ask the Sales and Commercial Director.`, 400);

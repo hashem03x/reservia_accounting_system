@@ -9,6 +9,8 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const { STAGES } = require('../../utils/crm/stageRules');
 const { SYSTEM_TYPES } = require('../../utils/crm/constants');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { categoryFilter } = require('../../utils/crm/categoryFilter');
 const { suggestSize } = require('../../utils/crm/leadSize');
 const { quickEstimateYield } = require('../../services/commercial/pricingConfigService');
 
@@ -55,11 +57,17 @@ const { buildLeadExportRows, HEADERS: EXPORT_HEADERS } = require('../../services
 // was left md-only, so a BDM who archived a lead would have had no way to find it again to restore
 // it. Kept as its own explicit list rather than re-deriving from the route's role check, so the two
 // can be told apart deliberately if they are ever meant to diverge.
+/** The category list of the lead form, filters and lists (the Deal Engine's own, C-02 / C-03). */
+exports.getCategories = (req, res) => {
+  const data = categoryRegistry.list().map(({ name, nameAr, aliases, sizeLabelEn, sizeLabelAr, sizeUnit, isPv, active }) => ({ name, nameAr, aliases, sizeLabelEn, sizeLabelAr, sizeUnit, isPv, active: active !== false }));
+  res.status(200).json(apiResponse('Categories retrieved successfully', true, data));
+};
+
 const ARCHIVE_VISIBILITY_ROLES = ['md', 'bdm'];
 const listLeads = factory.getAll(Lead, 'CrmLead');
 exports.getLeads = (req, res, next) => {
   const filter = {};
-  const { stage, owner, segment, systemType, q, includeArchived } = req.query;
+  const { stage, owner, segment, systemType, category, q, includeArchived } = req.query;
   if (stage) {
     if (!STAGES.includes(stage)) return next(new ApiError('Invalid stage filter.', 400));
     filter.stage = stage;
@@ -69,6 +77,10 @@ exports.getLeads = (req, res, next) => {
     filter.owner = owner;
   }
   if (segment) filter.segment = segment;
+  if (category) {
+    if (!categoryRegistry.isKnown(category)) return next(new ApiError('Invalid category filter.', 400));
+    Object.assign(filter, categoryFilter(category));
+  }
   // A2: 'none' lists the leads whose system type is not set yet.
   if (systemType) {
     if (systemType === 'none') filter.systemType = null;
@@ -84,7 +96,7 @@ exports.getLeads = (req, res, next) => {
     if (!ASSIGNERS.includes(req.crmRole)) return next(new ApiError('Only the MD, BDM, Marketing Coordinator or S&C Director assign leads.', 403));
     filter.owner = null;
   }
-  ['stage', 'owner', 'segment', 'systemType', 'q', 'includeArchived', 'unassigned'].forEach(k => delete req.query[k]);
+  ['stage', 'owner', 'segment', 'systemType', 'category', 'q', 'includeArchived', 'unassigned'].forEach(k => delete req.query[k]);
   req.filterObject = filter;
   return listLeads(req, res, next);
 };

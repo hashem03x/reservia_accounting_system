@@ -10,6 +10,8 @@
 //   Suspended and Removed suppliers never price.
 //   RECHECK PRICE: a price past its validity date, or older than 30 days when it has none.
 
+const { isSupplied, isOutdated } = require('../../utils/commercial/boqLineRules');
+
 const STALE_DAYS = 30;
 const COMPARISON_VERSION = 'SUPPLIER-COMPARISON-2026-11-29';
 const DAY = 86400000;
@@ -234,14 +236,19 @@ function releaseBlockers(revision) {
     reasons.push('The revision was calculated before supplier prices were tracked - recalculate it so every Price Book line carries its price source.');
     return reasons;
   }
-  for (const l of revision.boqLines || []) {
+  // F-07: price validity matters only on a line the deal supplies (quantity above 0, not "by client").
+  for (const l of (revision.boqLines || []).filter(isSupplied)) {
     // A manual supplier choice whose offer is no longer valid must be replaced (or reset to Best Price)
     // before release - the line is priced at the Best Price meanwhile (boqSupplierSelection.js).
     if (l.supplierComparison && l.supplierComparison.status === 'selection-invalid') {
       reasons.push(`${l.component} (${l.description}): the manually selected supplier is no longer valid - ${l.supplierComparison.selection?.invalidReason || 'choose another supplier or reset to Best Price'}`);
       continue;
     }
-    if (!l.priceSource) continue; // not a Price Book line (rates, site costs, manual)
+    if (!l.priceSource) {
+      // 5.2: a typed quote past its valid-until date blocks like an outdated Price Book price.
+      if (l.quoteValidUntil && isOutdated(l)) reasons.push(`${l.component}: the supplier quote was valid until ${new Date(l.quoteValidUntil).toISOString().slice(0, 10)}.`);
+      continue; // not a Price Book line (rates, site costs, manual)
+    }
     if (l.priceSource === 'reference' && (l.priceFlags || []).includes('RECHECK PRICE')) {
       reasons.push(`${l.component} (${l.description}): Reference price ${l.priceStaleReason || 'is stale'}.`);
     } else if (l.priceSource === 'supplier' && l.supplierStatus !== 'Approved') {

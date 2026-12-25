@@ -2,6 +2,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const mongoose = require('mongoose');
+const priceAllLines = require('./priceAllLines');
 
 // Deal Engine - AC parallel cable runs and automatic AC cable sizing (Nov 2026):
 //   n x cable rated current x 0.8 derating x grouping factor(n) >= breaker rating
@@ -408,6 +409,7 @@ maybeTest('a seeded deal (no rated Price Book cables) sizes from the reference t
   const lugs = revision.boqLines.find(l => l.component === 'AC Cable Lugs');
   assert.equal(lugs.qty, 2 * (ac.circuits || 1));
   assert.match(lugs.flag, /PRICE MISSING/);
+  await priceAllLines(api, t.md, revision._id);
   const wf = await workflow(t.tech, revision._id);
   assert.equal(wf.body.data.stages[0].approveBlockedReason, null);
   assert.equal((await approve(t.tech, revision._id)).status, 200, '25. a successful calculation proceeds normally');
@@ -460,6 +462,7 @@ maybeTest('23 / 24 / 25. Stage 1 re-verifies the stored sizing on the server: ta
   const res = await recalc(t.tech, revision._id, { ...INPUT, acParallelRuns: null });
   assert.equal(res.status, 200, res.text);
   const id = revision._id;
+  await priceAllLines(api, t.md, id);
   const rev = await stored(id);
   const ac = rev.engineeringResult.acCable;
   assert.equal(ac.parallelRuns, 2);

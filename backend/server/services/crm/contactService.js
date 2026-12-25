@@ -1,6 +1,7 @@
 'use strict';
 
 const ApiError = require('../../utils/apiError');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const Contact = require('../../models/crm/contactModel');
 const Lead = require('../../models/crm/leadModel');
 const { normalizeEgyptianPhone } = require('../../utils/crm/phone');
@@ -218,6 +219,8 @@ async function linkedLeadsAndDeals(contact, viewer) {
       .select('projectCode name dealNumber category outcome estimatedKwp')
       .lean();
   }
+  await categoryRegistry.load();
+  deals = deals.map(d => ({ ...d, category: categoryRegistry.canonical(d.category) }));
   return {
     leads: visible.map(l => ({ _id: l._id, refCode: l.refCode, name: l.name, phoneE164: l.phoneE164, stage: l.stage, valueEgp: l.valueEgp, archived: !!l.archived, createdAt: l.createdAt })),
     deals,

@@ -3,7 +3,9 @@
 const ApiError = require('../../utils/apiError');
 const Lead = require('../../models/crm/leadModel');
 const Activity = require('../../models/crm/activityModel');
-const { OM_DEAL_TYPES } = require('../../utils/crm/leadSize');
+const { OM_DEAL_TYPES, categoryOfLead, usesKwp, leadSizeOf } = require('../../utils/crm/leadSize');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { lineStatus, STATUS } = require('../../utils/commercial/boqLineRules');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const CommercialProposal = require('../../models/commercial/commercialProposalModel');
@@ -12,7 +14,7 @@ const { getNextProjectCode } = require('../commercial/projectCodeService');
 const { ensureDealIdentifiers } = require('../commercial/dealNumberService');
 const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { regionForGovernorate } = require('../../utils/commercial/regions');
-const { SYSTEM_TYPE_TO_CATEGORY } = require('../../utils/commercial/constants');
+const { systemTypeOfCategory } = require('../../utils/commercial/constants');
 const wonToErpService = require('./wonToErpService');
 const { getOptions, getOption } = require('../commercial/revisionOptions');
 
@@ -75,14 +77,83 @@ async function findLinkedProject(lead) {
 
 /** Builds the new project's header from the lead. Throws an actionable ApiError when the lead lacks what Commercial needs. */
 /**
- * The Deal Engine category of a lead (30 Nov 2026): the lead's own system type (On-Grid / Off-Grid /
- * Hybrid) wins when set, so a Hybrid lead always opens as a Hybrid (HYB) project; without one the
- * segment mapping decides, as before. The sub-type always comes from the segment.
+ * The Deal Engine category of a lead: the category chosen on the lead (DE-CR-CAT-01 C-03), else its
+ * system type (On-Grid / Off-Grid / Hybrid), so a Hybrid lead always opens as a Hybrid (HYB) project;
+ * without either the segment mapping decides, as before. The sub-type always comes from the segment.
  */
 function sectorForLead(lead) {
   const bySegment = SEGMENT_TO_SECTOR[lead.segment] || SEGMENT_TO_SECTOR.unknown;
-  const fromType = lead.systemType ? SYSTEM_TYPE_TO_CATEGORY[lead.systemType] : null;
-  return fromType ? { category: fromType, subCategory: bySegment.subCategory } : bySegment;
+  const own = categoryOfLead(lead);
+  return own ? { category: own, subCategory: bySegment.subCategory } : bySegment;
+}
+
+/** The project's size fields from the lead: estimatedKwp is the PV figure only. */
+function sizeFieldsFor(lead, category) {
+  const own = { ...(lead.toObject ? lead.toObject() : lead), category };
+  const value = Number(leadSizeOf(own)) > 0 ? Number(leadSizeOf(own)) : null;
+  const pv = usesKwp({ category });
+  return {
+    estimatedKwp: pv ? value : null,
+    estimatedSize: value === null ? undefined : { value, unit: pv ? 'kWp' : categoryRegistry.get(category).sizeUnit },
+  };
+}
+
+const hasBoqLines = revision => [revision, ...(revision?.options || [])].some(r => r?.boqLines?.length || r?.manualLines?.length);
+
+/** C-03: the category can change until the project's first BOQ line exists. */
+async function assertLeadCategoryChangeable(lead, category) {
+  const project = lead.commercial?.project ? await findLinkedProject(lead) : null;
+  if (!project || !project.currentRevision || categoryRegistry.canonical(project.category) === category) return;
+  const revision = await CommercialRevision.findById(project.currentRevision).lean();
+  if (hasBoqLines(revision)) {
+    throw new ApiError(`The category cannot change: Deal Engine project ${project.projectCode} already has BOQ lines. Archive that project or open a new one.`, 400);
+  }
+}
+
+/** Carries a changed lead category to its project; a project with a revision is changed on the Deal Engine. */
+async function carryLeadCategory(lead, { userId = null } = {}) {
+  const project = await findLinkedProject(lead);
+  if (!project || project.archived) return;
+  const wanted = sectorForLead(lead).category;
+  if (categoryRegistry.canonical(project.category) === wanted) return;
+  let body;
+  if (project.currentRevision) {
+    body = `The category changed, but Deal Engine project ${project.projectCode} is still ${project.category}. Change its category on the project (or duplicate it into ${wanted}).`;
+  } else {
+    const { estimatedKwp, estimatedSize } = sizeFieldsFor(lead, wanted);
+    await CommercialProject.updateOne(
+      { _id: project._id },
+      {
+        $set: { category: wanted, estimatedKwp, ...(estimatedSize ? { estimatedSize } : {}) },
+        ...(estimatedSize ? {} : { $unset: { estimatedSize: 1 } }),
+        $push: { editHistory: { at: new Date(), by: userId, byName: null, changes: [{ field: 'category', from: project.category, to: wanted }] } },
+      }
+    );
+    body = `Deal Engine project ${project.projectCode} moved from ${project.category} to ${wanted} (it keeps its number).`;
+  }
+  await Activity.create({ lead: lead._id, type: 'system', body, author: userId });
+}
+
+/**
+ * C-03, the other direction: a category changed on the Deal Engine project is copied to its lead. A
+ * size in another unit is cleared. Never calls carryLeadCategory - the project is already right.
+ * @returns {boolean} whether the lead was changed
+ */
+async function syncLeadCategoryFromProject(project, { userId = null, session = null } = {}) {
+  const leadId = project.crmLead?._id || project.crmLead;
+  if (!leadId) return false;
+  await categoryRegistry.load();
+  const lead = await Lead.findById(leadId).select('category systemType dealType').session(session).lean();
+  const category = categoryRegistry.canonical(project.category);
+  const before = lead ? categoryOfLead(lead) : null;
+  if (!lead || before === category) return false;
+  const unit = name => (usesKwp({ category: name, dealType: lead.dealType }) ? 'kWp' : categoryRegistry.get(name).sizeUnit);
+  const set = { category, systemType: systemTypeOfCategory(category) };
+  if (unit(before) !== unit(category)) Object.assign(set, { systemSizeKwp: null, sizeValue: null });
+  await Lead.updateOne({ _id: leadId }, { $set: set }, { session });
+  const body = `The category is now ${category}: it was changed on Deal Engine project ${project.projectCode}.${'sizeValue' in set ? ' The size was in another unit and was cleared - enter it again.' : ''}`;
+  await Activity.create([{ lead: leadId, type: 'system', body, author: userId }], { session });
+  return true;
 }
 
 function projectHeaderFromLead(lead, { cityRegions = null } = {}) {
@@ -152,10 +223,14 @@ async function wonReadiness(project) {
   }
 
   const lines = revision.boqLines || [];
-  const unpriced = lines.find(l => l.total == null);
+  // F-07 / LI-42: nothing to price on a line not supplied or left to the client.
+  const unpriced = lines.find(l => l.total == null && ![STATUS.NOT_SUPPLIED, STATUS.BY_CLIENT].includes(lineStatus(l)));
   if (unpriced) return `the BOQ line "${unpriced.component}" has no price yet. Price every BOQ line on the Deal Engine, then mark the lead Won.`;
-  if (!lines.some(l => /^installation/i.test(l.component))) return 'the BOQ has no Installation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
-  if (!lines.some(l => /^transportation/i.test(l.component))) return 'the BOQ has no Transportation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
+  // The two site-cost lines are what the PV engines bill; a lighting, water heating or basic-mode BOQ has its own lines.
+  await categoryRegistry.load();
+  const engineeredPv = categoryRegistry.isPv(project.category) && revision.engineeringMode !== 'basic';
+  if (engineeredPv && !lines.some(l => /^installation/i.test(l.component))) return 'the BOQ has no Installation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
+  if (engineeredPv && !lines.some(l => /^transportation/i.test(l.component))) return 'the BOQ has no Transportation line (a site cost). Add it on the Deal Engine, then mark the lead Won.';
 
   // W4 (DE-CR-OPT-01, 14 Dec 2026, Part 1 section 7): a deal with more than one live option must
   // have the customer's accepted option recorded before it can be Won - only single/legacy-option
@@ -233,6 +308,7 @@ async function ensureProjectForLead(lead, { userId = null } = {}) {
   const pricingConfigService = require('../commercial/pricingConfigService');
   // eslint-disable-next-line global-require
   const { engineSettings } = require('../commercial/dealEngineSettings');
+  await categoryRegistry.load();
   const header = projectHeaderFromLead(lead, { cityRegions: engineSettings(await pricingConfigService.getActiveConfig()).cityRegions });
   const { customer } = await findOrCreateCustomer({ name: lead.name, phone: lead.phoneE164, email: lead.email }, { createdBy: userId });
 
@@ -246,7 +322,7 @@ async function ensureProjectForLead(lead, { userId = null } = {}) {
     crmLead: lead._id,
     crmLeadRef: lead.refCode,
     estimatedValueEgp: lead.valueEgp ?? null,
-    estimatedKwp: lead.systemSizeKwp ?? null,
+    ...sizeFieldsFor(lead, header.category),
     leadSource: lead.source || null,
     leadCampaign: lead.campaign || null,
     createdBy: userId,
@@ -514,5 +590,5 @@ async function onStageChanged(leadId, from, to, { userId = null } = {}) {
 
 module.exports = {
   syncLeadEvent, retrySync, onStageChanged, ensureProjectForLead, projectHeaderFromLead, sectorForLead, erpBudgetFromRevision,
-  eventForStage, SEGMENT_TO_SECTOR, syncProjectNameFromLead, wonReadiness, wonGateBlockerFor,
+  assertLeadCategoryChangeable, carryLeadCategory, syncLeadCategoryFromProject, eventForStage, SEGMENT_TO_SECTOR, syncProjectNameFromLead, wonReadiness, wonGateBlockerFor,
 };

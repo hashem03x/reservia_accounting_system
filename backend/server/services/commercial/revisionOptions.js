@@ -32,6 +32,8 @@ const OPTION_FIELDS = [
   'omSection',
   // Region Management (18 Dec 2026): the site pricing (region, area, distance band, rate sources) it was calculated with.
   'regionPricing',
+  // DE-CR-CAT-01 Rev 03: basic mode, removed / edited lines, extra scopes, warnings and the O&M build.
+  'engineeringMode', 'removedLines', 'lineEdits', 'extraScopes', 'scopeTotals', 'engineeringWarnings', 'omBuild',
 ];
 // The fields written between the top level and an option (the revision has no top-level `category`).
 const MIRRORED_FIELDS = OPTION_FIELDS.filter(f => f !== 'category');

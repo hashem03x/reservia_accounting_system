@@ -3,6 +3,8 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const reportService = require('../../services/crm/reportService');
 const performanceReportService = require('../../services/crm/performanceReportService');
+const { commercialMemberships } = require('../../middleware/commercialAccess');
+const { canSeePricing } = require('../../utils/commercial/dealEnginePermissions');
 
 /**
  * Resolves the effective owner filter for a report request. MD/admin may view any owner (or
@@ -32,7 +34,9 @@ function resolveYearMonth(req) {
 exports.getDashboard = asyncHandler(async (req, res) => {
   const { year, month } = resolveYearMonth(req);
   const ownerId = resolveOwnerId(req);
-  const data = await reportService.getDashboard({ year, month, ownerId });
+  // Deal Engine gross profit only for the roles that see it there.
+  const includeGp = canSeePricing(commercialMemberships(req.user).map(m => m.role));
+  const data = await reportService.getDashboard({ year, month, ownerId, includeGp });
   res.status(200).json(apiResponse('Dashboard retrieved successfully', true, data));
 });
 

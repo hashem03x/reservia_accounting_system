@@ -12,6 +12,7 @@ const router = express.Router();
 router.use(authController.protect, requireCommercialAccess);
 
 router.get('/spec-fields', materialController.getSpecFields);
+router.get('/categories', materialController.listCategoriesInUse);
 // The client's estimating workbooks (On_Grid.xlsx, Solar_Pumping_Agriculture_R07.xlsx...): preview,
 // then the same file again to import. Parsed in memory - the file is never stored.
 const workbook = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024, files: 1 } }).single('file');

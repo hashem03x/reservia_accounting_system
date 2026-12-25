@@ -2,7 +2,7 @@ const MaterialItem = require('../../models/commercial/materialItemModel');
 const ApiError = require('../../utils/apiError');
 const { effectivePrice } = require('./supplierPricing');
 const { missingSpecs } = require('../../utils/commercial/engineSpecs');
-const { APPROVABLE_CATEGORIES, isEquivalent } = require('../../utils/commercial/itemRating');
+const { APPROVABLE_CATEGORIES, isEquivalent, waitingApproval } = require('../../utils/commercial/itemRating');
 
 // Reservia Commercial - Mongo-backed Price Book lookups for the calculation engines. Mirrors the
 // reference HTML's own `makeLookup` behaviour deliberately: throws on a missing key rather than
@@ -87,6 +87,7 @@ async function findLiveItemByKey(key) {
 async function getItemByKey(key) {
   const item = await findLiveItemByKey(key);
   if (!item) throw new ApiError(`Price Book item "${key}" no longer exists (removed, archived or rolled back) - choose a replacement.`, 400, { missingItems: [key] });
+  if (waitingApproval(item)) throw new ApiError(`Price Book item "${item.key}" is waiting for approval - it can be used once the MD sets "Approved for pricing".`, 400);
   const [suppliers, fx] = await Promise.all([supplierStatuses(), currentFxRates()]);
   return withEffectivePrice(item, suppliers, new Date(), fx);
 }
@@ -115,7 +116,7 @@ async function findPricedItem({ key, categories, model }) {
     const found = await MaterialItem.find({ category: { $in: categories }, model, archived: false }).limit(2).lean();
     item = found.length === 1 ? found[0] : null;
   }
-  if (!item) return null;
+  if (!item || waitingApproval(item)) return null;
   const [suppliers, fx] = await Promise.all([supplierStatuses(), currentFxRates()]);
   return withEffectivePrice(item, suppliers, new Date(), fx);
 }

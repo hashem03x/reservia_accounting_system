@@ -8,6 +8,10 @@ const { lineAfterCategoryAddition, finalLineTotalOf, withGrossProfit } = require
 const pctText = v => (v == null || !Number.isFinite(v) ? '-' : `${Math.round(v * 1000) / 10}%`);
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
+const categoryRegistry = require('../../utils/commercial/categoryRegistry');
+const { STATUS, lineStatus, unpricedLines } = require('../../utils/commercial/boqLineRules');
+const proposalScopes = require('./proposalScopes');
+const { scopeRows } = require('./proposalPdf');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
 
 // Deal Engine - export one revision's BOQ (Excel or CSV). Built from the STORED revision in MongoDB
@@ -71,6 +75,37 @@ const SPEC_ATTRS = [
   ['voltageV', 'V'], ['capacityAh', 'Ah'], ['sizeMm2', 'mm2'], ['ratingA', 'A'], ['hp', 'HP'],
 ];
 
+// DE-CR-CAT-01 Rev 03: the BOQ section, price status and line texts of the internal export.
+const DETAIL_COLUMNS = [
+  { key: 'section', header: 'Section', width: 28 },
+  { key: 'status', header: 'Status', width: 18, cost: true },
+  { key: 'customerDescription', header: 'Customer Description', width: 36 },
+  { key: 'brandModel', header: 'Brand / Model', width: 22 },
+  { key: 'byClient', header: 'By Client', width: 10 },
+  { key: 'shownToCustomer', header: 'Shown to Customer', width: 10 },
+  { key: 'zeroCostReason', header: 'Zero Cost Reason', width: 26, cost: true },
+  { key: 'internalNote', header: 'Internal Note', width: 40, cost: true },
+];
+const STATUS_LABEL = {
+  [STATUS.NOT_SUPPLIED]: 'Not supplied', [STATUS.BY_CLIENT]: 'By client', [STATUS.PRICE_NEEDED]: 'Price needed', [STATUS.ZERO_NEEDS_REASON]: 'Zero cost: reason needed',
+  [STATUS.ZERO_WITH_REASON]: 'Zero cost (reason given)', [STATUS.OUTDATED]: 'Price outdated', [STATUS.PRICED]: 'Priced',
+};
+const isUnpriced = line => unpricedLines([line]).length > 0;
+
+function detailOf(line, project, costs) {
+  const group = proposalScopes.scopeGroups({ boqLines: [line] }, project).find(g => g.lines.length);
+  const section = line.section ? categoryRegistry.sectionsFor(group?.category).find(s => s.key === line.section)?.en || line.section : '';
+  const text = v => (costs ? v || '' : scrubMoneyText(v || ''));
+  return {
+    section,
+    customerDescription: text(line.customerDescription),
+    brandModel: line.brandModel || '',
+    byClient: line.byClient ? 'Yes' : '',
+    shownToCustomer: line.showToCustomer === false ? 'No' : '',
+    ...(costs ? { status: STATUS_LABEL[lineStatus(line)], zeroCostReason: line.zeroCostReason || '', internalNote: line.internalNote || '' } : {}),
+  };
+}
+
 const date = d => (d ? new Date(d).toISOString().slice(0, 10) : '');
 /** The stored Final Line Total; for a line priced before it existed, the same rule on its stored cost and percentages. */
 function specText(item) {
@@ -121,7 +156,7 @@ function toRow(line, item, currency, costs, selling = false) {
       categoryAdditionPct: line.categoryAdditionPct ?? null,
       discountPct: line.discountPct ?? null,
       finalLineTotal: finalLineTotalOf(line),
-      priceNotes: [...(line.priceFlags || []), line.priceStaleReason, line.priceNote, line.total == null ? 'NO PRICE - quotation required' : null].filter(Boolean).join(' | '),
+      priceNotes: [...(line.priceFlags || []), line.priceStaleReason, line.priceNote, isUnpriced(line) ? 'NO PRICE - quotation required' : null].filter(Boolean).join(' | '),
     });
   }
   if (costs && selling) {
@@ -131,14 +166,19 @@ function toRow(line, item, currency, costs, selling = false) {
   return row;
 }
 
-async function loadExport(revisionId, roles) {
+async function loadRevision(revisionId, roles) {
   if (!mongoose.isValidObjectId(revisionId)) throw new ApiError('Invalid revision id.', 400);
   if (!canView(widestLevel(PROJECT_TAB_MATRIX.boqLines, roles))) throw new ApiError('You do not have access to the BOQ on this deal.', 403);
   const revision = await CommercialRevision.findById(revisionId)
-    .populate({ path: 'project', select: 'projectCode name dealNumber category subCategory country region area currency customer', populate: { path: 'customer', select: 'name' } })
+    .populate({ path: 'project', select: 'projectCode name dealNumber category subCategory country region area currency customer engineeringStatus startedBasic estimatedSize', populate: { path: 'customer', select: 'name' } })
     .lean();
   if (!revision) throw new ApiError('Revision not found.', 404);
   if (!revision.boqLines?.length) throw new ApiError('This revision has no BOQ lines to export yet - calculate it first.', 400);
+  return revision;
+}
+
+async function loadExport(revisionId, roles) {
+  const revision = await loadRevision(revisionId, roles);
   // Pricing confidentiality: a role that may not see prices gets the TECHNICAL BOQ - no price, total,
   // supplier, exchange rate or pricing column, no amount inside a description, no pricing summary.
   // Costs (unit cost, supplier) for cost roles; the pricing summary (selling) for selling roles only -
@@ -150,9 +190,9 @@ async function loadExport(revisionId, roles) {
   const byKey = new Map(items.map(i => [i.key, i]));
   const currency = revision.project?.currency || 'EGP';
   const selling = pricing && canView(widestLevel(PROJECT_TAB_MATRIX.boqSelling, roles));
-  const rows = revision.boqLines.map(l => toRow(l, byKey.get(l.materialItemKey), currency, costs, selling));
-  const columns = COLUMNS.filter(c => (costs || !c.cost) && (selling || !c.selling));
   const p = revision.project || {};
+  const rows = revision.boqLines.map(l => ({ ...toRow(l, byKey.get(l.materialItemKey), currency, costs, selling), ...detailOf(l, p, costs), unpriced: isUnpriced(l) }));
+  const columns = [...COLUMNS, ...DETAIL_COLUMNS].filter(c => (costs || !c.cost) && (selling || !c.selling));
   const fileBase = `BOQ_${p.projectCode || 'project'}_Rev${revision.revisionNumber}${costs ? '' : '_technical'}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
   return { revision, project: p, rows, columns, costs, pricing, currency, fileBase };
 }
@@ -161,11 +201,12 @@ async function loadExport(revisionId, roles) {
 function subtotals(rows) {
   const map = new Map();
   for (const r of rows) {
-    const s = map.get(r.category) || { category: r.category, lines: 0, total: 0, unpriced: 0 };
+    const name = r.section || r.category;
+    const s = map.get(name) || { category: name, lines: 0, total: 0, unpriced: 0 };
     s.lines += 1;
-    if (r.total == null) s.unpriced += 1;
-    else s.total += r.total;
-    map.set(r.category, s);
+    if (r.unpriced) s.unpriced += 1;
+    s.total += r.total || 0;
+    map.set(name, s);
   }
   return [...map.values()];
 }
@@ -186,7 +227,40 @@ function infoRows({ revision, project, user, costs }) {
   ];
 }
 
-async function buildXlsx(revisionId, { roles, user } = {}) {
+/**
+ * The customer variant: the proposal's own scope rows (F-04 to F-06, LB-39) - no price, supplier,
+ * note or internal wording, for any role that may see the BOQ.
+ */
+async function customerExport(revisionId, roles) {
+  const revision = await loadRevision(revisionId, roles);
+  const project = revision.project || {};
+  const budget = proposalScopes.isBudgetOffer(revision, project) ? proposalScopes.scopeTexts().budgetOffer : null;
+  const groups = proposalScopes.scopeGroups(revision, project);
+  const rows = groups.flatMap(g => {
+    const name = g.template === 'pv' ? 'Solar PV' : proposalScopes.nameOf(g);
+    const er = g.result;
+    const eng = g.template === 'pv' ? { structure: g.input.structureType, moduleBrand: er.module?.brand, inverterBrand: er.inverter?.brand, inverterModel: er.inverter?.model, inverterKw: er.inverter?.ratedKw, moduleW: er.module?.pmaxW } : null;
+    const supplied = g.template === 'pv' ? scopeRows(g.lines, eng).map(([item, description, qty]) => [name, item, description, qty]) : proposalScopes.sectionRows(g).map(([section, text]) => [name, section, text, '']);
+    return [...supplied, ...proposalScopes.byClientTexts(g.lines).map(text => [name, 'By the client (not included)', text, ''])];
+  });
+  const fileBase = `Scope_${project.projectCode || 'project'}_Rev${revision.revisionNumber}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
+  const title = `Scope of supply - ${project.projectCode || ''} ${project.name || ''}`;
+  return { title, budget, header: ['Scope', 'Item', 'Description', 'Quantity'], rows, fileBase };
+}
+
+async function buildXlsx(revisionId, { roles, user, customer = false } = {}) {
+  if (customer) {
+    const c = await customerExport(revisionId, roles);
+    const book = new ExcelJS.Workbook();
+    const sheet = book.addWorksheet('Scope');
+    sheet.columns = [{ width: 22 }, { width: 34 }, { width: 90 }, { width: 16 }];
+    sheet.addRow([c.title]).font = { bold: true, size: 14 };
+    if (c.budget) sheet.addRow([`Budget offer. ${c.budget}`]).font = { bold: true };
+    sheet.addRow([]);
+    sheet.addRow(c.header).font = { bold: true };
+    for (const r of c.rows) sheet.addRow(r).alignment = { wrapText: true, vertical: 'top' };
+    return { buffer: Buffer.from(await book.xlsx.writeBuffer()), fileName: `${c.fileBase}.xlsx`, contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  }
   const data = await loadExport(revisionId, roles);
   const { revision, project, rows, columns, costs, pricing, currency } = data;
   const wb = new ExcelJS.Workbook();
@@ -303,7 +377,14 @@ function csvField(v) {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-async function buildCsv(revisionId, { roles } = {}) {
+const csvFile = (lines, fileBase) => ({ buffer: Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8'), fileName: `${fileBase}.csv`, contentType: 'text/csv; charset=utf-8' });
+
+async function buildCsv(revisionId, { roles, customer = false } = {}) {
+  if (customer) {
+    const c = await customerExport(revisionId, roles);
+    const top = c.budget ? [csvField(`Budget offer. ${c.budget}`)] : [];
+    return csvFile([...top, ...[c.header, ...c.rows].map(r => r.map(csvField).join(','))], c.fileBase);
+  }
   const data = await loadExport(revisionId, roles);
   const { rows, columns, costs, revision } = data;
   const lines = [columns.map(c => csvField(c.header)).join(',')];
@@ -324,8 +405,7 @@ async function buildCsv(revisionId, { roles } = {}) {
     lines.push(t.join(','));
   }
   // UTF-8 with a BOM (Excel opens Arabic text and EGP amounts correctly) and CRLF row endings.
-  const buffer = Buffer.from(`﻿${lines.join('\r\n')}\r\n`, 'utf8');
-  return { buffer, fileName: `${data.fileBase}.csv`, contentType: 'text/csv; charset=utf-8' };
+  return csvFile(lines, data.fileBase);
 }
 
 module.exports = { buildXlsx, buildCsv, csvField, toRow, COLUMNS };
