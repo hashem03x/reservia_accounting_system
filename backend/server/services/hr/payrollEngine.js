@@ -149,6 +149,9 @@ const DEFAULTS = Object.freeze({
   // Commission (1 Dec 2026, business decision): paid PRO RATA to the target achieved - 50% achieved
   // pays 50% of the contract commission, capped at 150%. The old rule (in full at 100%, nothing
   // below) stays selectable in Settings (commPro: false).
+  // skipDay31 and perDiemTaxable change from 2026-12 (DATED_DEFAULTS below). perDiemTaxable true = the
+  // per diem follows siteTaxable.
+  skipDay31: false, perDiemTaxable: true,
   siteTaxable: false, sickPaid: true, insBaseMode: 'all', commPro: true, reimbTaxable: false,
   // Signatory names print on payslips and the register; the real names are entered in Settings.
   hrName: 'HR Officer', mdName: 'Managing Director', erpName: '', erpUrl: '', erpCo: 'RIES', erpAuto: false,
@@ -210,9 +213,16 @@ const OT_KINDS = ['Weekday overtime', 'Friday (statutory rest day)', 'Saturday (
 const FORM_STATUS = ['Pending', 'Approved', 'Rejected'];
 const LEAVE_CODE = { 'Annual leave': 'L', 'Casual leave': 'L', 'Sick leave': 'S', 'Unpaid leave': 'U', 'Maternity leave': 'L', 'Paternity leave': 'L' };
 
-/** Settings merged over the defaults (the prototype's C()). */
-function config(stored) {
-  return Object.assign({}, DEFAULTS, stored || {});
+// Owner decisions that start on a payroll month, so earlier months (even still open) keep their figures:
+// the 31st is not an extra paid day; the site allowance is taxed, the per diem is not.
+const DATED_DEFAULTS = Object.freeze([
+  Object.freeze({ from: '2026-12', values: Object.freeze({ skipDay31: true, siteTaxable: true, perDiemTaxable: false }) }),
+]);
+
+/** Settings merged over the defaults (the prototype's C()), for payroll month `month` when given; a stored value wins. */
+function config(stored, month) {
+  const dated = month ? DATED_DEFAULTS.filter(d => d.from <= month).map(d => d.values) : [];
+  return Object.assign({}, DEFAULTS, ...dated, stored || {});
 }
 
 /**
@@ -301,12 +311,12 @@ function incomeTaxDetail(rawAnnualIncome, incomeTaxCfg) {
 
 /**
  * Builds the engine for one data snapshot.
- * data: { cfg, today, employees[], attendance{ `${empId}_${month}`: { days: { DD: {s,in,out,n} }, appr } },
+ * data: { cfg, month (payroll month, for dated defaults), today, employees[], attendance{ `${empId}_${month}`: { days: { DD: {s,in,out,n} }, appr } },
  *         targets{ `${empId}_${month}`: pct }, visits[], expenses[], adjustments[], forms[], trainings[] }
  * Every record carries `id` (string); employees carry the prototype's field names.
  */
 function createEngine(data) {
-  const c = config(data.cfg);
+  const c = config(data.cfg, data.month);
   const TODAY = data.today;
   const employees = data.employees || [];
   const att = data.attendance || {};
@@ -487,45 +497,41 @@ function createEngine(data) {
     const inc = +e.incentive || 0;
     const oth = +e.other || 0;
     const gross = basic + tr + inc + oth;
-    // Part-month proration, 30-day convention (HR follow-up, 23 Dec 2026): this page already
-    // documented a 30-day basis, but `f` was dividing by `dim` (the ACTUAL calendar days in the
-    // month - 28/29/30/31), so a 31-day month's part-month employee was underpaid relative to the
-    // documented convention (e.g. Rana Sameh, joined 20 Dec, 12 days employed: 12/31 gave
-    // EGP 14,400 on a 37,200 fixed total; the correct 30-day-convention figure is 12/30 = 14,880).
-    // `t.emp === dim` means employed every calendar day of THIS month (a full month, regardless of
-    // whether it has 28, 29, 30 or 31 days) - always 100%, never reduced by a 28/29-day February or
-    // capped by a 31-day month. Otherwise it's a genuine partial month: `min(t.emp, 30) / 30`, the
-    // same number of employed days always producing the same fraction no matter which month it
-    // falls in (absDed/lateDed two lines below already used /30 - only this fixed-pay fraction had
-    // the bug, and it is reused for insurance proration and the fullMonthEquivalent tax method too,
-    // so fixing it here fixes all of them consistently). This also fixes a real pre-existing defect
-    // this convention shares with absDed/lateDed: a part-month employee unpaid-absent for every day
-    // they were employed used to net NEGATIVE fixed pay (e.g. 12/31 fixed minus 12/30 absence); it
-    // now nets exactly zero, as it should.
-    //
-    // Independent review (23 Dec 2026): this formula is symmetric, and that cuts both ways - a
-    // 31-day-month partial employee is now paid MORE than actual-calendar-day proration would give
-    // (the Rana Sameh case above), but a 28-day-February partial employee is now paid LESS (e.g. 14
-    // days employed in a 28-day February = 14/30 = 46.7%, not 14/28 = 50%). This is the correct,
-    // literal 30-day convention this page already claimed to use, and the business explicitly
-    // specified this exact formula - it is not a bug - but it is a real wage policy with a real
-    // direction in both months, not only the one the worked example showed. Confirm this is the
-    // intended policy (it is standard Egyptian "30-day month" payroll practice) rather than
-    // discovering the February direction from a complaint.
-    const f = t.emp >= dim ? 1 : Math.min(t.emp, 30) / 30;
+    // Part month on a 30-day basis: employed days / 30; every day of the month employed is always 100%,
+    // whatever its length. From payroll month 2026-12 (skipDay31, see DATED_DEFAULTS) the 31st is never
+    // an extra paid day (joined 20 Dec = 11/30), except when it is the only employed day (1/30). February
+    // has no such day: joined 15 Feb = 14/30. f also prorates insurance and the fullMonthEquivalent tax.
+    const partMonth = t.emp < dim;
+    // Only the 31st can make the calendar count differ from the days numbered 1-30.
+    const skipped31 = c.skipDay31 && partMonth && t.emp > 1 && inEmp(e, `${m}-31`) && dim === 31;
+    const payDays = partMonth ? Math.min(skipped31 ? t.emp - 1 : t.emp, 30) : 30;
+    const f = partMonth ? payDays / 30 : 1;
     const fixed = gross * f;
     const comm = commPaid(e, m);
-    const unpaidDays = t.absent + t.uleave + (c.sickPaid ? 0 : t.sick);
-    const absDed = (unpaidDays * gross) / 30;
+    let unpaidDays = t.absent + t.uleave + (c.sickPaid ? 0 : t.sick);
+    if (c.skipDay31) {
+      // A 31st that is not paid is not deducted either, and no more than the paid days can be deducted.
+      if (skipped31) {
+        const s31 = dayInfo(e, `${m}-31`, H).s;
+        if (s31 === 'A' || s31 === 'U' || (s31 === 'S' && !c.sickPaid)) unpaidDays--;
+      }
+      unpaidDays = Math.min(unpaidDays, payDays);
+    }
+    // All paid days unpaid: deduct exactly the fixed pay (no floating-point remainder).
+    const absDed = c.skipDay31 && unpaidDays === payDays ? fixed : (unpaidDays * gross) / 30;
     const hr = ((c.otBase === 'gross' ? gross : basic) / 30) / c.stdHours;
     const lateDed = c.lateDeduct ? t.late * (gross / 30 / c.stdHours / 60) : 0;
     const otPay = hr * (t.otD * c.otDay + t.otN * c.otNight + t.otF * c.otFri + t.otS * c.otSat + t.otH * c.otHol);
     const vs = visitsOf(e.id, m);
     let site = 0;
+    let siteAllow = 0;
+    let sitePd = 0;
     let reimb = 0;
     vs.forEach(v => {
       const vp = visitParts(v);
       site += vp.allow + vp.pd;
+      siteAllow += vp.allow;
+      sitePd += vp.pd;
       reimb += vp.reimb;
     });
     const ex = expOf(e.id, m);
@@ -577,7 +583,11 @@ function createEngine(data) {
     // expenses, not wages, so they are not in the base.
     const martyrsBase = fixed + otPay + comm + site + addTx + addNo;
     const martyrsAmt = (martyrsBase * (c.martyrsFundPct || 0)) / 100;
-    const taxM = fixed - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
+    const siteTaxed = !c.siteTaxable ? 0 : c.perDiemTaxable ? site : siteAllow;
+    const reimbTaxed = c.reimbTaxable ? reimb : 0;
+    const taxM = fixed - absDed - lateDed + otPay + comm + addTx + siteTaxed + reimbTaxed;
+    // What entered taxM, line by line (payslip and payroll detail).
+    const components = { fixed, absence: 0 - absDed, late: 0 - lateDed, overtime: otPay, commission: comm, additions: addTx, site: siteTaxed, reimbursements: reimbTaxed };
     // HR Portal D4: two tax methods, both always computed so Settings/Payroll can preview both
     // before the accountant confirms which one is correct (the PDF's own worked example: Yasser,
     // joined 15 Nov, prorated method ~750, full-month-equivalent ~1,304 - both reproduced exactly
@@ -594,7 +604,7 @@ function createEngine(data) {
     const annualTaxableProrated = Math.max(0, (taxM - insTaxDeduction) * 12);
     const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
     const taxProrated = taxProratedDetail.total / 12;
-    const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + (c.siteTaxable ? site : 0) + (c.reimbTaxable ? reimb : 0);
+    const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + siteTaxed + reimbTaxed;
     const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * ownerRate) / 100 : 0;
     const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12);
     const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
@@ -609,14 +619,15 @@ function createEngine(data) {
     // transparently, not just the final tax) - zero/absent when the setting is off, exactly like
     // every other field here.
     const taxTrace = c.taxMethod === 'fullMonthEquivalent'
-      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, personalExemptionApplied: taxFullMonthEquivalentDetail.personalExemptionApplied, netOfPersonalExemption: taxFullMonthEquivalentDetail.netOfPersonalExemption, thresholdTestBasis: taxFullMonthEquivalentDetail.thresholdTestBasis, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent }
-      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, personalExemptionApplied: taxProratedDetail.personalExemptionApplied, netOfPersonalExemption: taxProratedDetail.netOfPersonalExemption, thresholdTestBasis: taxProratedDetail.thresholdTestBasis, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated };
+      ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, personalExemptionApplied: taxFullMonthEquivalentDetail.personalExemptionApplied, netOfPersonalExemption: taxFullMonthEquivalentDetail.netOfPersonalExemption, thresholdTestBasis: taxFullMonthEquivalentDetail.thresholdTestBasis, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent, components }
+      : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, personalExemptionApplied: taxProratedDetail.personalExemptionApplied, netOfPersonalExemption: taxProratedDetail.netOfPersonalExemption, thresholdTestBasis: taxProratedDetail.thresholdTestBasis, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated, components };
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
     const net = earn - absDed - lateDed - ded - insEmp - insOwner - martyrsAmt - tax;
     return {
       id: e.id, name: e.name, code: e.code, dept: e.dept, role: e.role, email: e.email || '', t, gross, fixed,
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
+      payDays, partMonth, siteAllow, sitePd, siteTaxed,
       nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerRate : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
       // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
       // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
@@ -782,7 +793,7 @@ function insuranceCategoryOf(e) {
 
 module.exports = {
   INS_CATEGORIES, insuranceCategoryOf,
-  createEngine, config, DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
+  createEngine, config, DEFAULTS, DATED_DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
   EXPENSE_TYPES, CERT_KINDS, LEAVE_TYPES, OT_KINDS, FORM_STATUS, LEAVE_CODE,
   pad, ymd, r1, r2, fmt, daysIn, mLabel, mAdd, dAdd, diffDays, addMonthsTo, mins,
   cascadeTax, roundAnnualIncome, selectIncomeGroup, incomeTaxDetail,

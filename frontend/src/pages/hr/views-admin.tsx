@@ -901,7 +901,7 @@ const POLICY_OPEN_DATA: { type: string; typeAr: string; en: string; ar: string; 
   { type: "Decision", typeAr: "قرار", en: "Friday is the weekly rest day in the contract; Saturday work is overtime at the HR Policy rate", ar: "يوم الجمعة هو يوم الراحة الأسبوعي في العقد؛ العمل يوم السبت يُعد عملاً إضافيًا بمعدل سياسة الموارد البشرية", noteEn: "Contract v2, 10 Nov 2026", noteAr: "العقد الإصدار 2، 10 نوفمبر 2026" },
   { type: "Law check", typeAr: "مراجعة قانونية", en: "How rest days and holidays are counted inside annual leave", ar: "كيفية حساب أيام الراحة والعطلات الرسمية ضمن الإجازة السنوية", noteEn: "Not confirmed", noteAr: "غير مؤكد" },
   { type: "Law check", typeAr: "مراجعة قانونية", en: "Whether a resignation needs Manpower approval first, and the end-of-service payment", ar: "هل تحتاج الاستقالة إلى موافقة مسبقة من مكتب القوى العاملة، ومستحقات نهاية الخدمة", noteEn: "Ask a lawyer", noteAr: "استشارة محامٍ" },
-  { type: "Accountant", typeAr: "المحاسب", en: "Tax and insurance treatment of the site allowance and the per diem", ar: "المعاملة الضريبية والتأمينية لبدل الموقع والبدل اليومي", noteEn: "Settings: site allowances are not taxed by default", noteAr: "الإعدادات: بدلات الموقع غير خاضعة للضريبة بشكل افتراضي" },
+  { type: "Accountant", typeAr: "المحاسب", en: "Tax and insurance treatment of the site allowance and the per diem", ar: "المعاملة الضريبية والتأمينية لبدل الموقع والبدل اليومي", noteEn: "", noteAr: "" }, // note follows the current setting (siteNote)
   { type: "Check", typeAr: "تأكيد", en: "Holiday x3 and Friday x2 are treated as additional pay on top of the monthly salary", ar: "يُعامل أجر العطلة الرسمية ×3 وأجر الجمعة ×2 كأجر إضافي فوق الراتب الشهري", noteEn: "Confirm that the normal holiday pay is not inside the x3", noteAr: "التأكد من أن الأجر العادي للعطلة غير مُدرج داخل الـ×3" },
 ];
 export function Policy() {
@@ -912,7 +912,12 @@ export function Policy() {
   const d = 20000 / 30;
   const hr = d / 8;
   const f2 = (x: number) => fmt(Math.round(x * 100) / 100);
-  const POLICY_OPEN: [string, string, string][] = POLICY_OPEN_DATA.map((r) => [translate(r.type, r.typeAr), translate(r.en, r.ar), translate(r.noteEn, r.noteAr)]);
+  const siteNote: [string, string] = !c.siteTaxable
+    ? ["Settings: the site allowance and the per diem are not taxed. Accountant to confirm", "الإعدادات: بدل الموقع والبدل اليومي غير خاضعين للضريبة. يحتاج تأكيد المحاسب"]
+    : c.perDiemTaxable === false
+      ? ["Settings: the site allowance is taxed, the per diem is not. Accountant to confirm, including the per diem", "الإعدادات: بدل الموقع خاضع للضريبة والبدل اليومي غير خاضع. يحتاج تأكيد المحاسب، ومنه البدل اليومي"]
+      : ["Settings: the site allowance and the per diem are taxed. Accountant to confirm", "الإعدادات: بدل الموقع والبدل اليومي خاضعان للضريبة. يحتاج تأكيد المحاسب"];
+  const POLICY_OPEN: [string, string, string][] = POLICY_OPEN_DATA.map((r) => [translate(r.type, r.typeAr), translate(r.en, r.ar), r.noteEn ? translate(r.noteEn, r.noteAr) : translate(...siteNote)]);
   const rates: [string, string, string][] = [
     [translate("Normal day", "اليوم العادي"), translate("8 hours at daily wage", "8 ساعات بالأجر اليومي"), translate(`${f2(d)} a day, ${f2(hr)} an hour`, `${f2(d)} في اليوم، ${f2(hr)} في الساعة`)],
     [translate("Weekday overtime, 06:00 to 22:00", "العمل الإضافي في أيام الأسبوع، من 06:00 إلى 22:00"), translate(`Hourly wage x ${c.otDay}`, `الأجر بالساعة × ${c.otDay}`), translate(`${f2(hr * c.otDay)} an hour`, `${f2(hr * c.otDay)} في الساعة`)],
@@ -1074,7 +1079,7 @@ export function Settings() {
   };
   const save = () => {
     const values: Record<string, unknown> = {};
-    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "incomeTax", "siteTaxable", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
+    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "incomeTax", "siteTaxable", "perDiemTaxable", "skipDay31", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
@@ -1117,6 +1122,7 @@ export function Settings() {
             </div>
             <Chk label={translate("Deduct late minutes from pay", "خصم دقائق التأخير من الأجر")} k="lateDeduct" f={f} full />
             <Chk label={translate("Pay sick leave in full", "دفع الإجازة المرضية بالكامل")} k="sickPaid" f={f} full />
+            <Chk label={translate("30-day month: the 31st is not an extra paid day for people who join or leave during the month", "الشهر 30 يومًا: لا يُعد يوم 31 يومًا إضافيًا مدفوعًا لمن يلتحق أو يترك العمل خلال الشهر")} k="skipDay31" f={f} full />
             <label className="full">
               {translate("Public holidays (one date per line, YYYY-MM-DD)", "العطلات الرسمية (تاريخ واحد في كل سطر، YYYY-MM-DD)")}
               <textarea rows={5} value={f.v.holidays || ""} disabled={!edit} onChange={(e) => f.set("holidays", e.target.value)} />
@@ -1197,6 +1203,7 @@ export function Settings() {
               ]}
             />
             <Chk label={translate("Treat site allowances as taxable pay", "معاملة بدلات الموقع كأجر خاضع للضريبة")} k="siteTaxable" f={f} full />
+            <Chk label={translate("Also tax the per diem", "إخضاع البدل اليومي للضريبة أيضًا")} k="perDiemTaxable" f={f} full disabled={!f.v.siteTaxable} />
             <Chk label={translate("Treat receipted reimbursements as taxable pay", "معاملة المبالغ المستردة بإيصالات كأجر خاضع للضريبة")} k="reimbTaxable" f={f} full />
             <label>
               {translate("Round annual income down to nearest (EGP)", "تقريب الدخل السنوي للأسفل لأقرب (جنيه)")}

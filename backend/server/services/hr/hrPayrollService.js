@@ -315,7 +315,7 @@ async function registerPdf(month, ctx) {
   assertRole(ctx, C.PAY_ROLES, 'open the register');
   const { rows, run } = await payRows(month);
   const { values } = await C.settingsFor(month);
-  return { buffer: await pdf.register(rows, month, { cfg: P.config(values), status: run?.status || 'draft' }), name: `Payroll_register_${month}.pdf` };
+  return { buffer: await pdf.register(rows, month, { cfg: P.config(values, month), status: run?.status || 'draft' }), name: `Payroll_register_${month}.pdf` };
 }
 
 /** Register CSV: every section 6 figure per employee (prototype payexport). Export: MD or HR only. */
@@ -330,7 +330,7 @@ async function journal(month, ctx) {
   assertRole(ctx, C.PAY_ROLES, 'download the journal');
   const { rows, run } = await payRows(month);
   const { values } = await C.settingsFor(month);
-  const eng = P.createEngine({ cfg: values, today: C.todayCairo() });
+  const eng = P.createEngine({ cfg: values, month, today: C.todayCairo() });
   const j = eng.erpJournal(month, rows, run?.status || 'draft', new Date().toISOString());
   // Each line's mapping (database references) shown as the real records: "code name" and the
   // Expense Category name - or what is wrong with it, never a raw id.
@@ -394,7 +394,7 @@ async function postToErp(month, body, ctx) {
   const postDate = ACC.parsePostDate(body?.postDate);
   const payload = await journal(month, { ...ctx, role: 'md' });
   // The same mapping journal() just used (the GLOBAL mapping): each line's `key` resolves through it.
-  const { gl } = P.config((await C.settingsFor(month)).values);
+  const { gl } = P.config((await C.settingsFor(month)).values, month);
   const base = { at: new Date(), by: ctx.user?._id, byName: C.userName(ctx.user), attempts: (run.erp?.attempts || 0) + 1, version: run.version, postDate: ACC.dateText(postDate) };
   let erp;
   const session = await M.HrPayrollRun.startSession();

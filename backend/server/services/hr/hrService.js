@@ -414,8 +414,9 @@ async function saveVisit(id, body, ctx) {
   let before = null;
   if (id) doc = await found(M.HrVisit, id, 'Visit');
   await C.assertCanActOnEmployee(ctx, doc ? doc.employee : oid(body.empId), 'log site visits');
-  const { values } = await C.settingsFor(String(body.date || '').slice(0, 7) || '2026-01');
-  const v = cleanVisit(body, P.config(values));
+  const cfgMonth = String(body.date || '').slice(0, 7) || '2026-01';
+  const { values } = await C.settingsFor(cfgMonth);
+  const v = cleanVisit(body, P.config(values, cfgMonth));
   // A self-service caller can never reassign the visit to someone else, even by sending a
   // different empId - the target employee was already fixed above.
   if (doc) v.employee = doc.employee;

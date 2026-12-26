@@ -34,7 +34,10 @@ export type PayRow = {
   // HR Income Tax Overhaul (8 Dec 2026): the full bracket-by-bracket trace of whichever tax method
   // is actually charged, plus the same trace for the other method - for the tax breakdown display.
   taxTrace: TaxTrace; taxProratedDetail: TaxDetail; taxFullMonthEquivalentDetail: TaxDetail;
+  // Optional: rows frozen before payroll 2026-12 do not have them.
+  payDays?: number; partMonth?: boolean; siteAllow?: number; sitePd?: number; siteTaxed?: number;
 };
+export type TaxComponents = { fixed: number; absence: number; late: number; overtime: number; commission: number; additions: number; site: number; reimbursements: number };
 export type TaxBracketLine = { from: number; to: number | null; rate: number; taxableAmount: number; tax: number };
 export type TaxDetail = {
   taxableIncome: number;
@@ -50,6 +53,7 @@ export type TaxDetail = {
 export type TaxTrace = {
   method: "prorated" | "fullMonthEquivalent"; periodTaxableEarnings: number; annualTaxableIncome: number; roundedAnnualIncome: number; incomeGroup: string;
   brackets: TaxBracketLine[]; annualTax: number; monthlyTax: number; periodFraction: number; periodTax: number;
+  insuranceDeducted?: number; components?: TaxComponents;
   personalExemptionApplied?: number;
   netOfPersonalExemption?: number;
   thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
@@ -65,6 +69,7 @@ export type Cfg = Record<string, unknown> & {
   // bracket schedule - replaces the old flat `exemption` + single `brackets` array.
   incomeTax: { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[] };
   siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
+  skipDay31?: boolean; perDiemTaxable?: boolean;
   // HR Portal D4/D5/D6.
   insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];

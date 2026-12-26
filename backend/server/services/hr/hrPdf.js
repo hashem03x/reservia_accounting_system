@@ -134,7 +134,10 @@ function slipRows(r, m, cfg, extras) {
     R.push([label, `-${fmt(value)}`]);
   };
   R.push(['Earnings', '', 'sec']);
-  E(`Basic gross salary${r.t.emp < dim ? ` (part month, ${r.t.emp} of ${dim} days)` : ''}`, r.basic);
+  // Show the days the engine paid; rows frozen before it returned them keep the old wording.
+  const partMonth = r.payDays == null ? r.t.emp < dim : r.partMonth && r.payDays < 30;
+  const days = r.payDays == null ? `${r.t.emp} of ${dim}` : `${r.payDays} of 30`;
+  E(`Basic gross salary${partMonth ? ` (part month, ${days} days)` : ''}`, r.basic);
   E('Transportation allowance', r.transport);
   if (r.incentive) E('Incentive monthly payout', r.incentive);
   if (r.other) E('Other fixed allowances', r.other);
@@ -147,7 +150,8 @@ function slipRows(r, m, cfg, extras) {
   ot(r.otH, cfg.otHol, 'Public holiday work');
   (extras.visits || []).forEach(vp => {
     const v = vp.v;
-    E(`Site visit ${v.date}, ${v.city} (${v.days || 1} d, ${v.nights || 0} n): allowance${vp.pd ? ' and per diem' : ''}`, vp.allow + vp.pd);
+    const pdNote = !vp.pd ? '' : r.siteTaxed && cfg.perDiemTaxable === false ? ' and untaxed per diem' : ' and per diem';
+    E(`Site visit ${v.date}, ${v.city} (${v.days || 1} d, ${v.nights || 0} n): allowance${pdNote}`, vp.allow + vp.pd);
     if (vp.tr) E('   Transport reimbursed', vp.tr);
     if (vp.ac) E('   Accommodation reimbursed', vp.ac);
     if (vp.ml) E('   Meals reimbursed', vp.ml);
@@ -165,6 +169,33 @@ function slipRows(r, m, cfg, extras) {
   if (r.martyrsAmt) D(`Martyrs and Veterans of War Fund, ${cfg.martyrsFundPct}% on ${fmt(r.martyrsBase)}`, r.martyrsAmt);
   D('Income tax', r.tax);
   R.push(['Net pay (EGP)', (earnSum - dedSum).toLocaleString('en-US'), 'net']);
+  return R;
+}
+
+/** What entered the salary-tax base, as the engine reported it (never re-derived here). Empty for a
+ * row frozen before the engine reported it. The total is the sum of the printed lines, like above. */
+function taxableRows(r, cfg) {
+  const parts = r.taxTrace?.components;
+  if (!parts) return [];
+  const R = [['Taxable pay this month', '', 'sec']];
+  let total = 0;
+  [
+    ['Fixed pay including fixed allowances', parts.fixed],
+    ['Absence', parts.absence],
+    ['Late arrival', parts.late],
+    ['Overtime', parts.overtime],
+    ['Commission', parts.commission],
+    ['Taxable additions', parts.additions],
+    [cfg.perDiemTaxable === false ? 'Site allowance' : 'Site allowance and per diem', parts.site],
+    ['Taxed reimbursements', parts.reimbursements],
+  ].forEach(([label, value]) => {
+    if (!W(value)) return;
+    total += W(value);
+    R.push([label, fmt(value)]);
+  });
+  R.push(['Total taxable pay', total.toLocaleString('en-US'), 'tot']);
+  const ins = r.taxTrace.insuranceDeducted;
+  if (W(ins)) R.push([`Insurance deducted for tax${r.taxTrace.method === 'fullMonthEquivalent' ? ' (full month)' : ''}`, `-${fmt(ins)}`]);
   return R;
 }
 
@@ -211,6 +242,11 @@ function payslip(r, m, { cfg, status, emp = {}, extras = {} }) {
       });
       doc.moveDown(0.6);
       statement(doc, slipRows(r, m, cfg, extras));
+      const taxable = taxableRows(r, cfg);
+      if (taxable.length) {
+        doc.moveDown(0.5);
+        statement(doc, taxable);
+      }
       if (r.taxTrace?.brackets?.length) taxBreakdownTable(doc, r.taxTrace);
       signatures(doc, [`Prepared by HR: ${cfg.hrName}`, `Approved: ${cfg.mdName}, Managing Director`, 'Received by employee']);
       doc.fillColor(GREY).font('Helvetica').fontSize(8).text(`Employer social insurance contribution this month: ${fmt(r.insEr)} EGP (not deducted from pay). Generated ${new Date().toISOString().slice(0, 10)}.`, 40, doc.y, { width: doc.page.width - 80 });
@@ -378,4 +414,4 @@ function formSheet(ft, { f = {}, emp = null, blank = false, cfg = {}, docRows = 
   );
 }
 
-module.exports = { payslip, register, registerTable, formSheet, slipRows, FORM_TITLES, EXIT_STEPS };
+module.exports = { payslip, register, registerTable, formSheet, slipRows, taxableRows, FORM_TITLES, EXIT_STEPS };

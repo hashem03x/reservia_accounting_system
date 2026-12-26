@@ -246,10 +246,10 @@ export function Sel({ label, k, f, opts, full, disabled }: { label: string; k: s
   );
 }
 
-export function Chk({ label, k, f, full }: { label: string; k: string; f: ReturnType<typeof useFormVals>; full?: boolean }) {
+export function Chk({ label, k, f, full, disabled }: { label: string; k: string; f: ReturnType<typeof useFormVals>; full?: boolean; disabled?: boolean }) {
   return (
     <label className={`chk ${full ? "full" : ""}`}>
-      <input type="checkbox" checked={!!f.v[k]} onChange={(e) => f.set(k, e.target.checked)} data-testid={`f-${k}`} /> {label}
+      <input type="checkbox" checked={!!f.v[k]} onChange={(e) => f.set(k, e.target.checked)} disabled={disabled} data-testid={`f-${k}`} /> {label}
     </label>
   );
 }

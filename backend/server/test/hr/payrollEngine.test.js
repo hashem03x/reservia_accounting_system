@@ -672,3 +672,106 @@ test('progressive annual tax (plan 8.C): hand-verified totals for a representati
     assert.equal(detail.total, expected, `${income} (group ${group}): expected annual tax ${expected}`);
   });
 });
+
+/* ---------- rules dated from payroll month 2026-12: 30-day month and taxed site allowance ---------- */
+const FIXED = { id: 'a', code: 'A', hire: '2025-01-01', basic: 29200, transport: 4000, incentive: 4000 };
+/** One employee's row for `month`, with the config that month's dated defaults give. */
+function monthRow(month, emp = {}, { cfg = {}, days, visits, adjustments } = {}) {
+  const e = { ...FIXED, ...emp };
+  const eng = P.createEngine({
+    cfg, month, today: `${month}-01`, employees: [e], visits, adjustments,
+    attendance: days ? { [`a_${month}`]: { days } } : {},
+  });
+  return eng.calcPay(eng.empById('a'), month);
+}
+const close = (a, b, label) => assert.ok(Math.abs(a - b) < 0.005, `${label || ''} ${a} != ${b}`);
+const allDays = s => Object.fromEntries(Array.from({ length: 31 }, (_, i) => [P.pad(i + 1), { s }]));
+
+test('dated defaults: merged from 2026-12, unchanged without a month or before it, and a stored value wins', () => {
+  assert.deepEqual(P.config({}), P.config({}, '2026-11'));
+  assert.deepEqual([P.config({}).skipDay31, P.config({}).siteTaxable, P.config({}).perDiemTaxable], [false, false, true]);
+  ['2026-12', '2027-03'].forEach(m => {
+    const c = P.config({}, m);
+    assert.deepEqual([c.skipDay31, c.siteTaxable, c.perDiemTaxable], [true, true, false], m);
+  });
+  const stored = P.config({ skipDay31: false, siteTaxable: false, perDiemTaxable: true }, '2026-12');
+  assert.deepEqual([stored.skipDay31, stored.siteTaxable, stored.perDiemTaxable], [false, false, true]);
+  assert.ok(Object.isFrozen(P.DATED_DEFAULTS) && Object.isFrozen(P.DATED_DEFAULTS[0].values));
+});
+
+test('part month from December 2026: the 31st is never an extra paid day; February and November as before', () => {
+  const r = monthRow('2026-12', { hire: '2026-12-20' });
+  assert.deepEqual([r.payDays, r.partMonth, r.t.emp], [11, true, 12]);
+  close(r.fixed, 13640);
+  close(r.basic, 10706.67);
+  close(r.transport, 1466.67);
+  close(r.incentive, 1466.67);
+  close(r.insEmp, 673.57);
+  close(r.tax, 1739.0);
+  close(r.net, 11220.61);
+  close(monthRow('2026-12', { hire: '2026-12-20', end: '2026-12-30' }).net, 11220.61);
+  [
+    ['2026-12', { end: '2026-12-19' }, 19], ['2026-12', { hire: '2026-12-02' }, 29], ['2026-12', { end: '2026-12-30' }, 30],
+    ['2026-12', {}, 30], ['2026-12', { hire: '2026-12-31' }, 1], ['2027-02', { hire: '2027-02-15' }, 14],
+    ['2027-02', {}, 30], ['2026-11', { hire: '2026-11-15' }, 16], ['2026-10', { hire: '2026-10-20' }, 12],
+  ].forEach(([m, emp, days]) => {
+    const x = monthRow(m, emp);
+    assert.equal(x.payDays, days, `${m} ${JSON.stringify(emp)}`);
+    close(x.fixed, (37200 * days) / 30, `${m} ${JSON.stringify(emp)}`);
+  });
+});
+
+test('absence and the 31st: not deducted when that day is not paid; never more than the paid days', () => {
+  const day31 = { 31: { s: 'A' } };
+  const part = monthRow('2026-12', { hire: '2026-12-20' }, { days: day31 });
+  assert.deepEqual([part.t.absent, part.unpaidDays, part.absDed], [1, 0, 0]);
+  const only31 = monthRow('2026-12', { hire: '2026-12-31' }, { days: day31 });
+  assert.equal(only31.fixed - only31.absDed, 0);
+  assert.equal(monthRow('2026-12', {}, { days: day31 }).unpaidDays, 1, 'a full month still deducts it');
+  [['2026-12', {}], ['2026-12', { hire: '2026-12-20' }], ['2026-12', { hire: '2026-12-31' }], ['2026-12', { end: '2026-12-19', basic: 29201 }], ['2027-02', { hire: '2027-02-15' }]].forEach(([m, emp]) => {
+    const x = monthRow(m, emp, { days: allDays('A') });
+    assert.equal(x.fixed - x.absDed, 0, `${m} ${JSON.stringify(emp)}`);
+    assert.equal(x.unpaidDays, x.payDays);
+  });
+  // Unchanged by design: a full February has 28 days on a 30-day basis, so 2 days' pay remains.
+  const feb = monthRow('2027-02', {}, { days: allDays('A') });
+  assert.deepEqual([feb.unpaidDays, feb.fixed - feb.absDed], [28, 2480]);
+});
+
+test('November 2026 figures do not change: same as the engine without a month', () => {
+  const days = { ...allDays('P'), 16: { s: 'A' } };
+  const visits = [{ id: 'v', empId: 'a', status: 'Done', city: 'Aswan', date: '2026-11-22', days: 3 }];
+  const emp = { hire: '2026-11-15' };
+  const dated = monthRow('2026-11', emp, { days, visits });
+  const eng = P.createEngine({ cfg: {}, today: '2026-11-01', employees: [{ ...FIXED, ...emp }], visits, attendance: { 'a_2026-11': { days } } });
+  assert.deepEqual(dated, eng.calcPay(eng.empById('a'), '2026-11'));
+  assert.equal(dated.siteTaxed, 0);
+});
+
+test('December site pay: the extra daily wage is taxed, the per diem and reimbursements are not', () => {
+  const visits = [
+    { id: 'v1', empId: 'a', status: 'Done', city: 'Aswan', date: '2026-12-22', days: 3, transport: 500 },
+    { id: 'v2', empId: 'a', status: 'Done', city: 'Cairo', date: '2026-12-25', days: 1 },
+  ];
+  const r = monthRow('2026-12', {}, { visits });
+  assert.deepEqual([r.siteAllow, r.sitePd, r.site, r.siteTaxed], [6200, 750, 6950, 6200]);
+  close(r.taxTrace.periodTaxableEarnings, 43400);
+  assert.equal(monthRow('2026-12', {}, { visits, cfg: { siteTaxable: false } }).siteTaxed, 0);
+  assert.equal(monthRow('2026-12', {}, { visits, cfg: { perDiemTaxable: true } }).siteTaxed, 6950);
+});
+
+test('taxTrace components add up to the taxable earnings, for both tax methods', () => {
+  ['prorated', 'fullMonthEquivalent'].forEach(taxMethod => {
+    const r = monthRow('2026-12', { hire: '2026-12-02', commission: 1000 }, {
+      cfg: { taxMethod, reimbTaxable: true },
+      days: { 10: { s: 'A' }, 13: { s: 'P', in: '10:00', out: '20:00' } },
+      visits: [{ id: 'v', empId: 'a', status: 'Done', city: 'Aswan', date: '2026-12-22', days: 2, meals: 90 }],
+      adjustments: [{ empId: 'a', month: '2026-12', type: 'add', taxable: true, amount: 300 }, { empId: 'a', month: '2026-12', type: 'add', taxable: false, amount: 700 }],
+    });
+    const c = r.taxTrace.components;
+    assert.deepEqual(Object.keys(c), ['fixed', 'absence', 'late', 'overtime', 'commission', 'additions', 'site', 'reimbursements']);
+    assert.ok(c.absence < 0 && c.late < 0 && c.overtime > 0);
+    assert.deepEqual([c.additions, c.site, c.reimbursements], [300, r.siteAllow, 90]);
+    close(Object.values(c).reduce((a, b) => a + b, 0), r.taxTrace.periodTaxableEarnings, taxMethod);
+  });
+});

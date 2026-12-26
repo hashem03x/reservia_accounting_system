@@ -367,6 +367,7 @@ async function loadMonth(month, { today = todayCairo(), employeeFilter = null } 
   const withEmp = r => Object.assign({}, r, { id: String(r._id), empId: String(r.employee) });
   const engine = P.createEngine({
     cfg: cfg.values,
+    month,
     today,
     employees: employees.map(engineEmployee),
     attendance: att,

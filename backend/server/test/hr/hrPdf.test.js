@@ -8,7 +8,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { slipRows } = require('../../services/hr/hrPdf');
+const { slipRows, taxableRows } = require('../../services/hr/hrPdf');
 
 const cfg = { insEmp: 11, martyrsFundPct: 0, otDay: 1.35, otNight: 1.7, otFri: 2, otSat: 1.5, otHol: 3 };
 
@@ -85,4 +85,55 @@ test('every earnings and deduction component (adjustments, visits, overtime) is 
   // Deductions: insurance 165 + advance recovery 75.4->75 = 240. Net = 2471 - 240 = 2231.
   const net = rows.find(x => x[0] === 'Net pay (EGP)');
   assert.equal(net[1], '2,231');
+});
+
+const labels = rows => rows.map(x => x[0]);
+
+test('a part month shows the paid days the engine returned', () => {
+  const r = row({ t: { emp: 12, late: 0 }, payDays: 11, partMonth: true });
+  assert.ok(labels(slipRows(r, '2026-12', cfg, {})).includes('Basic gross salary (part month, 11 of 30 days)'));
+  // partMonth decides, not the calendar: 30 paid days of a 31-day month is still a full month when the engine says so.
+  const full = row({ t: { emp: 30, late: 0 }, payDays: 30, partMonth: false });
+  assert.ok(labels(slipRows(full, '2026-12', cfg, {})).includes('Basic gross salary'));
+  // Leaving on the 30th is a part month by date but is paid in full, so the label must not say '30 of 30 days'.
+  const left30 = row({ t: { emp: 30, late: 0 }, payDays: 30, partMonth: true });
+  assert.ok(labels(slipRows(left30, '2026-12', cfg, {})).includes('Basic gross salary'));
+});
+
+test('taxable pay lines list only nonzero parts, foot to their total and show the insurance deducted', () => {
+  const r = row({
+    siteTaxed: 6200,
+    taxTrace: {
+      method: 'prorated',
+      periodTaxableEarnings: 43300,
+      insuranceDeducted: 1650,
+      components: { fixed: 37200, absence: -100, late: 0, overtime: 0, commission: 0, additions: 0, site: 6200, reimbursements: 0 },
+    },
+  });
+  assert.deepEqual(taxableRows(r, { ...cfg, perDiemTaxable: false }), [
+    ['Taxable pay this month', '', 'sec'],
+    ['Fixed pay including fixed allowances', '37,200'],
+    ['Absence', '-100'],
+    ['Site allowance', '6,200'],
+    ['Total taxable pay', '43,300', 'tot'],
+    ['Insurance deducted for tax', '-1,650'],
+  ]);
+});
+
+test('the visit line says the per diem is not taxed only when the allowance is', () => {
+  const extras = { visits: [{ v: { date: '2026-12-22', city: 'Aswan', days: 3, nights: 3 }, allow: 6200, pd: 750 }] };
+  const line = (r, c) => slipRows(r, '2026-12', c, extras).find(x => x[0].startsWith('Site visit'));
+  const taxedCfg = { ...cfg, perDiemTaxable: false };
+  assert.match(line(row({ siteTaxed: 6200 }), taxedCfg)[0], /allowance and untaxed per diem$/);
+  assert.match(line(row({ siteTaxed: 0 }), taxedCfg)[0], /allowance and per diem$/);
+  assert.equal(line(row({ siteTaxed: 6200 }), taxedCfg)[1], '6,950', 'the amount paid is unchanged');
+});
+
+test('a row frozen before the new fields renders as before', () => {
+  const r = row({ t: { emp: 12, late: 0 }, taxTrace: { periodTaxableEarnings: 100, brackets: [] } });
+  const extras = { visits: [{ v: { date: '2026-12-22', city: 'Aswan' }, allow: 100, pd: 250 }] };
+  const names = labels(slipRows(r, '2026-12', { ...cfg, perDiemTaxable: false }, extras));
+  assert.ok(names.includes('Basic gross salary (part month, 12 of 31 days)'));
+  assert.ok(names.includes('Site visit 2026-12-22, Aswan (1 d, 0 n): allowance and per diem'));
+  assert.deepEqual(taxableRows(r, cfg), []);
 });

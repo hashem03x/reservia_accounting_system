@@ -254,8 +254,8 @@ export function Payroll() {
       </div>
       <div className="sub">
         {translate(
-          `Month convention: 30 days. Fixed pay = basic gross + transport + incentive monthly payout + other, from each contract. Commission is paid ${state.cfg.commPro ? "pro rata to the target achieved" : "in full when the target reaches 100%"}. Overtime hourly rate = monthly ${state.cfg.otBase === "gross" ? "total wage" : "basic pay"} / 30 / ${state.cfg.stdHours}. Reimbursements (transport, accommodation, meals on receipts) are ${state.cfg.reimbTaxable ? "taxed" : "not taxed"}. Rates for overtime, insurance and tax are in Settings and should be confirmed with your accountant before the first run.`,
-          `قاعدة الشهر: 30 يوماً. الراتب الثابت = الأساسي الإجمالي + النقل + الحافز الشهري + أخرى، من كل عقد. تُدفع العمولة ${state.cfg.commPro ? "بالتناسب مع الهدف المحقق" : "بالكامل عند بلوغ الهدف 100%"}. سعر ساعة العمل الإضافي = ${state.cfg.otBase === "gross" ? "الأجر الإجمالي" : "الراتب الأساسي"} الشهري / 30 / ${state.cfg.stdHours}. المبالغ المستردة (النقل، الإقامة، الوجبات بإيصالات) ${state.cfg.reimbTaxable ? "خاضعة للضريبة" : "غير خاضعة للضريبة"}. معدلات العمل الإضافي والتأمين والضريبة موجودة في الإعدادات ويجب تأكيدها مع المحاسب قبل أول تشغيل.`
+          `Month convention: 30 days.${state.cfg.skipDay31 ? " For people who join or leave during the month, the 31st is not an extra paid day." : ""} Fixed pay = basic gross + transport + incentive monthly payout + other, from each contract. Commission is paid ${state.cfg.commPro ? "pro rata to the target achieved" : "in full when the target reaches 100%"}. Overtime hourly rate = monthly ${state.cfg.otBase === "gross" ? "total wage" : "basic pay"} / 30 / ${state.cfg.stdHours}. Reimbursements (transport, accommodation, meals on receipts) are ${state.cfg.reimbTaxable ? "taxed" : "not taxed"}. Rates for overtime, insurance and tax are in Settings and should be confirmed with your accountant before the first run.`,
+          `قاعدة الشهر: 30 يوماً.${state.cfg.skipDay31 ? " لمن يلتحق أو يترك العمل خلال الشهر، لا يُعد يوم 31 يومًا إضافيًا مدفوعًا." : ""} الراتب الثابت = الأساسي الإجمالي + النقل + الحافز الشهري + أخرى، من كل عقد. تُدفع العمولة ${state.cfg.commPro ? "بالتناسب مع الهدف المحقق" : "بالكامل عند بلوغ الهدف 100%"}. سعر ساعة العمل الإضافي = ${state.cfg.otBase === "gross" ? "الأجر الإجمالي" : "الراتب الأساسي"} الشهري / 30 / ${state.cfg.stdHours}. المبالغ المستردة (النقل، الإقامة، الوجبات بإيصالات) ${state.cfg.reimbTaxable ? "خاضعة للضريبة" : "غير خاضعة للضريبة"}. معدلات العمل الإضافي والتأمين والضريبة موجودة في الإعدادات ويجب تأكيدها مع المحاسب قبل أول تشغيل.`
         )}
       </div>
     </>
@@ -289,6 +289,23 @@ export function PayDrawer({ id }: { id: string }) {
     </tr>
   );
   const ot = (h: number, m: number, label: string) => (h ? L(`${label}: ${r1(h)} h x ${r2(r.hr * m)}`, fmt(r.hr * h * m)) : null);
+  // Paid days and the per diem note come from the server; rows frozen before them keep the old wording.
+  const partMonth = r.payDays == null ? r.t.emp < daysIn(month) : !!r.partMonth && r.payDays < 30;
+  const partLabel = !partMonth ? "" : r.payDays == null ? " (part month)" : ` (part month, ${r.payDays} of 30 days)`;
+  const pdUntaxed = !!r.siteTaxed && c.perDiemTaxable === false;
+  const parts = r.taxTrace.components;
+  const taxable: [string, number][] = parts
+    ? [
+        ["Fixed pay including fixed allowances", parts.fixed],
+        ["Absence", parts.absence],
+        ["Late arrival", parts.late],
+        ["Overtime", parts.overtime],
+        ["Commission", parts.commission],
+        ["Taxable additions", parts.additions],
+        [c.perDiemTaxable === false ? "Site allowance" : "Site allowance and per diem", parts.site],
+        ["Taxed reimbursements", parts.reimbursements],
+      ]
+    : [];
   return (
     <Drawer title={r.name} sub={`${mLabel(month)} · ${state.payroll.status}`} onClose={close}>
       <div className="sub">
@@ -296,7 +313,7 @@ export function PayDrawer({ id }: { id: string }) {
       </div>
       <table className="stmt" data-testid="pay-stmt">
         <tbody>
-          {L(`Basic gross salary${r.t.emp < daysIn(month) ? " (part month)" : ""}`, fmt(r.basic))}
+          {L(`Basic gross salary${partLabel}`, fmt(r.basic))}
           {L("Transportation allowance", fmt(r.transport))}
           {r.incentive ? L("Incentive monthly payout", fmt(r.incentive)) : null}
           {r.other ? L("Other fixed allowances", fmt(r.other)) : null}
@@ -306,7 +323,7 @@ export function PayDrawer({ id }: { id: string }) {
           {ot(r.otF, c.otFri, "Friday work")}
           {ot(r.otS, c.otSat, "Saturday work")}
           {ot(r.otH, c.otHol, "Public holiday work")}
-          {vs.map((v) => [L(`Site visit ${v.date}, ${v.city} (${v.days || 1} d, ${v.nights || 0} n): allowance${v.pay?.pd ? " and per diem" : ""}`, fmt((v.pay?.allow || 0) + (v.pay?.pd || 0))), v.pay?.reimb ? L("  reimbursed", fmt(v.pay.reimb)) : null])}
+          {vs.map((v) => [L(`Site visit ${v.date}, ${v.city} (${v.days || 1} d, ${v.nights || 0} n): allowance${v.pay?.pd ? (pdUntaxed ? " and per diem (per diem not taxed)" : " and per diem") : ""}`, fmt((v.pay?.allow || 0) + (v.pay?.pd || 0))), v.pay?.reimb ? L("  reimbursed", fmt(v.pay.reimb)) : null])}
           {ex.map((x) => L(`Expense claim ${x.date}: ${x.type}${x.desc ? `, ${x.desc}` : ""}`, fmt(x.amount)))}
           {ad.filter((a) => a.type === "add").map((a) => L(`${a.label}${a.taxable ? "" : " (not taxed)"}`, fmt(a.amount)))}
           {L("Total earnings", fmt(r.earn), "tot")}
@@ -333,6 +350,16 @@ export function PayDrawer({ id }: { id: string }) {
           Income tax by method: prorated (current default) {fmt(r.taxProrated)} EGP · full-month-equivalent {fmt(r.taxFullMonthEquivalent)} EGP. This month is currently charged by the{" "}
           {c.taxMethod === "fullMonthEquivalent" ? "full-month-equivalent" : "prorated"} method (Settings).
         </div>
+      )}
+      {parts && (
+        <table className="stmt" data-testid="pay-taxable">
+          <tbody>
+            {L("Taxable pay this month", "", "tot")}
+            {taxable.map(([label, value]) => (value ? L(label, fmt(value)) : null))}
+            {L("Total taxable pay", fmt(r.taxTrace.periodTaxableEarnings), "tot")}
+            {r.taxTrace.insuranceDeducted ? L(`Insurance deducted for tax${r.taxTrace.method === "fullMonthEquivalent" ? " (full month)" : ""}`, `-${fmt(r.taxTrace.insuranceDeducted)}`) : null}
+          </tbody>
+        </table>
       )}
       {/* HR Income Tax Overhaul (8 Dec 2026): the bracket-by-bracket trace of the tax actually
           charged this month, reusing the one calculation the engine already produced - never a
