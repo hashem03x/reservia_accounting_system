@@ -271,6 +271,7 @@ function emailSummary(results: { status: string; name?: string; error?: string }
 export function PayDrawer({ id }: { id: string }) {
   const { state, month, call, toast, openPdf } = useHr();
   const { close } = useModal();
+  const { translate } = useLanguage();
   const r = state?.payroll.rows.find((x) => x.id === id);
   const [pct, setPct] = useState<string>(r?.tgt == null ? "" : String(r.tgt));
   useEffect(() => setPct(r?.tgt == null ? "" : String(r?.tgt)), [r?.tgt]);
@@ -306,6 +307,25 @@ export function PayDrawer({ id }: { id: string }) {
         ["Taxed reimbursements", parts.reimbursements],
       ]
     : [];
+  // The annualized-by-days calculation, step by step: every figure comes from the server.
+  const tt = r.taxTrace;
+  const money = (n?: number) => (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const steps: [string, string][] =
+    tt.method === "annualizedDays"
+      ? [
+          [translate("Taxable pay for the period", "الأجر الخاضع للضريبة عن الفترة"), money(tt.periodTaxableEarnings)],
+          [translate("Days paid (of 30)", "الأيام المدفوعة (من 30)"), String(tt.workedDays)],
+          [translate("Monthly equivalent", "المعادل الشهري"), money(tt.monthlyEquivalent)],
+          [translate("Annual gross", "الإجمالي السنوي"), money(tt.annualGross)],
+          [translate("Annual insurance", "التأمين السنوي"), money(tt.annualInsurance)],
+          [translate("Personal exemption", "الإعفاء الشخصي"), money(tt.personalExemptionApplied)],
+          [translate("Annual taxable income", "الدخل السنوي الخاضع للضريبة"), money(tt.netOfPersonalExemption)],
+          [translate("Annual taxable income, rounded down", "الدخل السنوي الخاضع للضريبة بعد التقريب للأسفل"), money(tt.roundedAnnualIncome)],
+          [translate("Annual tax", "الضريبة السنوية"), money(tt.annualTax)],
+          [translate("Monthly tax", "الضريبة الشهرية"), money(tt.monthlyTax)],
+          [translate("Income tax for the period", "ضريبة الدخل عن الفترة"), money(tt.periodTax)],
+        ]
+      : [];
   return (
     <Drawer title={r.name} sub={`${mLabel(month)} · ${state.payroll.status}`} onClose={close}>
       <div className="sub">
@@ -345,9 +365,9 @@ export function PayDrawer({ id }: { id: string }) {
       </div>
       {/* HR Portal D4: both tax methods, always shown here so the accountant can compare before
           Settings' taxMethod default is changed - never only computed, never hidden. */}
-      {Math.abs(r.taxProrated - r.taxFullMonthEquivalent) > 0.5 && (
+      {tt.method !== "annualizedDays" && Math.abs(r.taxProrated - r.taxFullMonthEquivalent) > 0.5 && (
         <div className="sub">
-          Income tax by method: prorated (current default) {fmt(r.taxProrated)} EGP · full-month-equivalent {fmt(r.taxFullMonthEquivalent)} EGP. This month is currently charged by the{" "}
+          Income tax by method: prorated {fmt(r.taxProrated)} EGP · full-month-equivalent {fmt(r.taxFullMonthEquivalent)} EGP. This month is currently charged by the{" "}
           {c.taxMethod === "fullMonthEquivalent" ? "full-month-equivalent" : "prorated"} method (Settings).
         </div>
       )}
@@ -358,6 +378,14 @@ export function PayDrawer({ id }: { id: string }) {
             {taxable.map(([label, value]) => (value ? L(label, fmt(value)) : null))}
             {L("Total taxable pay", fmt(r.taxTrace.periodTaxableEarnings), "tot")}
             {r.taxTrace.insuranceDeducted ? L(`Insurance deducted for tax${r.taxTrace.method === "fullMonthEquivalent" ? " (full month)" : ""}`, `-${fmt(r.taxTrace.insuranceDeducted)}`) : null}
+          </tbody>
+        </table>
+      )}
+      {steps.length > 0 && (
+        <table className="stmt" data-testid="pay-tax-steps">
+          <tbody>
+            {L(translate("Income tax calculation", "حساب ضريبة الدخل"), "", "tot")}
+            {steps.map(([label, value], i) => L(label, value, i === steps.length - 1 ? "tot" : undefined))}
           </tbody>
         </table>
       )}

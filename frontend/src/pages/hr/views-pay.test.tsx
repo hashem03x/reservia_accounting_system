@@ -42,5 +42,29 @@ describe("PayDrawer", () => {
     show(row({}, {}));
     expect(screen.getByText("Basic gross salary (part month)")).toBeTruthy();
     expect(screen.queryByTestId("pay-taxable")).toBeNull();
+    expect(screen.queryByTestId("pay-tax-steps")).toBeNull();
+  });
+
+  it("shows each step of the annualized-by-days tax exactly as the server sent it", () => {
+    // Deliberately not consistent with each other: the drawer must not derive any of them.
+    show(row({ tax: 3795.69, taxProrated: 1111, taxFullMonthEquivalent: 2222 }, {
+      method: "annualizedDays", periodTaxableEarnings: 18880, workedDays: 11, monthlyEquivalent: 51490.909, annualGross: 617890.909, annualInsurance: 123,
+      personalExemptionApplied: 20000, netOfPersonalExemption: 597890.909, roundedAnnualIncome: 597890, annualTax: 124222.5, monthlyTax: 10351.875, periodTax: 3795.6875,
+    }));
+    const cells = [...screen.getByTestId("pay-tax-steps").querySelectorAll("tr")].map((tr) => [...tr.children].map((td) => td.textContent));
+    expect(cells.slice(1)).toEqual([
+      ["Taxable pay for the period", "18,880.00"],
+      ["Days paid (of 30)", "11"],
+      ["Monthly equivalent", "51,490.91"],
+      ["Annual gross", "617,890.91"],
+      ["Annual insurance", "123.00"],
+      ["Personal exemption", "20,000.00"],
+      ["Annual taxable income", "597,890.91"],
+      ["Annual taxable income, rounded down", "597,890.00"],
+      ["Annual tax", "124,222.50"],
+      ["Monthly tax", "10,351.88"],
+      ["Income tax for the period", "3,795.69"],
+    ]);
+    expect(screen.queryByText(/Income tax by method/)).toBeNull();
   });
 });

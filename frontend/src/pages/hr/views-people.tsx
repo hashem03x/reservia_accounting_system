@@ -286,6 +286,7 @@ export function EmployeeDrawer({ id }: { id?: string }) {
       body.insBase = f.v.insBase === "" || f.v.insBase == null ? null : +f.v.insBase || 0;
       // Same convention: blank = use the global owner rate in Settings, never 0%.
       body.ownerInsRateOverride = f.v.ownerInsRateOverride === "" || f.v.ownerInsRateOverride == null ? null : +f.v.ownerInsRateOverride || 0;
+      body.taxExemption = f.v.taxExemption || "standard";
     }
     await (id ? call("PATCH", `employees/${id}`, body) : call("POST", "employees", body));
     toast(translate("Saved", "تم الحفظ"));
@@ -369,6 +370,17 @@ export function EmployeeDrawer({ id }: { id?: string }) {
                 ["employee", translate("Employee (11% + employer 18.75%)", "موظف (11% + صاحب العمل 18.75%)")],
                 ["owner", translate("Owner (owner insurance, paid by the person)", "مالك (تأمين المالك، يدفعه الشخص)")],
                 ["none", translate("None (no social insurance)", "بدون (لا تأمين اجتماعي)")],
+              ]}
+              disabled={ro}
+            />
+            <Sel
+              label={translate("Salary tax personal exemption", "الإعفاء الشخصي من ضريبة المرتبات")}
+              k="taxExemption"
+              f={f}
+              opts={[
+                ["standard", translate("Standard", "عادي")],
+                ["disability", translate("Person with a disability (higher exemption)", "من ذوي الإعاقة (إعفاء أعلى)")],
+                ["none", translate("No personal exemption", "بدون إعفاء شخصي")],
               ]}
               disabled={ro}
             />

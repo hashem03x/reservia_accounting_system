@@ -64,6 +64,8 @@ const employeeSchema = new Schema(
     // differs from the global HrSettings.ownerInsRate every other 'owner'-category employee uses.
     // Unset (null/undefined) = use the global rate. Only meaningful when insCategory === 'owner'.
     ownerInsRateOverride: { type: Number, min: 0, max: 100, default: null },
+    // Salary-tax personal exemption eligibility; absent = 'standard'. 'disability' raises it, 'none' removes it.
+    taxExemption: { type: String, enum: ['standard', 'disability', 'none'], default: undefined },
     signedFile: String,
     payBox: { type: String, default: null }, // encrypted { basic, transport, incentive, commission, other, insBase }
     contractHistory: [{ at: Date, by: ref('User'), cno: String, cstart: String, cend: String, payBox: String, _id: false }],
@@ -257,7 +259,8 @@ const candidateSchema = new Schema(
 
 // Settings (spec section 5): versioned - a change keeps the old values with the month they applied
 // from, so a reopened month recalculates with the rates of its own time.
-const settingsSchema = new Schema({ effectiveMonth: { type: String, required: true }, values: { type: Schema.Types.Mixed, default: {} }, note: String, by: ref('User'), byName: String }, { timestamps: true, minimize: false });
+// `chosen`: dated-rule keys a user set themselves (hrCore.dropUnchosen).
+const settingsSchema = new Schema({ effectiveMonth: { type: String, required: true }, values: { type: Schema.Types.Mixed, default: {} }, chosen: { type: [String], default: [] }, note: String, by: ref('User'), byName: String }, { timestamps: true, minimize: false });
 settingsSchema.index({ effectiveMonth: 1, createdAt: 1 });
 
 // HR Salary & Budget Overhaul (6 Dec 2026, Part 2) - a company-wide or department salary budget for

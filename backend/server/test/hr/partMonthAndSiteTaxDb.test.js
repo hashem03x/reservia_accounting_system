@@ -75,18 +75,19 @@ test('month view, register and payslips use the new rules from December and the 
   const by = Object.fromEntries(s.payroll.rows.map(r => [r.code, r]));
   assert.deepEqual([by['EMP-01'].payDays, by['EMP-01'].partMonth], [11, true]);
   near(by['EMP-01'].fixed, 13640, 'joiner fixed');
-  near(by['EMP-01'].tax, 1739, 'joiner tax');
-  near(by['EMP-01'].net, 11220.61, 'joiner net');
+  // Annualized by days with the 20,000 exemption; hand-worked in partMonthAndSiteTax.test.js.
+  near(by['EMP-01'].tax, 2317.26, 'joiner tax');
+  near(by['EMP-01'].net, 10642.36, 'joiner net');
   assert.deepEqual([by['EMP-02'].payDays, by['EMP-02'].partMonth], [30, false]);
   near(by['EMP-02'].siteTaxed, 6200, 'taxed site');
   near(by['EMP-02'].site, 6950, 'site paid');
-  near(by['EMP-02'].tax, 8286.46, 'tax with site');
+  near(by['EMP-02'].tax, 7869.79, 'tax with site');
 
   const csv = await csvOf('2026-12', ctx);
   near(csv['EMP-01']['Fixed pay'], 13640, 'CSV fixed');
-  near(csv['EMP-01']['Income tax'], 1739, 'CSV tax');
+  near(csv['EMP-01']['Income tax'], 2317.26, 'CSV tax');
   near(csv['EMP-02']['Site allowances'], 6950, 'CSV site');
-  near(csv['EMP-02']['Income tax'], 8286.46, 'CSV tax with site');
+  near(csv['EMP-02']['Income tax'], 7869.79, 'CSV tax with site');
 
   const nov = await pay.state('2026-11', ctx);
   assert.deepEqual([nov.cfg.skipDay31, nov.cfg.siteTaxable, nov.cfg.perDiemTaxable], [false, false, true]);
@@ -107,18 +108,18 @@ test('a setting saved for a month overrides the dated default from that month on
   await C.saveSettings({ grace: 20 }, '2026-12', ctx);
   const first = (await M.HrSettings.findOne({ effectiveMonth: '2026-12' }).lean()).values;
   assert.deepEqual(Object.keys(first), ['grace']);
-  near((await rowsOf('2026-12'))['EMP-02'].tax, 8286.46, 'still taxed after an unrelated save');
-  // 37,200 + 1,240 taxable in January: (38,440 - 1,837) x 12 = 439,236 -> 439,230; 84,557.50 / 12.
-  near((await rowsOf('2027-01'))['EMP-02'].tax, 7046.46, 'January taxed by default');
+  near((await rowsOf('2026-12'))['EMP-02'].tax, 7869.79, 'still taxed after an unrelated save');
+  // 37,200 + 1,240 taxable in January: (38,440 - 1,837) x 12 - 20,000 = 419,236 -> 419,230; 79,557.50 / 12.
+  near((await rowsOf('2027-01'))['EMP-02'].tax, 6629.79, 'January taxed by default');
 
   await C.saveSettings({ siteTaxable: false }, '2027-01', ctx);
   const saved = (await M.HrSettings.findOne({ effectiveMonth: '2027-01' }).lean()).values;
   assert.deepEqual(Object.keys(saved).sort(), ['grace', 'siteTaxable']);
-  near((await rowsOf('2026-12'))['EMP-02'].tax, 8286.46, 'December unchanged');
+  near((await rowsOf('2026-12'))['EMP-02'].tax, 7869.79, 'December unchanged');
   for (const month of ['2027-01', '2027-02']) {
     const r = (await rowsOf(month))['EMP-02'];
     near(r.siteTaxed, 0, `${month} site taxed`);
-    near(r.tax, 6736.46, `${month} tax`);
+    near(r.tax, 6319.79, `${month} tax`);
     const s = await pay.state(month, ctx);
     assert.deepEqual([s.cfg.siteTaxable, s.cfg.skipDay31, s.cfg.perDiemTaxable], [false, true, false], month);
   }
@@ -126,9 +127,10 @@ test('a setting saved for a month overrides the dated default from that month on
 
 test('a month closed before the change keeps its frozen rows; only reopening recalculates it', async () => {
   const { ctx, trip, join } = await seed();
-  // Close December as the old code did (31st paid, site pay untaxed), then take away the settings used
-  // to imitate it and the row fields that did not exist then.
-  await C.saveSettings({ skipDay31: false, siteTaxable: false, perDiemTaxable: true }, '2026-12', ctx);
+  // Close December as the old code did (31st paid, site pay untaxed, prorated method, no exemption), then
+  // take away the settings used to imitate it and the row fields that did not exist then.
+  const incomeTax = { ...P.DEFAULTS.incomeTax, limitInclusive: false };
+  await C.saveSettings({ skipDay31: false, siteTaxable: false, perDiemTaxable: true, taxMethod: 'prorated', incomeTax }, '2026-12', ctx);
   await closeMonth('2026-12', ctx);
   await M.HrSettings.deleteMany({});
   const run = await M.HrPayrollRun.findOne({ month: '2026-12' });
@@ -167,7 +169,7 @@ test('a month closed before the change keeps its frozen rows; only reopening rec
   const by = await rowsOf('2026-12');
   assert.equal(by['EMP-01'].payDays, 11);
   near(by['EMP-01'].fixed, 13640, 'recalculated joiner');
-  near(by['EMP-02'].tax, 8286.46, 'recalculated site tax');
+  near(by['EMP-02'].tax, 7869.79, 'recalculated site tax');
   assert.ok(isPdf((await pay.payslipPdf('2026-12', String(join._id), ctx)).buffer));
 });
 
@@ -180,10 +182,10 @@ test('the ERP journal balances for a month with a part-month employee and taxed 
     assert.equal(sum(lines, 'debit'), sum(lines, 'credit'), `${label}: balanced`);
     const of = (key, side) => sum(lines.filter(l => l.key === key), side);
     near(of('site', 'debit'), 6950, `${label}: site`);
-    near(of('taxPay', 'credit'), 10025.46, `${label}: tax 1,739 + 8,286.46`);
+    near(of('taxPay', 'credit'), 10187.05, `${label}: tax 2,317.26 + 7,869.79`);
     near(of('sal', 'debit'), 39906.67, `${label}: basic 10,706.67 + 29,200`);
     assert.ok(Math.abs(of('net', 'credit') - sum(rows, 'net')) < 0.05, `${label}: net payable ${of('net', 'credit')} = sum of nets ${sum(rows, 'net')}`);
-    near(of('net', 'credit'), 45225.08, `${label}: net 11,220.61 + 34,004.47`);
+    near(of('net', 'credit'), 45063.49, `${label}: net 10,642.36 + 34,421.13`);
   };
   await check('open month');
   await closeMonth('2026-12', ctx);

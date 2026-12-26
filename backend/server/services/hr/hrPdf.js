@@ -199,6 +199,26 @@ function taxableRows(r, cfg) {
   return R;
 }
 
+/** The annualized-by-days calculation step by step, every figure as the engine reported it. */
+function taxStepRows(trace) {
+  if (trace?.method !== 'annualizedDays') return [];
+  const money = n => (n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return [
+    ['Income tax calculation', '', 'sec'],
+    ['Taxable pay for the period', money(trace.periodTaxableEarnings)],
+    ['Days paid (of 30)', String(trace.workedDays)],
+    ['Monthly equivalent', money(trace.monthlyEquivalent)],
+    ['Annual gross', money(trace.annualGross)],
+    ['Annual insurance', money(trace.annualInsurance)],
+    ['Personal exemption', money(trace.personalExemptionApplied)],
+    ['Annual taxable income', money(trace.netOfPersonalExemption)],
+    ['Annual taxable income, rounded down', money(trace.roundedAnnualIncome)],
+    ['Annual tax', money(trace.annualTax)],
+    ['Monthly tax', money(trace.monthlyTax)],
+    ['Income tax for the period', money(trace.periodTax), 'tot'],
+  ];
+}
+
 /** HR Income Tax Overhaul (8 Dec 2026): the same bracket-by-bracket trace shown on the pay drawer
  * and the Settings preview, reused here (not re-derived) so the payslip can never disagree. */
 function taxBreakdownTable(doc, trace) {
@@ -206,7 +226,8 @@ function taxBreakdownTable(doc, trace) {
   // HR follow-up (23 Dec 2026): "ensure the payslip displays the exemption transparently" - only
   // printed once an exemption is actually configured, so a payslip from before this setting existed
   // (or with it left off) prints exactly as it always did.
-  if (trace.personalExemptionApplied) {
+  // (The step-by-step table above it already shows the exemption for 'annualizedDays'.)
+  if (trace.personalExemptionApplied && trace.method !== 'annualizedDays') {
     listTable(
       doc,
       ['Annual taxable income', 'Personal exemption', 'Annual taxable income after exemption'],
@@ -246,6 +267,11 @@ function payslip(r, m, { cfg, status, emp = {}, extras = {} }) {
       if (taxable.length) {
         doc.moveDown(0.5);
         statement(doc, taxable);
+      }
+      const steps = taxStepRows(r.taxTrace);
+      if (steps.length) {
+        doc.moveDown(0.5);
+        statement(doc, steps);
       }
       if (r.taxTrace?.brackets?.length) taxBreakdownTable(doc, r.taxTrace);
       signatures(doc, [`Prepared by HR: ${cfg.hrName}`, `Approved: ${cfg.mdName}, Managing Director`, 'Received by employee']);
@@ -414,4 +440,4 @@ function formSheet(ft, { f = {}, emp = null, blank = false, cfg = {}, docRows = 
   );
 }
 
-module.exports = { payslip, register, registerTable, formSheet, slipRows, taxableRows, FORM_TITLES, EXIT_STEPS };
+module.exports = { payslip, register, registerTable, formSheet, slipRows, taxableRows, taxStepRows, FORM_TITLES, EXIT_STEPS };

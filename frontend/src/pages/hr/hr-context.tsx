@@ -22,7 +22,7 @@ export type Employee = {
   mgrId: string | null; user: string | null; phone?: string; email?: string; emg?: string; emgp?: string; file?: string; nat?: string; sin?: string; edu?: string;
   cno?: string; offerDate?: string; cstart?: string; cend?: string; probEnd?: string; paym?: string; insured: boolean; insCategory?: "employee" | "owner" | "none";
   docs?: Record<string, { st: string; date?: string; exp?: string; loc?: string }>; exit?: { last?: string; reason?: string; steps?: Record<string, boolean> } | null; example?: boolean;
-  basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number; ownerInsRateOverride?: number | null;
+  basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number; ownerInsRateOverride?: number | null; taxExemption?: "standard" | "disability" | "none";
 };
 export type PayRow = {
   id: string; name: string; code: string; dept: string; role: string; email: string; t: Counts; gross: number; fixed: number; basic: number; transport: number; incentive: number; other: number;
@@ -35,6 +35,7 @@ export type PayRow = {
   // is actually charged, plus the same trace for the other method - for the tax breakdown display.
   taxTrace: TaxTrace; taxProratedDetail: TaxDetail; taxFullMonthEquivalentDetail: TaxDetail;
   // Optional: rows frozen before payroll 2026-12 do not have them.
+  taxAnnualizedDays?: number; taxAnnualizedDaysDetail?: TaxDetail;
   payDays?: number; partMonth?: boolean; siteAllow?: number; sitePd?: number; siteTaxed?: number;
 };
 export type TaxComponents = { fixed: number; absence: number; late: number; overtime: number; commission: number; additions: number; site: number; reimbursements: number };
@@ -51,9 +52,11 @@ export type TaxDetail = {
   thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
 };
 export type TaxTrace = {
-  method: "prorated" | "fullMonthEquivalent"; periodTaxableEarnings: number; annualTaxableIncome: number; roundedAnnualIncome: number; incomeGroup: string;
+  method: "prorated" | "fullMonthEquivalent" | "annualizedDays"; periodTaxableEarnings: number; annualTaxableIncome: number; roundedAnnualIncome: number; incomeGroup: string;
   brackets: TaxBracketLine[]; annualTax: number; monthlyTax: number; periodFraction: number; periodTax: number;
   insuranceDeducted?: number; components?: TaxComponents;
+  // method "annualizedDays" only.
+  workedDays?: number; monthlyEquivalent?: number; annualGross?: number; annualInsurance?: number;
   personalExemptionApplied?: number;
   netOfPersonalExemption?: number;
   thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
@@ -67,11 +70,11 @@ export type Cfg = Record<string, unknown> & {
   insEmp: number; insEr: number; insMin: number; insMax: number; ownerInsRate: number; ownerInsMin: number | null; ownerInsMax: number | null; ownerInsTaxDeductible: boolean;
   // HR Income Tax Overhaul (8 Dec 2026): six income-dependent groups (A-F), each a fully independent
   // bracket schedule - replaces the old flat `exemption` + single `brackets` array.
-  incomeTax: { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[] };
+  incomeTax: { roundToNearest: number; groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[]; personalExemptionAnnual?: number; limitInclusive?: boolean };
   siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   skipDay31?: boolean; perDiemTaxable?: boolean;
   // HR Portal D4/D5/D6.
-  insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent"; martyrsFundPct: number;
+  insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent" | "annualizedDays"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];
 };
 export type HrState = {

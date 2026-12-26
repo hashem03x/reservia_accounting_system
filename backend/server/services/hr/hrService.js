@@ -66,6 +66,11 @@ async function cleanEmployee(body, existing) {
     const n = num(body.ownerInsRateOverride, 'Owner insurance rate override', { min: 0, max: 100 });
     o.ownerInsRateOverride = n === undefined ? null : n;
   }
+  if (body.taxExemption !== undefined) {
+    const exemption = body.taxExemption || 'standard';
+    if (!['standard', 'disability', 'none'].includes(exemption)) throw new ApiError('Tax exemption is Standard, Disability or None.', 400);
+    o.taxExemption = exemption;
+  }
   if (body.mgrId !== undefined) o.mgrId = body.mgrId ? oid(body.mgrId) : null;
   if (body.user !== undefined) o.user = body.user ? oid(body.user) : null;
   // "Reports to" by name (as in the prototype) links the manager record when the name matches one.

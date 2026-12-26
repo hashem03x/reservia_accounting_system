@@ -75,11 +75,10 @@ const DEFAULTS = Object.freeze({
   // payroll) prorates the insurance base by the employed fraction of the month; off charges the
   // full month's insurance even for a partial month.
   insProrate: true,
-  // HR Portal D4: 'prorated' is today's existing method (annualize the already-prorated month -
-  // the verified reference payroll's figures); 'fullMonthEquivalent' annualizes the full-month
-  // base instead, then prorates the resulting tax. Not changed from 'prorated' until the
-  // accountant confirms which is correct (both are always computed - see calcPay's
-  // taxProrated/taxFullMonthEquivalent).
+  // Income tax method. 'prorated' annualizes the already-prorated month; 'fullMonthEquivalent'
+  // annualizes the full-month fixed base and prorates the tax; 'annualizedDays' (the rule from
+  // 2026-12, see DATED_DEFAULTS) annualizes what was actually earned by the days paid. All three
+  // are always computed (calcPay: taxProrated / taxFullMonthEquivalent / taxAnnualizedDays).
   taxMethod: 'prorated',
   // Martyrs and Veterans of War Fund (30 Nov 2026, confirmed by the business): 0.05% of each
   // employee's GROSS wages, deducted from net pay (so it reduces Salaries payable) and posted to its
@@ -102,7 +101,8 @@ const DEFAULTS = Object.freeze({
   // group selection and before the bracket cascade - see roundAnnualIncome/selectIncomeGroup below.
   // Boundary convention (confirmed by the business, 8 Dec 2026): an income exactly ON a group's
   // `maxAnnual` belongs to the NEXT (upper) group, not this one - selectIncomeGroup uses a strict
-  // `<` comparison for exactly this reason.
+  // `<` comparison for exactly this reason. From payroll month 2026-12 the owner's rule replaces this
+  // (and turns the 20,000 exemption below on): see DATED_DEFAULTS.
   //
   // CORRECTION, Payroll Specialist review (22 Dec 2026): the 8 Dec reasoning above does not survive
   // independent verification. The Egyptian Tax Authority's own published guidance (eta.gov.eg/ar/
@@ -214,15 +214,41 @@ const FORM_STATUS = ['Pending', 'Approved', 'Rejected'];
 const LEAVE_CODE = { 'Annual leave': 'L', 'Casual leave': 'L', 'Sick leave': 'S', 'Unpaid leave': 'U', 'Maternity leave': 'L', 'Paternity leave': 'L' };
 
 // Owner decisions that start on a payroll month, so earlier months (even still open) keep their figures:
-// the 31st is not an extra paid day; the site allowance is taxed, the per diem is not.
+// the 31st is not an extra paid day; the site allowance is taxed, the per diem is not; salary tax is
+// annualized by days paid, with the 20,000 personal exemption, and an income exactly on a group limit
+// stays in the lower group ("does not exceed 600,000" / "over 600,000"). `incomeTax` holds only the
+// nested keys a rule sets - the brackets always come from the stored or default configuration.
 const DATED_DEFAULTS = Object.freeze([
-  Object.freeze({ from: '2026-12', values: Object.freeze({ skipDay31: true, siteTaxable: true, perDiemTaxable: false }) }),
+  Object.freeze({
+    from: '2026-12',
+    values: Object.freeze({
+      skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays',
+      incomeTax: Object.freeze({ personalExemptionAnnual: 20000, limitInclusive: true }),
+    }),
+  }),
 ]);
+
+/** The dated-rule keys in force in `month`, nested ones as `incomeTax.name`. */
+function datedKeys(month) {
+  return DATED_DEFAULTS.filter(d => d.from <= month).flatMap(d =>
+    Object.entries(d.values).flatMap(([k, v]) => (k === 'incomeTax' ? Object.keys(v).map(n => `incomeTax.${n}`) : [k]))
+  );
+}
 
 /** Settings merged over the defaults (the prototype's C()), for payroll month `month` when given; a stored value wins. */
 function config(stored, month) {
   const dated = month ? DATED_DEFAULTS.filter(d => d.from <= month).map(d => d.values) : [];
-  return Object.assign({}, DEFAULTS, ...dated, stored || {});
+  const out = Object.assign({}, DEFAULTS, ...dated, stored || {});
+  const taxRules = Object.assign({}, ...dated.map(d => d.incomeTax));
+  if (Object.keys(taxRules).length) {
+    const own = stored && stored.incomeTax;
+    const incomeTax = { ...(own || DEFAULTS.incomeTax) };
+    Object.entries(taxRules).forEach(([k, v]) => {
+      if (!own || own[k] === undefined) incomeTax[k] = v;
+    });
+    out.incomeTax = incomeTax;
+  }
+  return out;
 }
 
 /**
@@ -236,9 +262,9 @@ function config(stored, month) {
  *  - roundAnnualIncome: the official rounding rule, floor to the nearest `step` (default 10 EGP),
  *    applied to a RAW annual income - never to an already-adjusted or per-bracket figure.
  *  - selectIncomeGroup: which of the configured income groups applies to a (rounded) annual
- *    income. Boundary-inclusive-UPPER (confirmed by the business, 8 Dec 2026): a group's own
- *    `maxAnnual` itself belongs to the NEXT group, so the comparison is strict `<`; the last group
- *    (`maxAnnual: null`) always matches as the catch-all.
+ *    income. By default (months before 2026-12) a group's own `maxAnnual` belongs to the NEXT group
+ *    (strict `<`); with `inclusive` (incomeTax.limitInclusive, on from 2026-12) it stays in this
+ *    group. The last group (`maxAnnual: null`) always matches as the catch-all.
  */
 function cascadeTax(x, brackets) {
   let prev = 0;
@@ -263,9 +289,9 @@ function roundAnnualIncome(x, step) {
   const s = step > 0 ? step : 10;
   return Math.floor((x || 0) / s) * s;
 }
-function selectIncomeGroup(roundedAnnualIncome, groups) {
+function selectIncomeGroup(roundedAnnualIncome, groups, inclusive) {
   for (const g of groups) {
-    if (g.maxAnnual == null || roundedAnnualIncome < g.maxAnnual) return g;
+    if (g.maxAnnual == null || roundedAnnualIncome < g.maxAnnual || (inclusive && roundedAnnualIncome === g.maxAnnual)) return g;
   }
   return groups[groups.length - 1];
 }
@@ -301,7 +327,7 @@ function incomeTaxDetail(rawAnnualIncome, incomeTaxCfg) {
   const rounded = roundAnnualIncome(netOfExemption, cfg.roundToNearest);
   const thresholdTestBasis = cfg.thresholdTestBasis === 'BEFORE_EXEMPTION' ? 'BEFORE_EXEMPTION' : 'AFTER_EXEMPTION';
   const roundedForGroupTest = thresholdTestBasis === 'BEFORE_EXEMPTION' ? roundAnnualIncome(rawAnnualIncome || 0, cfg.roundToNearest) : rounded;
-  const group = selectIncomeGroup(roundedForGroupTest, cfg.groups);
+  const group = selectIncomeGroup(roundedForGroupTest, cfg.groups, cfg.limitInclusive === true);
   const detail = cascadeTax(rounded, group.brackets);
   return {
     taxableIncome: rawAnnualIncome, personalExemptionApplied: exemption, netOfPersonalExemption: netOfExemption,
@@ -588,19 +614,15 @@ function createEngine(data) {
     const taxM = fixed - absDed - lateDed + otPay + comm + addTx + siteTaxed + reimbTaxed;
     // What entered taxM, line by line (payslip and payroll detail).
     const components = { fixed, absence: 0 - absDed, late: 0 - lateDed, overtime: otPay, commission: comm, additions: addTx, site: siteTaxed, reimbursements: reimbTaxed };
-    // HR Portal D4: two tax methods, both always computed so Settings/Payroll can preview both
-    // before the accountant confirms which one is correct (the PDF's own worked example: Yasser,
-    // joined 15 Nov, prorated method ~750, full-month-equivalent ~1,304 - both reproduced exactly
-    // by the formulas below). `taxMethod` defaults to 'prorated' (today's behavior) until changed.
+    // Three tax methods, all always computed so they can be compared; `taxMethod` picks the one
+    // charged. 'prorated' and 'fullMonthEquivalent' are the methods for months before 2026-12.
+    // `fullBasis` (fullMonthEquivalent only) is the recurring monthly gross with this period's variable
+    // earnings added unscaled.
     //
-    // HR Payroll Overhaul (6 Dec 2026): a THIRD formula was proposed (gross up the whole period's
-    // actual taxable earnings - fixed pay AND any one-time commission/OT together - by days-in-
-    // month/days-employed, then annualize that). Rejected (confirmed by the business, 6 Dec 2026):
-    // it overstates tax whenever a partial-period paycheck includes a one-time item, since it
-    // re-scales the one-time item too as if it recurred every month. `fullBasis` below is, and
-    // remains, the true recurring monthly gross (never re-derived from this period's actual pay) with
-    // THIS period's actual variable earnings added unscaled - the only definition that cannot
-    // confuse a one-time payment with a recurring one.
+    // 'annualizedDays' (from 2026-12; Egyptian Tax Authority payroll FAQ v4, March 2026, Q15/Q40):
+    // annual = what was earned / days paid x 360, tax it, take days paid / 360 of the result. ALL
+    // taxable pay earned in the period (overtime, commission, taxable additions, site allowance) is
+    // scaled by the days - deliberately, replacing the 6 Dec 2026 decision not to scale one-off items.
     const annualTaxableProrated = Math.max(0, (taxM - insTaxDeduction) * 12);
     const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
     const taxProrated = taxProratedDetail.total / 12;
@@ -609,7 +631,20 @@ function createEngine(data) {
     const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12);
     const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
     const taxFullMonthEquivalent = (taxFullMonthEquivalentDetail.total / 12) * f;
-    const tax = c.taxMethod === 'fullMonthEquivalent' ? taxFullMonthEquivalent : taxProrated;
+    // Floating point must not push an annual figure just under a multiple of the rounding step
+    // (37,200 x 11/30 / 11 x 30 x 12), hence 6 decimals before the floor. No currency rounding.
+    const r6 = n => Math.round(n * 1e6) / 1e6;
+    const monthlyEquivalent = payDays > 0 ? (Math.max(0, taxM) / payDays) * 30 : 0;
+    const annualGross = r6(monthlyEquivalent * 12);
+    const annualInsurance = payDays > 0 ? r6((insTaxDeduction / payDays) * 30 * 12) : 0;
+    const annualNetOfInsurance = r6(Math.max(0, annualGross - annualInsurance));
+    // Personal exemption by eligibility: disability is +50% (Law 10/2018 art. 23), 'none' gets nothing.
+    const baseExemption = +c.incomeTax.personalExemptionAnnual || 0;
+    const uplift = typeof c.incomeTax.disabilityUpliftPct === 'number' ? c.incomeTax.disabilityUpliftPct : 50;
+    const exemption = e.taxExemption === 'none' ? 0 : e.taxExemption === 'disability' ? r6(baseExemption * (1 + uplift / 100)) : baseExemption;
+    const taxAnnualizedDaysDetail = incomeTaxDetail(annualNetOfInsurance, { ...c.incomeTax, personalExemptionAnnual: exemption });
+    const taxAnnualizedDays = ((taxAnnualizedDaysDetail.total / 12) * payDays) / 30;
+    const tax = c.taxMethod === 'annualizedDays' ? taxAnnualizedDays : c.taxMethod === 'fullMonthEquivalent' ? taxFullMonthEquivalent : taxProrated;
     // Full trace of whichever method is actually applied (requirement: HR/Finance must be able to
     // inspect taxable earnings, annualized earnings, the rounded income and selected income group,
     // per-bracket amounts, rate, annual tax, monthly tax and the actual period tax for every
@@ -618,7 +653,9 @@ function createEngine(data) {
     // pass straight through from incomeTaxDetail (payroll detail/payslip must show the exemption
     // transparently, not just the final tax) - zero/absent when the setting is off, exactly like
     // every other field here.
-    const taxTrace = c.taxMethod === 'fullMonthEquivalent'
+    const taxTrace = c.taxMethod === 'annualizedDays'
+      ? { method: 'annualizedDays', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, workedDays: payDays, monthlyEquivalent, annualGross, annualInsurance, annualTaxableIncome: annualNetOfInsurance, personalExemptionApplied: taxAnnualizedDaysDetail.personalExemptionApplied, netOfPersonalExemption: taxAnnualizedDaysDetail.netOfPersonalExemption, thresholdTestBasis: taxAnnualizedDaysDetail.thresholdTestBasis, roundedAnnualIncome: taxAnnualizedDaysDetail.roundedTaxableIncome, incomeGroup: taxAnnualizedDaysDetail.incomeGroup, brackets: taxAnnualizedDaysDetail.brackets, annualTax: taxAnnualizedDaysDetail.total, monthlyTax: taxAnnualizedDaysDetail.total / 12, periodFraction: payDays / 30, periodTax: taxAnnualizedDays, components }
+      : c.taxMethod === 'fullMonthEquivalent'
       ? { method: 'fullMonthEquivalent', periodTaxableEarnings: taxM, recurringMonthlyBasis: fullBasis, insuranceDeducted: insEmpFullMonth, annualTaxableIncome: annualTaxableFullMonth, personalExemptionApplied: taxFullMonthEquivalentDetail.personalExemptionApplied, netOfPersonalExemption: taxFullMonthEquivalentDetail.netOfPersonalExemption, thresholdTestBasis: taxFullMonthEquivalentDetail.thresholdTestBasis, roundedAnnualIncome: taxFullMonthEquivalentDetail.roundedTaxableIncome, incomeGroup: taxFullMonthEquivalentDetail.incomeGroup, brackets: taxFullMonthEquivalentDetail.brackets, annualTax: taxFullMonthEquivalentDetail.total, monthlyTax: taxFullMonthEquivalentDetail.total / 12, periodFraction: f, periodTax: taxFullMonthEquivalent, components }
       : { method: 'prorated', periodTaxableEarnings: taxM, insuranceDeducted: insTaxDeduction, annualTaxableIncome: annualTaxableProrated, personalExemptionApplied: taxProratedDetail.personalExemptionApplied, netOfPersonalExemption: taxProratedDetail.netOfPersonalExemption, thresholdTestBasis: taxProratedDetail.thresholdTestBasis, roundedAnnualIncome: taxProratedDetail.roundedTaxableIncome, incomeGroup: taxProratedDetail.incomeGroup, brackets: taxProratedDetail.brackets, annualTax: taxProratedDetail.total, monthlyTax: taxProratedDetail.total / 12, periodFraction: f, periodTax: taxProrated, components };
     const earn = fixed + otPay + comm + site + reimb + addTx + addNo;
@@ -628,11 +665,11 @@ function createEngine(data) {
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
       payDays, partMonth, siteAllow, sitePd, siteTaxed,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerRate : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerRate : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, taxAnnualizedDays, net, earn,
       // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
       // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
-      // method that is not applied, so both can always be inspected side by side.
-      taxTrace, taxProratedDetail, taxFullMonthEquivalentDetail,
+      // methods that are not applied, so they can always be inspected side by side.
+      taxTrace, taxProratedDetail, taxFullMonthEquivalentDetail, taxAnnualizedDaysDetail,
       // Owner and None: employer insurance is 0, so the employer cost is the gross pay.
       cost: earn - 0 + insEr, otHours: t.otD + t.otN + t.otF + t.otS + t.otH,
     };
@@ -793,7 +830,7 @@ function insuranceCategoryOf(e) {
 
 module.exports = {
   INS_CATEGORIES, insuranceCategoryOf,
-  createEngine, config, DEFAULTS, DATED_DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
+  createEngine, config, datedKeys, DEFAULTS, DATED_DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
   EXPENSE_TYPES, CERT_KINDS, LEAVE_TYPES, OT_KINDS, FORM_STATUS, LEAVE_CODE,
   pad, ymd, r1, r2, fmt, daysIn, mLabel, mAdd, dAdd, diffDays, addMonthsTo, mins,
   cascadeTax, roundAnnualIncome, selectIncomeGroup, incomeTaxDetail,

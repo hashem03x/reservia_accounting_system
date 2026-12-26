@@ -1030,6 +1030,7 @@ type IncomeTaxCfg = {
   roundToNearest: number;
   groups: { id: string; maxAnnual: number | null; brackets: [number | null, number][] }[];
   personalExemptionAnnual?: number;
+  limitInclusive?: boolean;
   thresholdTestBasis?: "BEFORE_EXEMPTION" | "AFTER_EXEMPTION";
 };
 export function Settings() {
@@ -1083,6 +1084,14 @@ export function Settings() {
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
+    // The exemption and the limit rule are dated: send them only when edited here, so editing a
+    // bracket from a month with other values does not fix them for the month saved.
+    if (values.incomeTax) {
+      const next = { ...incomeTax };
+      if (next.personalExemptionAnnual === c.incomeTax.personalExemptionAnnual) delete next.personalExemptionAnnual;
+      if (next.limitInclusive === c.incomeTax.limitInclusive) delete next.limitInclusive;
+      values.incomeTax = next;
+    }
     if ((f.v.commRule === "pro") !== c.commPro) values.commPro = f.v.commRule === "pro";
     if (!Object.keys(values).length) return toast(translate("Nothing changed", "لم يتغير شيء"));
     return call("POST", "settings", { effectiveMonth: eff, values, note }).then(() => toast(translate(`Settings saved, effective from ${mLabel(eff)}`, `تم حفظ الإعدادات، نافذة من ${mLabel(eff)}`)));
@@ -1184,12 +1193,13 @@ export function Settings() {
               full
               disabled={!edit}
               opts={[
-                ["prorated", translate("Annualize the prorated month's pay (today's default)", "حساب سنوي لأجر الشهر المحسوب بالتناسب (الافتراضي الحالي)")],
+                ["annualizedDays", translate("Annualize what was earned by the days paid (rule from December 2026)", "حساب سنوي للأجر المكتسب حسب الأيام المدفوعة (القاعدة من ديسمبر 2026)")],
+                ["prorated", translate("Annualize the prorated month's pay (before December 2026)", "حساب سنوي لأجر الشهر المحسوب بالتناسب (قبل ديسمبر 2026)")],
                 ["fullMonthEquivalent", translate("Annualize the full-month-equivalent pay, then prorate the resulting tax", "حساب سنوي لما يعادل أجر الشهر الكامل، ثم حساب الضريبة بالتناسب")],
               ]}
             />
             <div className="hint full">
-              {translate("Set the default only after the accountant confirms. Open an employee's Payroll row for a month with a partial-month joiner or leaver to preview both figures side by side before changing this.", "لا تضبط الإعداد الافتراضي إلا بعد تأكيد المحاسب. افتح صف رواتب موظف لشهر فيه التحاق أو ترك جزئي للمقارنة بين الرقمين قبل تغيير هذا الإعداد.")}
+              {translate("From December 2026 pay and insurance are annualized by the days paid (x 360 / days), taxed, then scaled back (x days / 360).", "من ديسمبر 2026 يُحوَّل الأجر والتأمين إلى سنوي حسب الأيام المدفوعة (× 360 ÷ الأيام)، ثم تُحسب الضريبة وتُعاد بنسبة الأيام (× الأيام ÷ 360).")}
             </div>
             {N(translate("Martyrs and Veterans of War Fund %", "صندوق الشهداء ومحاربي الحرب %"), "martyrsFundPct", translate("0.05% of each employee's gross wages, deducted from net pay (Salaries payable) and posted to Martyrs Fund payable", "0.05% من إجمالي أجر كل موظف، تُخصم من صافي الأجر (الرواتب المستحقة) وتُرحّل إلى حساب صندوق الشهداء"), "0.01")}
             <Sel
@@ -1230,10 +1240,14 @@ export function Settings() {
               />
               <span className="hint">
                 {translate(
-                  "0 = disabled (today's behavior, unchanged). Default under Law 7/2024 is 20,000. A CLOSED month is always frozen and cannot be affected by this. An APPROVED-but-not-yet-closed month is NOT frozen - it is still recalculated live from current Settings until Close, so changing this (or any setting) before closing an approved month can alter its figures. Close promptly after approval, or confirm with Finance before changing this while any month sits in Approved status.",
-                  "0 = معطَّل (السلوك الحالي دون تغيير). الافتراضي بموجب القانون 7 لسنة 2024 هو 20,000. الشهر المُقفل دائمًا مجمَّد ولا يتأثر بهذا. أما الشهر «المعتمد» وغير المُقفل بعد فهو غير مجمَّد - يُعاد حسابه مباشرة من الإعدادات الحالية حتى الإقفال، فتغيير هذا الإعداد (أو أي إعداد آخر) قبل إقفال شهر معتمد قد يغيّر أرقامه. أقفل الشهر فور اعتماده، أو راجع المالية قبل تغيير هذا أثناء وجود أي شهر في حالة الاعتماد."
+                  "20,000 under Law 7/2024, applied from December 2026 (0 = none). A disability exemption is set on the employee. A CLOSED month is always frozen and cannot be affected by this. An APPROVED-but-not-yet-closed month is NOT frozen - it is still recalculated live from current Settings until Close, so changing this (or any setting) before closing an approved month can alter its figures. Close promptly after approval, or confirm with Finance before changing this while any month sits in Approved status.",
+                  "20,000 بموجب القانون 7 لسنة 2024، ويُطبَّق من ديسمبر 2026 (0 = بدون). إعفاء ذوي الإعاقة يُحدَّد في ملف الموظف. الشهر المُقفل دائمًا مجمَّد ولا يتأثر بهذا. أما الشهر «المعتمد» وغير المُقفل بعد فهو غير مجمَّد - يُعاد حسابه مباشرة من الإعدادات الحالية حتى الإقفال، فتغيير هذا الإعداد (أو أي إعداد آخر) قبل إقفال شهر معتمد قد يغيّر أرقامه. أقفل الشهر فور اعتماده، أو راجع المالية قبل تغيير هذا أثناء وجود أي شهر في حالة الاعتماد."
                 )}
               </span>
+            </label>
+            <label className="chk">
+              <input type="checkbox" checked={incomeTax.limitInclusive === true} disabled={!edit} onChange={(e) => setIncomeTax({ ...incomeTax, limitInclusive: e.target.checked })} data-testid="set-incomeTax-limitInclusive" />{" "}
+              {translate("An income exactly on a group limit stays in the lower group (\"does not exceed\")", "الدخل المساوي تمامًا لحد الفئة يبقى في الفئة الأدنى (\"لا يجاوز\")")}
             </label>
             <label>
               {translate("Income-group threshold test", "اختبار حد فئة الدخل")}
@@ -1266,12 +1280,12 @@ export function Settings() {
                 <summary>
                   {translate(`Group ${g.id}`, `الفئة ${g.id}`)}
                   {" — "}
-                  {last ? translate("above all other groups (no upper limit)", "أعلى من جميع الفئات الأخرى (بلا حد أقصى)") : translate(`annual income under ${fmt(g.maxAnnual)} EGP`, `دخل سنوي أقل من ${fmt(g.maxAnnual)} جنيه`)}
+                  {last ? translate("above all other groups (no upper limit)", "أعلى من جميع الفئات الأخرى (بلا حد أقصى)") : incomeTax.limitInclusive ? translate(`annual income up to ${fmt(g.maxAnnual)} EGP`, `دخل سنوي لا يجاوز ${fmt(g.maxAnnual)} جنيه`) : translate(`annual income under ${fmt(g.maxAnnual)} EGP`, `دخل سنوي أقل من ${fmt(g.maxAnnual)} جنيه`)}
                 </summary>
                 <div className="fg">
                   {!last && (
                     <label>
-                      {translate("Applies while annual income is below (EGP)", "يُطبَّق إذا كان الدخل السنوي أقل من (جنيه)")}
+                      {incomeTax.limitInclusive ? translate("Applies while annual income does not exceed (EGP)", "يُطبَّق إذا كان الدخل السنوي لا يجاوز (جنيه)") : translate("Applies while annual income is below (EGP)", "يُطبَّق إذا كان الدخل السنوي أقل من (جنيه)")}
                       <input type="number" step="1" value={g.maxAnnual ?? ""} disabled={!edit} onChange={(e) => setGroupMax(gi, +e.target.value)} data-testid={`set-incomeTax-${g.id}-max`} />
                     </label>
                   )}

@@ -6,6 +6,9 @@ const assert = require('node:assert/strict');
 //   2. the site allowance (the extra daily wage) is taxed; the per diem and receipted costs are not.
 // Earlier months must keep their old figures. Pure engine: no database.
 //
+// From 2026-12 the tax is also annualized by the days paid (x 360 / days), less the 20,000 exemption,
+// and the result taken x days / 360 (annualizedTax.test.js). The other two methods stay selectable.
+//
 // Figures used throughout. "Fixed 37,200" = basic 29,200 + transport 4,000 + incentive 4,000, so one
 // day = 37,200 / 30 = 1,240. Its insurable wage is held at the ceiling 16,700; the employee share is
 // 11% = 1,837 for a full month. Martyrs fund = 0.05% of gross wages.
@@ -41,20 +44,21 @@ const figures = (row, expected, label = '') => Object.entries(expected).forEach(
 const mark = (s, ...dayNumbers) => Object.fromEntries(dayNumbers.map(d => [String(d).padStart(2, '0'), { s }]));
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 
-// Full month: (37,200 - 1,837) x 12 = 424,356 -> 424,350; tax 74,750 + 24,350 x 25% = 80,837.50; / 12.
-const FULL_TAX = 80837.5 / 12; // 6,736.458...
-// Full month net: 37,200 - 1,837 - 18.60 - 6,736.4583 = 28,607.9417.
-const FULL_NET = 28607.9417;
+// Full month from December: (37,200 - 1,837) x 12 - 20,000 = 404,356 -> 404,350;
+// tax 74,750 + 4,350 x 25% = 75,837.50; / 12.
+const FULL_TAX = 75837.5 / 12; // 6,319.791...
+// Full month net: 37,200 - 1,837 - 18.60 - 6,319.7917 = 29,024.6083.
+const FULL_NET = 29024.6083;
 
-// Joined 20 Dec: 11/30 = 13,640; insurance 1,837 x 11/30 = 673.5667;
-// (13,640 - 673.5667) x 12 = 155,597.2 -> 155,590; tax 3,750 + 85,590 x 20% = 20,868; / 12 = 1,739;
-// net 13,640 - 673.5667 - 6.82 - 1,739 = 11,220.6133.
-const JOIN20 = { fixed: 13640, insEmp: 673.5667, tax: 1739, martyrsAmt: 6.82, net: 11220.6133 };
+// Joined 20 Dec: 11/30 = 13,640; insurance 1,837 x 11/30 = 673.5667. The annual figures equal a full
+// month's (75,837.50), so tax = 75,837.50 / 12 x 11/30 = 2,317.2569;
+// net 13,640 - 673.5667 - 6.82 - 2,317.2569 = 10,642.3564.
+const JOIN20 = { fixed: 13640, insEmp: 673.5667, tax: 2317.2569, martyrsAmt: 6.82, net: 10642.3564 };
 
 test('the dated rules: from 2026-12 only, a stored value wins, no month means the old rules', () => {
   const dated = P.DATED_DEFAULTS;
   assert.ok(Object.isFrozen(dated), 'exported and frozen');
-  assert.deepEqual(dated.map(d => [d.from, { ...d.values }]), [['2026-12', { skipDay31: true, siteTaxable: true, perDiemTaxable: false }]]);
+  assert.deepEqual(dated.map(d => [d.from, { ...d.values }]), [['2026-12', { skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays', incomeTax: { personalExemptionAnnual: 20000, limitInclusive: true } }]]);
   const pick = c => [c.skipDay31, c.siteTaxable, c.perDiemTaxable];
   assert.deepEqual(pick(P.config({}, '2026-12')), [true, true, false]);
   assert.deepEqual(pick(P.config(undefined, '2027-03')), [true, true, false]);
@@ -118,10 +122,10 @@ test('part month: present every day, and nothing recorded at all, both pay the 1
 });
 
 test('part month: one absence, and unpaid leave', () => {
-  // One day 1,240: taxable 12,400; (12,400 - 673.5667) x 12 = 140,717.2 -> 140,710;
-  // tax 3,750 + 70,710 x 20% = 17,892; / 12 = 1,491. Net 13,640 - 1,240 - 673.5667 - 6.82 - 1,491.
+  // One day 1,240: taxable 12,400; 12,400 x 360/11 - 22,044 - 20,000 = 363,774.18 -> 363,770;
+  // tax 29,750 + 163,770 x 22.5% = 66,598.25; x 11/360 = 2,034.9465. Net 13,640 - 1,240 - 673.5667 - 6.82 - tax.
   const one = pay('2026-12', { hire: '2026-12-20' }, { days: mark('A', 22) });
-  figures(one, { fixed: 13640, absDed: 1240, tax: 1491, net: 10228.6133 }, 'one absence');
+  figures(one, { fixed: 13640, absDed: 1240, tax: 2034.9465, net: 9684.6668 }, 'one absence');
   figures(pay('2026-12', { hire: '2026-12-20' }, { days: mark('U', 28, 29) }), { fixed: 13640, absDed: 2480 }, 'unpaid leave');
 });
 
@@ -156,18 +160,18 @@ test('every day absent never takes fixed pay below zero', () => {
 const ALLOW = { basic: 10000, transport: 1500, incentive: 2000, other: 500 };
 
 test('several allowances are all taxed', () => {
-  // (14,000 - 1,540) x 12 = 149,520; tax 3,750 + 79,520 x 20% = 19,654; / 12 = 1,637.8333.
+  // (14,000 - 1,540) x 12 - 20,000 = 129,520; tax 3,750 + 59,520 x 20% = 15,654; / 12 = 1,304.50.
   const r = pay('2026-12', ALLOW);
-  figures(r, { fixed: 14000, insEmp: 1540, tax: 1637.8333 });
+  figures(r, { fixed: 14000, insEmp: 1540, tax: 1304.5 });
   near(r.taxTrace.periodTaxableEarnings, 14000, 'taxable earnings');
   near(r.taxTrace.components.fixed, 14000, 'fixed component');
 });
 
 test('taxable and non-taxable additions', () => {
-  // Taxable 14,000 + 3,000 = 17,000; (17,000 - 1,540) x 12 = 185,520; tax 3,750 + 115,520 x 20% = 26,854;
-  // / 12 = 2,237.8333. Martyrs on 18,000 = 9. Net 18,000 - 500 - 1,540 - 9 - 2,237.8333 = 13,713.1667.
+  // Taxable 14,000 + 3,000 = 17,000; (17,000 - 1,540) x 12 - 20,000 = 165,520; tax 3,750 + 95,520 x 20%
+  // = 22,854; / 12 = 1,904.50. Martyrs on 18,000 = 9. Net 18,000 - 500 - 1,540 - 9 - 1,904.50 = 14,046.50.
   const r = pay('2026-12', ALLOW, { adjustments: [{ type: 'add', amount: 3000, taxable: true }, { type: 'add', amount: 1000, taxable: false }, { type: 'ded', amount: 500, taxable: true }] });
-  figures(r, { addTx: 3000, addNo: 1000, ded: 500, tax: 2237.8333, net: 13713.1667 });
+  figures(r, { addTx: 3000, addNo: 1000, ded: 500, tax: 1904.5, net: 14046.5 });
   near(r.taxTrace.periodTaxableEarnings, 17000, 'taxable earnings');
   near(r.taxTrace.components.additions, 3000, 'additions component');
 });
@@ -177,51 +181,53 @@ test('taxable and non-taxable additions', () => {
 const TRIP = [{ date: '2026-12-22', city: 'Aswan', days: 3 }, { date: '2026-12-25', city: 'Cairo', days: 1 }];
 
 test('site pay: the allowance is taxed, the per diem and receipted costs are not', () => {
-  // Taxable 37,200 + 6,200 = 43,400; (43,400 - 1,837) x 12 = 498,756 -> 498,750;
-  // tax 74,750 + 98,750 x 25% = 99,437.50; / 12 = 8,286.4583.
-  // Martyrs on 37,200 + 6,950 = 22.075. Net 44,150 - 1,837 - 22.075 - 8,286.4583 = 34,004.4667.
+  // Taxable 37,200 + 6,200 = 43,400; (43,400 - 1,837) x 12 - 20,000 = 478,756 -> 478,750;
+  // tax 74,750 + 78,750 x 25% = 94,437.50; / 12 = 7,869.7917.
+  // Martyrs on 37,200 + 6,950 = 22.075. Net 44,150 - 1,837 - 22.075 - 7,869.7917 = 34,421.1333.
   const r = pay('2026-12', {}, { visits: TRIP });
-  figures(r, { siteAllow: 6200, sitePd: 750, site: 6950, siteTaxed: 6200, tax: 8286.4583, net: 34004.4667 });
+  figures(r, { siteAllow: 6200, sitePd: 750, site: 6950, siteTaxed: 6200, tax: 7869.7917, net: 34421.1333 });
   near(r.taxTrace.periodTaxableEarnings, 43400, 'taxable earnings');
   near(r.taxTrace.components.site, 6200, 'site component');
   near(r.taxTrace.components.reimbursements, 0, 'reimbursements component');
   // Receipted costs: 300 + 1,200 + 200 on the visit and a 500 claim = 2,200, all outside tax.
   const receipts = pay('2026-12', {}, { visits: [{ ...TRIP[0], transport: 300, accom: 1200, meals: 200 }, TRIP[1]], expenses: [{ amount: 500, date: '2026-12-23' }] });
-  figures(receipts, { reimb: 2200, siteTaxed: 6200, tax: 8286.4583, net: 36204.4667 });
+  figures(receipts, { reimb: 2200, siteTaxed: 6200, tax: 7869.7917, net: 36621.1333 });
 });
 
 test('a Friday site visit: the Friday rate is the taxed allowance', () => {
   const r = pay('2026-12', {}, { visits: [TRIP[1]] });
-  // 2,480 allowance, no per diem in Cairo: taxable 39,680; (39,680 - 1,837) x 12 = 454,116 -> 454,110;
-  // tax 74,750 + 54,110 x 25% = 88,277.50; / 12 = 7,356.4583.
-  figures(r, { siteAllow: 2480, sitePd: 0, siteTaxed: 2480, tax: 7356.4583 });
+  // 2,480 allowance, no per diem in Cairo: taxable 39,680; (39,680 - 1,837) x 12 - 20,000 = 434,116 ->
+  // 434,110; tax 74,750 + 34,110 x 25% = 83,277.50; / 12 = 6,939.7917.
+  figures(r, { siteAllow: 2480, sitePd: 0, siteTaxed: 2480, tax: 6939.7917 });
 });
 
 test('a stored setting still decides what site pay is taxed', () => {
   // Stored off: tax as without the trip.
   figures(pay('2026-12', {}, { visits: TRIP, cfg: { siteTaxable: false } }), { siteTaxed: 0, tax: FULL_TAX }, 'site not taxable');
-  // Stored per diem taxable: 44,150 taxable; (44,150 - 1,837) x 12 = 507,756 -> 507,750;
-  // tax 74,750 + 107,750 x 25% = 101,687.50; / 12 = 8,473.9583.
-  figures(pay('2026-12', {}, { visits: TRIP, cfg: { perDiemTaxable: true } }), { siteTaxed: 6950, tax: 8473.9583 }, 'per diem taxable');
+  // Stored per diem taxable: 44,150 taxable; (44,150 - 1,837) x 12 - 20,000 = 487,756 -> 487,750;
+  // tax 74,750 + 87,750 x 25% = 96,687.50; / 12 = 8,057.2917.
+  figures(pay('2026-12', {}, { visits: TRIP, cfg: { perDiemTaxable: true } }), { siteTaxed: 6950, tax: 8057.2917 }, 'per diem taxable');
 });
 
-test('part month with fixed allowances and site allowance, both tax methods', () => {
+test('part month with fixed allowances and site allowance, all three tax methods', () => {
   // The site allowance uses the full daily wage and is not prorated: 6,200 and 750.
-  // Taxable 13,640 + 6,200 = 19,840; (19,840 - 673.5667) x 12 = 229,997.2 -> 229,990 (now over
-  // 200,000); tax 29,750 + 29,990 x 22.5% = 36,497.75; / 12 = 3,041.4792.
-  // Martyrs (13,640 + 6,950) x 0.05% = 10.295. Net 20,590 - 673.5667 - 10.295 - 3,041.4792 = 16,864.6592.
+  // Taxable 13,640 + 6,200 = 19,840; 19,840 x 360/11 - 22,044 - 20,000 = 607,265.09 -> 607,260 (over
+  // 600,000: group B); tax 78,750 + 207,260 x 25% = 130,565; x 11/360 = 3,989.4861.
+  // Martyrs (13,640 + 6,950) x 0.05% = 10.295. Net 20,590 - 673.5667 - 10.295 - 3,989.4861 = 15,916.6522.
   const r = pay('2026-12', { hire: '2026-12-20' }, { visits: TRIP });
-  figures(r, { fixed: 13640, siteAllow: 6200, sitePd: 750, siteTaxed: 6200, tax: 3041.4792, net: 16864.6592 });
+  figures(r, { fixed: 13640, siteAllow: 6200, sitePd: 750, siteTaxed: 6200, tax: 3989.4861, net: 15916.6522 });
   near(r.taxTrace.periodTaxableEarnings, 19840, 'taxable earnings');
-  // Full-month equivalent: (37,200 + 6,200 - 1,837) x 12 = 498,756 -> 99,437.50 / 12 x 11/30 = 3,038.3681.
+  // Prorated: (19,840 - 673.5667) x 12 - 20,000 = 209,997.2 -> 209,990; 31,997.75 / 12 = 2,666.4792.
+  // Full-month equivalent: (37,200 + 6,200 - 1,837) x 12 - 20,000 = 478,756 -> 94,437.50 / 12 x 11/30 = 2,885.5903.
   const f = pay('2026-12', { hire: '2026-12-20' }, { visits: TRIP, cfg: { taxMethod: 'fullMonthEquivalent' } });
-  figures(f, { tax: 3038.3681, taxProrated: 3041.4792 });
+  figures(f, { tax: 2885.5903, taxProrated: 2666.4792 });
   near(f.taxTrace.recurringMonthlyBasis, 43400, 'full basis');
 });
 
 test('part month under the full-month-equivalent method', () => {
-  // 80,837.50 / 12 x 11/30 = 2,470.0347; net 13,640 - 673.5667 - 6.82 - 2,470.0347 = 10,489.5786.
-  figures(pay('2026-12', { hire: '2026-12-20' }, { cfg: { taxMethod: 'fullMonthEquivalent' } }), { tax: 2470.0347, taxProrated: 1739, net: 10489.5786 });
+  // 75,837.50 / 12 x 11/30 = 2,317.2569 (no variable pay, so the same as annualized by days);
+  // prorated: 155,597.2 - 20,000 = 135,597.2 -> 135,590; 16,868 / 12 = 1,405.6667.
+  figures(pay('2026-12', { hire: '2026-12-20' }, { cfg: { taxMethod: 'fullMonthEquivalent' } }), { tax: 2317.2569, taxProrated: 1405.6667, net: 10642.3564 });
 });
 
 test('the tax components add up to the taxable earnings under both methods', () => {
@@ -241,27 +247,27 @@ test('the tax components add up to the taxable earnings under both methods', () 
 });
 
 test('site allowance that crosses into a higher bracket', () => {
-  // Fixed 12,000 (daily 400), insurance 1,320. Without site: (12,000 - 1,320) x 12 = 128,160;
-  // tax 3,750 + 58,160 x 20% = 15,382; / 12 = 1,281.8333 (20% bracket).
+  // Fixed 14,000 (daily 466.67), insurance 1,540. Without site: (14,000 - 1,540) x 12 - 20,000 = 129,520;
+  // tax 3,750 + 59,520 x 20% = 15,654; / 12 = 1,304.50 (20% bracket).
   // Aswan 1 to 15 Dec: Fridays 4, 11 at 2.0, Saturdays 5, 12 at 1.5, 11 other days at 1.0
-  // = 18 daily wages = 7,200; per diem 15 x 250 = 3,750 (not taxed).
-  // (19,200 - 1,320) x 12 = 214,560; tax 29,750 + 14,560 x 22.5% = 33,026; / 12 = 2,752.1667.
-  const who = { basic: 12000, transport: 0, incentive: 0 };
-  figures(pay('2026-12', who), { tax: 1281.8333 }, 'without');
-  figures(pay('2026-12', who, { visits: [{ date: '2026-12-01', city: 'Aswan', days: 15 }] }), { siteAllow: 7200, sitePd: 3750, tax: 2752.1667 }, 'with');
+  // = 18 daily wages = 8,400; per diem 15 x 250 = 3,750 (not taxed).
+  // (22,400 - 1,540) x 12 - 20,000 = 230,320; tax 29,750 + 30,320 x 22.5% = 36,572; / 12 = 3,047.6667.
+  const who = { basic: 14000, transport: 0, incentive: 0 };
+  figures(pay('2026-12', who), { tax: 1304.5 }, 'without');
+  figures(pay('2026-12', who, { visits: [{ date: '2026-12-01', city: 'Aswan', days: 15 }] }), { siteAllow: 8400, sitePd: 3750, tax: 3047.6667 }, 'with');
 });
 
 test('site allowance that moves the employee into the next income group', () => {
-  // Fixed 50,000: (50,000 - 1,837) x 12 = 577,956 -> 577,950, group A;
-  // tax 74,750 + 177,950 x 25% = 119,237.50; / 12 = 9,936.4583.
+  // Fixed 50,000: (50,000 - 1,837) x 12 - 20,000 = 557,956 -> 557,950, group A;
+  // tax 74,750 + 157,950 x 25% = 114,237.50; / 12 = 9,519.7917.
   const who = { basic: 50000, transport: 0, incentive: 0 };
   const a = pay('2026-12', who);
-  figures(a, { tax: 9936.4583 });
+  figures(a, { tax: 9519.7917 });
   assert.equal(a.taxTrace.incomeGroup, 'A');
-  // Aswan 3 weekdays at 1,666.667 = 5,000: (55,000 - 1,837) x 12 = 637,956 -> 637,950, group B
-  // (0 to 55,000 at 10%): 5,500 + 2,250 + 26,000 + 45,000 + 237,950 x 25% = 138,237.50; / 12 = 11,519.7917.
+  // Aswan 3 weekdays at 1,666.667 = 5,000: (55,000 - 1,837) x 12 - 20,000 = 617,956 -> 617,950, group B
+  // (0 to 55,000 at 10%): 5,500 + 2,250 + 26,000 + 45,000 + 217,950 x 25% = 133,237.50; / 12 = 11,103.125.
   const b = pay('2026-12', who, { visits: [TRIP[0]] });
-  figures(b, { siteAllow: 5000, tax: 11519.7917 });
+  figures(b, { siteAllow: 5000, tax: 11103.125 });
   assert.equal(b.taxTrace.incomeGroup, 'B');
 });
 

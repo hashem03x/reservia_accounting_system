@@ -80,6 +80,24 @@ async function audit(ctx, table, rowId, action, before, after, note) {
 }
 
 /* ---------- settings (spec section 5, versioned) ---------- */
+/**
+ * A dated rule (P.DATED_DEFAULTS) beats a stored value of the same key unless a user chose that value
+ * for a month the rule already covers (HrSettings.chosen). Every version copies the earlier values,
+ * so without this a value saved before the rule existed would silently block it.
+ */
+function dropUnchosen(values, month, chosen) {
+  P.datedKeys(month)
+    .filter(key => !(chosen || []).includes(key))
+    .forEach(key => {
+      const [top, nested] = key.split('.');
+      if (!nested) delete values[top];
+      else if (values[top]) {
+        values[top] = { ...values[top] };
+        delete values[top][nested];
+      }
+    });
+}
+const settingAt = (cfg, key) => key.split('.').reduce((v, part) => v?.[part], cfg);
 async function settingsFor(month) {
   const [doc, global] = await Promise.all([
     M.HrSettings.findOne({ effectiveMonth: { $lte: month } }).sort({ effectiveMonth: -1, createdAt: -1 }).lean(),
@@ -88,6 +106,7 @@ async function settingsFor(month) {
   // The ERP account mapping is GLOBAL (one for every payroll month, hrGlMapping.js#getGlobalGl) - it
   // replaces whatever an old month Settings version still carries.
   const values = { ...(doc ? doc.values : {}), gl: global.gl };
+  dropUnchosen(values, month, doc?.chosen);
   return { values, version: doc ? { id: doc._id, effectiveMonth: doc.effectiveMonth, at: doc.createdAt, byName: doc.byName } : null, glSource: global.source };
 }
 
@@ -111,7 +130,7 @@ function validateSettings(patch) {
       if (k === 'shiftStart' && !TIME_RE.test(out[k])) throw new ApiError('Shift start must be HH:MM.', 400);
       if (k === 'otBase' && !['gross', 'basic'].includes(out[k])) throw new ApiError('Overtime base must be gross or basic.', 400);
       if (k === 'insBaseMode' && !['all', 'basicother', 'basic'].includes(out[k])) throw new ApiError('Insurable wage base is all, basicother or basic.', 400);
-      if (k === 'taxMethod' && !['prorated', 'fullMonthEquivalent'].includes(out[k])) throw new ApiError('Income tax method is prorated or fullMonthEquivalent.', 400);
+      if (k === 'taxMethod' && !['prorated', 'fullMonthEquivalent', 'annualizedDays'].includes(out[k])) throw new ApiError('Income tax method is prorated, fullMonthEquivalent or annualizedDays.', 400);
       if (k === 'erpUrl' && out[k] && !/^https:\/\//.test(out[k])) throw new ApiError('The ERP endpoint must start with https://', 400);
     } else if (k === 'workWeek') {
       if (!Array.isArray(v) || v.some(d => !Number.isInteger(d) || d < 0 || d > 6)) throw new ApiError('Working days are weekday numbers 0 (Sun) to 6 (Sat).', 400);
@@ -173,6 +192,12 @@ function validateSettings(patch) {
         }
         out[k].thresholdTestBasis = v.thresholdTestBasis;
       }
+      // Optional in the same way: an income exactly on a group limit stays in the lower group, and the
+      // exemption uplift for an employee with a disability.
+      if (v.limitInclusive !== undefined && v.limitInclusive !== null && v.limitInclusive !== '') out[k].limitInclusive = !!v.limitInclusive;
+      if (v.disabilityUpliftPct !== undefined && v.disabilityUpliftPct !== null && v.disabilityUpliftPct !== '') {
+        out[k].disabilityUpliftPct = num(v.disabilityUpliftPct, 'Disability exemption uplift %', { min: 0, max: 100, optional: false });
+      }
     } else if (k === 'cities') {
       if (!Array.isArray(v)) throw new ApiError('Cities must be a list.', 400);
       out[k] = v.map(c => ({ n: String(c.n || '').trim().slice(0, 80), z: String(c.z || '').trim().slice(0, 80) })).filter(c => c.n);
@@ -210,8 +235,21 @@ async function saveSettings(patch, effectiveMonth, ctx, note) {
   // Month versions carry no mapping of their own any more (the global one is read for every month).
   const base = { ...(prev ? prev.values : {}) };
   delete base.gl;
+  // A dated key inside incomeTax that this save does not mention keeps its stored value.
+  if (clean.incomeTax && base.incomeTax) {
+    ['personalExemptionAnnual', 'limitInclusive'].forEach(n => {
+      if (clean.incomeTax[n] === undefined && base.incomeTax[n] !== undefined) clean.incomeTax[n] = base.incomeTax[n];
+    });
+  }
+  // Dated-rule keys this save really changes, for a month their rule covers, are the user's choice.
+  const resolved = P.config(cur.values, effectiveMonth);
+  const chosen = new Set(prev?.chosen || []);
+  P.datedKeys(effectiveMonth).forEach(key => {
+    const next = settingAt(clean, key);
+    if (next !== undefined && next !== settingAt(resolved, key)) chosen.add(key);
+  });
   const values = Object.assign(base, clean);
-  const doc = await M.HrSettings.create({ effectiveMonth, values, note: str(note), by: ctx.user?._id, byName: userName(ctx.user) });
+  const doc = await M.HrSettings.create({ effectiveMonth, values, chosen: [...chosen], note: str(note), by: ctx.user?._id, byName: userName(ctx.user) });
   const before = { ...cur.values };
   delete before.gl;
   await audit(ctx, 'settings', doc._id, 'update', { effectiveMonth, values: before }, { effectiveMonth, values }, note);
@@ -303,6 +341,7 @@ function engineEmployee(e) {
     // Plain field (not inside payBox) - kept as a real number or null, never coerced to 0, so
     // payrollEngine's `typeof e.ownerInsRateOverride === 'number'` check can tell "no override" from "0%".
     ownerInsRateOverride: typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null,
+    taxExemption: e.taxExemption || 'standard',
   };
   PAY_FIELDS.forEach(k => {
     o[k] = +pay[k] || 0;
@@ -332,6 +371,7 @@ function shapeEmployee(e, role) {
       o[k] = +pay[k] || 0;
     });
     o.ownerInsRateOverride = typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null;
+    o.taxExemption = e.taxExemption || 'standard';
   }
   return o;
 }
