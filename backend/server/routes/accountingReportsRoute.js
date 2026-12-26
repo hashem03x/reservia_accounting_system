@@ -9,6 +9,7 @@ const {
   getCatalog,
   getTaxAccounts,
   getPucAccounts,
+  getExpenseCategoryAccounts,
   getReport,
   exportReport,
   getDisclosureNotes,
@@ -39,6 +40,7 @@ const noteValidators = (creating) => [
 router.get('/', getCatalog);
 router.get('/tax-accounts', getTaxAccounts);
 router.get('/puc-accounts', getPucAccounts);
+router.get('/expense-category-accounts', getExpenseCategoryAccounts);
 router
   .route('/notes')
   .get(getDisclosureNotes)

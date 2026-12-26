@@ -6,6 +6,7 @@ require('../../models/vendor/purchaseOrder');
 require('../../models/userModel');
 const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const ApiError = require('../../utils/apiError');
+const { isChargesCashAccountEligible, chargesRefusal } = require('../../utils/chargesExpense');
 const { computeOrderTotals, round2 } = require('../../utils/orderTotals');
 const { DEFAULT_VAT_TREATMENT, splitCostForVatTreatment } = require('../../utils/vatTreatment');
 const { AutomaticJournalAccountCodes, SalariesPayableAccountName, isPaymentAccountEligible } = require('../../utils/accountingConstants');
@@ -66,6 +67,8 @@ const getLiabilityAccountOptions = () =>
 async function addExpensePayment(expenseId, { amount, paymentAccount, warehouseId, date, notes }, userId, session) {
   const expense = await Expense.findById(expenseId).session(session || null);
   if (!expense) throw new ApiError('Expense not found', 404);
+  // Whatever its state (even with its entry reversed), a charges expense owes nothing.
+  if (expense.expenseType === 'charges') throw new ApiError('A charges expense is already paid from its cash account and takes no payment.', 400);
   const isSalary = expense.expenseType === 'salary';
   const isLiability = expense.expenseType === 'liability';
   if (!expense.vendor && !isSalary && !isLiability) throw new ApiError('Payments can only be added to vendor, salary or liability expenses.', 400);
@@ -136,6 +139,70 @@ async function addExpensePayment(expenseId, { amount, paymentAccount, warehouseI
 }
 
 /**
+ * A charges expense: money already spent from a Cash / Cash-Equivalent account. One entry only,
+ *
+ *   Dr  the selected expense account    amount
+ *       Cr  cashAccount                 amount
+ *
+ * The amount is the full sum paid. It is born paid (nothing owed), with no Payment document, party,
+ * vendor or warehouse balance change.
+ */
+async function createChargesExpense(input, userId, session) {
+  const refusal = chargesRefusal(input);
+  if (refusal) throw new ApiError(refusal, 400);
+  const { expenseAccount: expenseAccountId, cashAccount: cashAccountId, amount, date, reference, notes, category } = input;
+
+  const expenseAccount = await ChartOfAccount.findById(expenseAccountId).session(session || null).lean();
+  if (!isExpenseAccountEligible(expenseAccount)) throw new ApiError('The expense account must be an active Chart of Accounts expense account.', 400);
+  const cashAccount = cashAccountId ? await ChartOfAccount.findById(cashAccountId).session(session || null).lean() : null;
+  if (!isChargesCashAccountEligible(cashAccount)) throw new ApiError('Charges must be paid from an active Cash or Cash Equivalent account.', 400);
+
+  const base = round2(Number(amount));
+  if (!(base > 0)) throw new ApiError('Amount must be greater than 0', 400);
+  const categoryId = await resolveExpenseCategory(category, { session });
+  const expenseDate = date ? new Date(date) : new Date();
+  await assertPeriodsOpen(expenseDate, session);
+
+  const [expense] = await Expense.create(
+    [
+      {
+        expenseType: 'charges',
+        expenseAccount: expenseAccount._id,
+        cashAccount: cashAccount._id,
+        category: categoryId,
+        amount: base,
+        totalAmount: base,
+        grossAmount: base,
+        paidAmount: base,
+        paymentStatus: 'paid',
+        date: expenseDate,
+        reference,
+        notes,
+        payments: [],
+        createdBy: userId,
+      },
+    ],
+    { session }
+  );
+
+  const entry = await postAutomaticJournalEntry({
+    accountingAction: 'EXPENSE_RECORDED',
+    sourceType: 'EXPENSE',
+    sourceId: expense._id,
+    date: expenseDate,
+    description: `Charges - ${expenseAccount.name}${reference ? ` (${reference})` : ''}`,
+    lines: [
+      { account: expenseAccount._id, debit: base, credit: 0 },
+      { account: cashAccount._id, debit: 0, credit: base },
+    ],
+    session,
+  });
+
+  await Expense.updateOne({ _id: expense._id }, { $set: { journalEntry: entry._id } }, { session });
+  return expense;
+}
+
+/**
  * Creates a vendor, salary or liability expense and its EXPENSE_RECORDED entry in the caller's
  * transaction. With the default VAT Accounting Treatment ('recoverable', utils/vatTreatment.js):
  *
@@ -165,6 +232,7 @@ async function addExpensePayment(expenseId, { amount, paymentAccount, warehouseI
  * vendor's default is audited as a tax override.
  */
 async function createExpense(input, userId, session) {
+  if (input.expenseType === 'charges') return createChargesExpense(input, userId, session);
   const { vendor: vendorId, expenseAccount: expenseAccountId, liabilityAccount: liabilityAccountId, amount, vatPercentage, vatTreatment, date, reference, notes, payment, category, expenseType, withholdingTaxCode, withholdingTaxPercentage } = input;
   const isSalary = expenseType === 'salary';
   const isLiability = expenseType === 'liability';
@@ -273,7 +341,7 @@ async function createExpense(input, userId, session) {
 async function updateExpense(id, { reference, notes, category }, session) {
   const expense = await Expense.findById(id).session(session || null);
   if (!expense) throw new ApiError('Expense not found', 404);
-  if (!expense.vendor && !['salary', 'liability'].includes(expense.expenseType)) throw new ApiError('Legacy expenses cannot be edited.', 400);
+  if (!expense.vendor && !['salary', 'liability', 'charges'].includes(expense.expenseType)) throw new ApiError('Legacy expenses cannot be edited.', 400);
   if (reference !== undefined) expense.reference = reference;
   if (notes !== undefined) expense.notes = notes;
   if (category !== undefined) expense.category = await resolveExpenseCategory(category, { currentCategoryId: expense.category?._id || expense.category, session });

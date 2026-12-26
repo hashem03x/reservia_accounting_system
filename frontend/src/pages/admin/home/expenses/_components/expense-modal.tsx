@@ -27,6 +27,8 @@ import { WorkflowDocument } from "@/types/workflow";
 // A vendor expense: Dr the chosen expense account (+ VAT) / Cr the vendor. A salary or liability
 // expense credits Salaries Payable / the chosen liability account instead - no vendor at all. Any
 // type can be paid at once (Pay now) or later from the expense's page.
+// Charges are the exception: already paid from a Cash & Cash Equivalent account (Dr expense / Cr cash),
+// so there is no vendor, VAT, withholding tax, payable, payment or warehouse.
 // Withholding Tax (1 Dec 2026, vendor expenses only): the vendor's default rate is pre-filled and can
 // be changed or cleared; WHT = rate x amount before VAT, deducted from what the vendor is owed (it is
 // never an extra expense) - the server posts it to the rate's liability account.
@@ -48,10 +50,11 @@ export default function ExpenseModal({
 
   const saved = workflowDocument?.data;
   const formRef = useRef<HTMLFormElement>(null);
-  const [expenseType, setExpenseType] = useState<"vendor" | "salary" | "liability">(saved?.expenseType || "vendor");
+  const [expenseType, setExpenseType] = useState<"vendor" | "salary" | "liability" | "charges">(saved?.expenseType || "vendor");
   const [vendor, setVendor] = useState<Vendor | null>(workflowDocument?.refs.vendor || null);
   const [expenseAccount, setExpenseAccount] = useState<string>(saved?.expenseAccount || "");
   const [liabilityAccount, setLiabilityAccount] = useState<string>(saved?.liabilityAccount || "");
+  const [cashAccount, setCashAccount] = useState<string>(saved?.cashAccount || "");
   const [category, setCategory] = useState<string>(saved?.category || "");
   const [amount, setAmount] = useState<string | number>(saved?.amount ?? "");
   const [vatPercentage, setVatPercentage] = useState<string | number>(saved?.vatPercentage ?? 0);
@@ -98,15 +101,28 @@ export default function ExpenseModal({
       .catch(() => setExpenseAccounts([]));
   }, [opened]);
 
+  const isCharges = expenseType === "charges";
   const base = typeof amount === "number" ? amount : 0;
-  const vat = typeof vatPercentage === "number" ? vatPercentage : 0;
+  const vat = !isCharges && typeof vatPercentage === "number" ? vatPercentage : 0;
   const vatAmount = Math.round(base * vat) / 100;
   const total = Math.round((base + vatAmount) * 100) / 100;
   const whtRate = expenseType === "vendor" && whtCode ? whtRates.find((t) => t.code === whtCode)?.ratePct || 0 : 0;
   const whtAmount = Math.round(base * whtRate) / 100;
   const payable = Math.round((total - whtAmount) * 100) / 100;
 
-  const payload = () => ({
+  const chargesPayload = () => ({
+    expenseType,
+    expenseAccount,
+    cashAccount,
+    category: category || undefined,
+    amount,
+    date: date ? toDateOnly(date) : undefined,
+    reference: reference || undefined,
+    notes: notes || undefined,
+  });
+
+  // Each type sends only its own fields, so nothing left from another choice reaches the server.
+  const payload = () => (isCharges ? chargesPayload() : {
     expenseType,
     vendor: expenseType === "salary" || expenseType === "liability" ? undefined : vendor?._id,
     expenseAccount,
@@ -154,6 +170,7 @@ export default function ExpenseModal({
       setVendor(null);
       setExpenseAccount("");
       setLiabilityAccount("");
+      setCashAccount("");
       setAmount("");
       setVatPercentage(0);
       setVatTreatment(DEFAULT_VAT_TREATMENT);
@@ -170,7 +187,8 @@ export default function ExpenseModal({
   }
 
   const canSubmit =
-    (expenseType === "salary" || expenseType === "liability" || !!vendor) &&
+    (expenseType !== "vendor" || !!vendor) &&
+    (!isCharges || !!cashAccount) &&
     (expenseType !== "liability" || !!liabilityAccount) &&
     !!expenseAccount &&
     base > 0 &&
@@ -186,15 +204,25 @@ export default function ExpenseModal({
           label={translate("Expense Type", "نوع المصروف")}
           value={expenseType}
           onChange={(v) => {
-            const next = (v as "vendor" | "salary" | "liability") || "vendor";
+            const next = (v as "vendor" | "salary" | "liability" | "charges") || "vendor";
             setExpenseType(next);
             if (next !== "vendor") setVendor(null);
             if (next !== "liability") setLiabilityAccount("");
+            if (next !== "charges") setCashAccount("");
+            if (next === "charges") {
+              setVatPercentage(0);
+              setVatTreatment(DEFAULT_VAT_TREATMENT);
+              setWhtCode(null);
+              setPayNow(false);
+              setPaymentAccount("");
+              setWarehouseId("");
+            }
           }}
           data={[
             { value: "vendor", label: translate("Vendor Expense", "مصروف لمورد") },
             { value: "salary", label: translate("Salary Expense", "مصروف رواتب") },
             { value: "liability", label: translate("Liability Expense", "مصروف خصوم") },
+            { value: "charges", label: translate("Charges", "رسوم") },
           ]}
           allowDeselect={false}
         />
@@ -227,6 +255,15 @@ export default function ExpenseModal({
           <LiabilityAccountSelect value={liabilityAccount} onChange={setLiabilityAccount} required />
         )}
 
+        {isCharges && (
+          <PaymentAccountSelect
+            value={cashAccount}
+            onChange={setCashAccount}
+            label={translate("Cash & Cash Equivalent Account", "حساب النقدية وما في حكمها")}
+            required
+          />
+        )}
+
         <ExpenseCategorySelect value={category} onChange={setCategory} />
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -240,17 +277,19 @@ export default function ExpenseModal({
             required
             error={workflow.errorFor("amount")}
           />
-          <NumberInput
-            label={translate("VAT %", "ضريبة القيمة المضافة %")}
-            value={vatPercentage}
-            onChange={setVatPercentage}
-            min={0}
-            max={100}
-            decimalScale={2}
-          />
+          {!isCharges && (
+            <NumberInput
+              label={translate("VAT %", "ضريبة القيمة المضافة %")}
+              value={vatPercentage}
+              onChange={setVatPercentage}
+              min={0}
+              max={100}
+              decimalScale={2}
+            />
+          )}
         </div>
 
-        <VatTreatmentSelect value={vatTreatment} onChange={setVatTreatment} />
+        {!isCharges && <VatTreatmentSelect value={vatTreatment} onChange={setVatTreatment} />}
 
         {expenseType === "vendor" && (
           <Select
@@ -277,6 +316,12 @@ export default function ExpenseModal({
           {vatAmount > 0 &&
             ` (${vatTreatment === "non_recoverable" ? translate("VAT, included", "الضريبة، مُضمَّنة") : translate("VAT", "الضريبة")} ${vatAmount.toLocaleString()})`}
         </p>
+        {isCharges && (
+          <p className="-mt-3 text-sm text-gray-600" data-testid="expense-charges-summary">
+            {translate("Status", "الحالة")}: <b>{translate("Paid", "مدفوع")}</b> - {translate("Remaining", "المتبقي")}: <b>0 {translations.currency}</b>.{" "}
+            {translate("Enter the full amount paid, including any VAT.", "أدخل المبلغ المدفوع بالكامل شاملاً أي ضريبة.")}
+          </p>
+        )}
         {whtAmount > 0 && (
           <p className="-mt-3 text-sm text-gray-600" data-testid="expense-wht-summary">
             {translate("Withholding tax", "ضريبة الخصم")}: -{whtAmount.toLocaleString()} {translations.currency} - {translate("payable to the vendor", "المستحق للمورد")}:{" "}
@@ -302,11 +347,13 @@ export default function ExpenseModal({
           minRows={2}
         />
 
-        <Switch
-          label={translate("Pay now", "الدفع الآن")}
-          checked={payNow}
-          onChange={(e) => setPayNow(e.currentTarget.checked)}
-        />
+        {!isCharges && (
+          <Switch
+            label={translate("Pay now", "الدفع الآن")}
+            checked={payNow}
+            onChange={(e) => setPayNow(e.currentTarget.checked)}
+          />
+        )}
         {payNow && (
           <>
             <PaymentAccountSelect

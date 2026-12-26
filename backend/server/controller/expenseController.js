@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const asyncHandler = require('express-async-handler');
 const Expense = require('../models/expense/expenseModel');
+const JournalEntry = require('../models/accounting/journalEntryModel');
 const factory = require('./handlersFactory');
 const ApiError = require('../utils/apiError');
 const apiResponse = require('../utils/apiResponse');
@@ -46,7 +47,17 @@ exports.getLiabilityAccountOptions = asyncHandler(async (req, res) => {
 
 // Get all expenses - `category` (an id, or "none") and `from`/`to` (YYYY-MM-DD, by expense date)
 // are validated here and applied to both the page and its count.
-const listExpenses = factory.getAll(Expense);
+// A charges expense stays stored as paid when its entry is reversed, so the list flags it from the
+// ledger - it must not read as a live paid expense.
+async function flagReversedCharges(docs) {
+  const ids = docs.filter(d => d.expenseType === 'charges' && d.journalEntry).map(d => d.journalEntry);
+  if (!ids.length) return docs;
+  const reversed = await JournalEntry.collection.find({ _id: { $in: ids }, status: 'reversed' }, { projection: { _id: 1 } }).toArray();
+  if (!reversed.length) return docs;
+  const set = new Set(reversed.map(e => String(e._id)));
+  return docs.map(d => (set.has(String(d.journalEntry)) ? { ...d.toJSON(), entryReversed: true } : d));
+}
+const listExpenses = factory.getAll(Expense, '', ' ', false, flagReversedCharges);
 exports.getExpenses = (req, res, next) => {
   const filter = { ...(req.filterObject || {}) };
   const { category, from, to } = req.query;
@@ -68,7 +79,7 @@ exports.getExpenses = (req, res, next) => {
 // Get single expense
 exports.getExpenseById = asyncHandler(async (req, res, next) => {
   if (!mongoose.Types.ObjectId.isValid(req.params.id)) return next(new ApiError('Invalid expense id', 400));
-  const expense = await Expense.findById(req.params.id).populate({ path: 'journalEntry payments.journalEntry', select: 'entryNumber' });
+  const expense = await Expense.findById(req.params.id).populate({ path: 'journalEntry payments.journalEntry', select: 'entryNumber status' });
   if (!expense) return next(new ApiError('Expense not found', 404));
   res.status(200).json({ data: expense });
 });

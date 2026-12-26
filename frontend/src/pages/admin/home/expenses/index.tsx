@@ -178,10 +178,10 @@ export default function Expenses() {
                 </Table.Thead>
                 <Table.Tbody>
                   {paginatedExpenses.data.map((expense) =>
-                    // Vendor, salary AND liability expenses are real (Expenses module) rows; only a
+                    // Vendor, salary, liability AND charges expenses are real (Expenses module) rows; only a
                     // record from before the module (category + cash payment) is a legacy row. A
                     // liability expense used to fall into the legacy branch and showed only "-".
-                    expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability" ? (
+                    expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability" || expense.expenseType === "charges" ? (
                       <ClickableRow key={expense._id} className="cursor-pointer" onClick={() => navigate(expense._id)}>
                         <Table.Td className="whitespace-nowrap">
                           {formatDate(expense.date || expense.createdAt, language)}
@@ -189,6 +189,15 @@ export default function Expenses() {
                         <Table.Td className="font-medium">
                           {expense.vendor ? (
                             <TruncatedText text={expense.vendor.name} maxWidthClassName="max-w-[160px]" />
+                          ) : expense.expenseType === "charges" ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="cyan" variant="light">
+                                {translate("Charges", "رسوم")}
+                              </Badge>
+                              {expense.cashAccount && (
+                                <TruncatedText text={`${expense.cashAccount.code} - ${expense.cashAccount.name}`} maxWidthClassName="max-w-[160px]" />
+                              )}
+                            </div>
                           ) : expense.expenseType === "liability" ? (
                             <div className="flex flex-col items-start gap-0.5">
                               <Badge color="orange" variant="light">
@@ -240,12 +249,18 @@ export default function Expenses() {
                           {money(expense.remainingAmount)}
                         </Table.Td>
                         <Table.Td className="whitespace-nowrap">
-                          <Badge
-                            color={expenseStatusColors[(expense.paymentStatus || "unpaid") as ExpensePaymentStatus]}
-                            variant="light"
-                          >
-                            {statusLabel(expense.paymentStatus || "unpaid")}
-                          </Badge>
+                          {expense.entryReversed ? (
+                            <Badge color="gray" variant="light">
+                              {translate("Reversed", "معكوس")}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              color={expenseStatusColors[(expense.paymentStatus || "unpaid") as ExpensePaymentStatus]}
+                              variant="light"
+                            >
+                              {statusLabel(expense.paymentStatus || "unpaid")}
+                            </Badge>
+                          )}
                         </Table.Td>
                         <Table.Td className="whitespace-nowrap">{expense.createdBy?.name || ""}</Table.Td>
                       </ClickableRow>

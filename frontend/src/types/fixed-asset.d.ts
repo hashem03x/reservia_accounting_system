@@ -7,7 +7,7 @@ export type FixedAssetStatus = "active" | "fully_depreciated" | "disposed" | "un
 // (depreciated) or Intangible Assets (amortized).
 export type FixedAssetClass = "tangible" | "intangible";
 
-export type JournalEntryRef = { _id: string; entryNumber: number };
+export type JournalEntryRef = { _id: string; entryNumber: number; status?: string };
 
 // One processed depreciation/amortization month ('YYYY-MM').
 export interface FixedAssetDepreciation {

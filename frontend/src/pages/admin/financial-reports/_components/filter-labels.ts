@@ -83,12 +83,16 @@ const VALUE_LABELS: Record<string, [string, string]> = {
 };
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
+// A multiple-choice filter: ids (and "none" = no category) separated by commas.
+const ID_LIST = /^([a-f0-9]{24}|none)(,([a-f0-9]{24}|none))*$/i;
 
 /** "Name: value" for one applied filter, in the page language. */
 export function filterLine(key: string, value: string, translate: Translate): string {
   const name = FILTER_NAMES[key] ? translate(...FILTER_NAMES[key]) : key;
   // A selected record (project, customer, account ...) - its id means nothing to a reader.
   if (OBJECT_ID.test(value)) return `${name}: ${translate("selected", "محدد")}`;
+  if (value === "none") return `${name}: ${translate("No category", "بدون تصنيف")}`;
+  if (ID_LIST.test(value)) return `${name}: ${translate("selected", "محدد")} (${value.split(",").length})`;
   // Sort and search values are free text / codes only for some keys; fixed options get their label.
   const label =
     key !== "search" && key !== "reference" && key !== "entryNumber" && VALUE_LABELS[value]

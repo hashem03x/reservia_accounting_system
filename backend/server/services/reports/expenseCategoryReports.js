@@ -1,6 +1,7 @@
 const Expense = require('../../models/expense/expenseModel');
 const ExpenseCategory = require('../../models/expense/expenseCategoryModel');
 const JournalEntry = require('../../models/accounting/journalEntryModel');
+const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const { AutomaticJournalAccountCodes } = require('../../utils/accountingConstants');
 const C = require('./reportCommon');
 
@@ -8,21 +9,46 @@ const { round2, col, check, note, summaryItem, L } = C;
 
 const NO_CATEGORY = L('No category', 'بدون تصنيف');
 
+// The expenses this report covers: vendor expenses and charges. Salary and liability expenses (and
+// legacy cash ones) have no vendor and stay out.
+const reportPopulation = () => ({ $or: [{ vendor: { $ne: null } }, { expenseType: 'charges' }] });
+
+// One value, a comma separated list (the report page and its URL) or repeated query keys.
+const listParam = value =>
+  [value]
+    .flat()
+    .flatMap(v => String(v ?? '').split(','))
+    .map(v => v.trim())
+    .filter(Boolean);
+
+/** { category } for the chosen categories ('none' = no category), or {} for all. */
+function categoryMatch(value) {
+  const ids = listParam(value).map(v => (v === 'none' ? null : C.objectIdParam(v, 'expense category')));
+  return ids.length ? { category: { $in: ids } } : {};
+}
+
+/** The expense accounts the report's expenses actually use (inactive ones included), narrowed by category. */
+async function categoryAccountOptions(query = {}) {
+  const ids = await Expense.distinct('expenseAccount', { ...reportPopulation(), ...categoryMatch(query.category) });
+  const accounts = await ChartOfAccount.find({ _id: { $in: ids.filter(Boolean) } }).select('code name nameAr isActive').sort({ code: 1 }).lean();
+  return accounts.map(a => ({ _id: String(a._id), code: a.code, name: a.name, nameAr: a.nameAr || null, isActive: a.isActive !== false }));
+}
+
 /**
  * Expenses by Expense Category for the period (by expense date): amount excluding VAT, VAT, total
  * owed, paid and outstanding per category, and every expense behind each category (drill-down).
- * Only vendor expenses posted to the ledger count - an expense whose entry was reversed is listed
+ * Only vendor and charges expenses posted to the ledger count - an expense whose entry was reversed is listed
  * but excluded from the totals. Amount, VAT and paid are kept apart, never interchanged.
  */
 async function expensesByCategory(query) {
   const period = C.resolvePeriod(query);
-  const categoryParam = query.category === 'none' ? 'none' : C.objectIdParam(query.category, 'expense category');
   const vendorId = C.objectIdParam(query.vendor, 'supplier');
+  const accountIds = listParam(query.account).map(v => C.objectIdParam(v, 'account'));
 
-  const filter = { vendor: { $ne: null }, date: { $gte: period.start, $lte: period.end } };
-  if (categoryParam === 'none') filter.category = null;
-  else if (categoryParam) filter.category = categoryParam;
+  // A supplier filter leaves charges out by itself: they have no supplier.
+  const filter = { ...reportPopulation(), ...categoryMatch(query.category), date: { $gte: period.start, $lte: period.end } };
   if (vendorId) filter.vendor = vendorId;
+  if (accountIds.length) filter.expenseAccount = { $in: accountIds };
 
   const [expenses, categories] = await Promise.all([
     Expense.find(filter).sort({ date: 1, _id: 1 }).lean(),
@@ -136,11 +162,11 @@ async function expensesByCategory(query) {
     ],
     notes: [
       note(
-        'Vendor expenses dated in the period, grouped by their Expense Category. Amount excludes VAT; Total = amount + VAT (what is owed to the supplier); Paid and Outstanding come from the expense\'s recorded payments. Expenses whose journal entry was reversed are listed but not counted. Legacy cash expenses (created before vendor expenses) have no category and are not included.',
-        'مصروفات الموردين المؤرخة في الفترة مجمعة حسب تصنيفها. المبلغ بدون ضريبة القيمة المضافة؛ الإجمالي = المبلغ + الضريبة (المستحق للمورد)؛ المدفوع والمتبقي من مدفوعات المصروف المسجلة. المصروفات التي عُكس قيدها تظهر ولا تُحتسب. المصروفات النقدية القديمة (قبل مصروفات الموردين) ليس لها تصنيف ولا تدخل في التقرير.'
+        'Vendor expenses and charges dated in the period, grouped by their Expense Category. Salary and liability expenses are not included. Amount excludes VAT; Total = amount + VAT (what is owed to the supplier); Paid and Outstanding come from the expense\'s recorded payments. Charges are paid from cash when recorded: their amount is the full sum paid, with no separate VAT and nothing outstanding. Expenses whose journal entry was reversed are listed but not counted. Legacy cash expenses (created before vendor expenses) have no category and are not included.',
+        'مصروفات الموردين والرسوم المؤرخة في الفترة مجمعة حسب تصنيفها. لا تدخل مصروفات الرواتب والالتزامات في التقرير. المبلغ بدون ضريبة القيمة المضافة؛ الإجمالي = المبلغ + الضريبة (المستحق للمورد)؛ المدفوع والمتبقي من مدفوعات المصروف المسجلة. الرسوم تُدفع من النقدية عند تسجيلها: مبلغها هو كامل المدفوع، دون ضريبة منفصلة ولا متبقي. المصروفات التي عُكس قيدها تظهر ولا تُحتسب. المصروفات النقدية القديمة (قبل مصروفات الموردين) ليس لها تصنيف ولا تدخل في التقرير.'
       ),
     ],
   };
 }
 
-module.exports = { expensesByCategory };
+module.exports = { expensesByCategory, categoryAccountOptions };

@@ -88,6 +88,9 @@ export default function ExpenseDetail() {
   const money = (value: unknown) => formatAmount(value, translations.currency);
   const remaining = expense.remainingAmount ?? 0;
   const status = expense.paymentStatus || "unpaid";
+  const isCharges = expense.expenseType === "charges";
+  // A charges expense stays stored as paid when its entry is reversed - say so instead.
+  const reversed = isCharges && typeof expense.journalEntry === "object" && expense.journalEntry?.status === "reversed";
 
   return (
     <AdminLayoutBox
@@ -95,20 +98,22 @@ export default function ExpenseDetail() {
         title: translate("Expense", "نفقة"),
         subTitle:
           expense.vendor?.name ||
-          (expense.expenseType === "salary"
+          (isCharges
+            ? translate("Charges", "رسوم")
+            : expense.expenseType === "salary"
             ? translate("Salary", "رواتب")
             : expense.expenseType === "liability"
               ? `${translate("Liability", "التزام")}${expense.liabilityAccount ? ` - ${accountText(expense.liabilityAccount)}` : ""}`
               : undefined),
         backLink: `/${paths.admin}/${paths.home}/${paths.expenses}`,
-        sideElements: (expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability") && (
+        sideElements: (expense.vendor || expense.expenseType === "salary" || expense.expenseType === "liability" || isCharges) && (
           <div className="flex flex-wrap gap-2">
             {canUpdate && !workflowLoading && !workflow && (
               <Button variant="light" onClick={openEdit}>
                 {translate("Edit", "تعديل")}
               </Button>
             )}
-            {canCreate && remaining > 0 && (
+            {canCreate && remaining > 0 && !isCharges && (
               <Button variant="light" color="teal" onClick={openPayment}>
                 {translate("Add Payment", "إضافة دفعة")}
               </Button>
@@ -122,8 +127,8 @@ export default function ExpenseDetail() {
         <InfoItem
           label={translate("Status", "الحالة")}
           value={
-            <Badge color={expenseStatusColors[status]} variant="light">
-              {statusLabel(status)}
+            <Badge color={reversed ? "gray" : expenseStatusColors[status]} variant="light">
+              {reversed ? translate("Reversed", "معكوس") : statusLabel(status)}
             </Badge>
           }
         />
@@ -133,7 +138,9 @@ export default function ExpenseDetail() {
           value={
             expense.vendor
               ? `${expense.vendor.name}${expense.vendor.vendorNumber != null ? ` (${expense.vendor.vendorNumber})` : ""}`
-              : expense.expenseType === "salary"
+              : isCharges
+                ? translate("Charges (paid from cash, no vendor)", "رسوم (مدفوعة من النقدية، بدون مورد)")
+                : expense.expenseType === "salary"
                 ? translate("Salary Expense (no vendor)", "مصروف رواتب (بدون مورد)")
                 : expense.expenseType === "liability"
                   ? translate("Liability Expense (no vendor)", "مصروف التزام (بدون مورد)")
@@ -143,12 +150,17 @@ export default function ExpenseDetail() {
         {expense.expenseType === "liability" && (
           <InfoItem label={translate("Liability Account", "حساب الالتزام")} value={accountText(expense.liabilityAccount)} />
         )}
+        {isCharges && (
+          <InfoItem label={translate("Cash Account", "حساب النقدية")} value={accountText(expense.cashAccount)} />
+        )}
         <InfoItem label={translate("Expense Account", "حساب المصروف")} value={accountText(expense.expenseAccount)} />
         <InfoItem label={translate("Amount", "المبلغ")} value={money(expense.amount)} />
-        <InfoItem
-          label={translate("VAT", "ضريبة القيمة المضافة")}
-          value={`${money(expense.vatAmount ?? 0)} (${expense.vatPercentage ?? 0}%)`}
-        />
+        {!isCharges && (
+          <InfoItem
+            label={translate("VAT", "ضريبة القيمة المضافة")}
+            value={`${money(expense.vatAmount ?? 0)} (${expense.vatPercentage ?? 0}%)`}
+          />
+        )}
         {(expense.vatAmount ?? 0) > 0 && (
           <InfoItem
             label={translate("VAT Treatment", "المعالجة الضريبية")}
@@ -192,7 +204,11 @@ export default function ExpenseDetail() {
 
       <div className="mt-6 flex flex-col gap-3">
         <h4>{translate("Payments", "المدفوعات")}</h4>
-        {!expense.payments?.length ? (
+        {isCharges ? (
+          <p className="text-sm text-gray-400">
+            {translate("Paid directly from the cash account when recorded.", "مدفوع مباشرة من حساب النقدية عند التسجيل.")}
+          </p>
+        ) : !expense.payments?.length ? (
           <p className="text-sm text-gray-400">{translate("No payments yet.", "لا توجد مدفوعات بعد.")}</p>
         ) : (
           <div className="overflow-x-auto rounded-md border">

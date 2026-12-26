@@ -32,12 +32,17 @@ export type ExpensePayment = {
 // (`expenseType: 'salary'`, no vendor, Dr expense account / Cr Salaries Payable), a liability
 // expense (`expenseType: 'liability'`, no vendor, Dr expense account / Cr the chosen
 // `liabilityAccount`), or a legacy category expense (`expenseCategory` + `payment`, paid in cash
-// at once).
+// at once). A charges expense (`expenseType: 'charges'`) was paid straight out of `cashAccount`: it is
+// born paid, with no vendor, liability or payments.
 export type Expense = {
   _id: string;
-  // 'vendor' (default) requires `vendor`; 'salary'/'liability' never have one - see
+  // 'vendor' (default) requires `vendor`; 'salary'/'liability'/'charges' never have one - see
   // backend/server/models/expense/expenseModel.js.
-  expenseType?: "vendor" | "salary" | "liability";
+  expenseType?: "vendor" | "salary" | "liability" | "charges";
+  // Charges only - the Cash & Cash Equivalent account it was paid from.
+  cashAccount?: ChartOfAccountRef | null;
+  // Set by the list on a charges expense whose journal entry was reversed.
+  entryReversed?: boolean;
   // Vendor expense
   vendor?: { _id: string; name: string; vendorNumber?: number | null } | null;
   expenseAccount?: ChartOfAccountRef | null;

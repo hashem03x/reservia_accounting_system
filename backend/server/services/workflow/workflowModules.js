@@ -103,7 +103,7 @@ const MODULES = {
     postsToLedger: true,
     documentType: 'Expense',
     attachmentsMoveTo: null,
-    keys: ['expenseType', 'vendor', 'expenseAccount', 'liabilityAccount', 'category', 'amount', 'vatPercentage', 'vatTreatment', 'withholdingTaxCode', 'withholdingTaxPercentage', 'date', 'reference', 'notes', 'payment'],
+    keys: ['expenseType', 'vendor', 'expenseAccount', 'liabilityAccount', 'cashAccount', 'category', 'amount', 'vatPercentage', 'vatTreatment', 'withholdingTaxCode', 'withholdingTaxPercentage', 'date', 'reference', 'notes', 'payment'],
     validators: () => require('../../utils/validators/expenseValidator').createExpenseValidator,
     fields: requirable(
       ['category', 'Expense category', 'تصنيف المصروف'],
@@ -114,33 +114,39 @@ const MODULES = {
       ATTACHMENTS
     ),
     async describe(data) {
-      const [vendor, account, liability, category, payAccount] = await Promise.all([
+      const [vendor, account, liability, category, payAccount, cashAccount] = await Promise.all([
         lean('Vendor', data.vendor, 'name vendorNumber whtApplicable whtTaxCode contact'),
         lean('ChartOfAccount', data.expenseAccount, 'code name nameAr'),
         lean('ChartOfAccount', data.liabilityAccount, 'code name nameAr'),
         lean('ExpenseCategory', data.category, 'name nameAr'),
         lean('ChartOfAccount', data.payment?.paymentAccount, 'code name nameAr'),
+        lean('ChartOfAccount', data.cashAccount, 'code name nameAr'),
       ]);
-      const isVendor = !['salary', 'liability'].includes(data.expenseType);
+      const isCharges = data.expenseType === 'charges';
+      const isVendor = !['salary', 'liability', 'charges'].includes(data.expenseType);
       const base = round2(num(data.amount));
       const { vatAmount, total } = computeOrderTotals({ subtotal: base, vatPercentage: data.vatPercentage });
       const whtRate = isVendor ? await whtPreview(data, vendor, ['expense', 'purchase']) : 0;
       const wht = round2((base * whtRate) / 100);
-      const typeLabel = { vendor: { en: 'Vendor expense', ar: 'مصروف لمورد' }, salary: { en: 'Salary expense', ar: 'مصروف رواتب' }, liability: { en: 'Liability expense', ar: 'مصروف خصوم' } }[data.expenseType || 'vendor'];
+      const typeLabel = { vendor: { en: 'Vendor expense', ar: 'مصروف لمورد' }, salary: { en: 'Salary expense', ar: 'مصروف رواتب' }, liability: { en: 'Liability expense', ar: 'مصروف خصوم' }, charges: { en: 'Charges (paid from cash)', ar: 'رسوم (مدفوعة من النقدية)' } }[data.expenseType || 'vendor'];
       return {
-        summary: { partyName: isVendor ? vendor?.name || null : data.expenseType === 'salary' ? 'Salaries' : accountLabel(liability), projectLabel: null, amount: round2(total - wht), currency: 'EGP', date: data.date || null, reference: data.reference || null },
+        summary: { partyName: isVendor ? vendor?.name || null : data.expenseType === 'salary' ? 'Salaries' : isCharges ? accountLabel(cashAccount) : accountLabel(liability), projectLabel: null, amount: round2(total - wht), currency: 'EGP', date: data.date || null, reference: data.reference || null },
         refs: { vendor, category },
         fields: [
           F('expenseType', 'Type', 'النوع', typeLabel, 'i18n'),
           ...(isVendor ? [F('vendor', 'Vendor', 'البائع', vendor && `${vendor.name}${vendor.vendorNumber != null ? ` (${vendor.vendorNumber})` : ''}`)] : []),
           ...(data.expenseType === 'liability' ? [F('liabilityAccount', 'Liability account', 'حساب الالتزام', accountLabel(liability))] : []),
+          ...(isCharges ? [F('cashAccount', 'Paid from', 'مدفوع من', accountLabel(cashAccount))] : []),
           F('expenseAccount', 'Expense account', 'حساب المصروف', accountLabel(account)),
           F('category', 'Category', 'التصنيف', category && { en: category.name, ar: category.nameAr || category.name }, 'i18n'),
           F('date', 'Date', 'التاريخ', data.date, 'date'),
-          F('amount', 'Amount before VAT', 'المبلغ قبل الضريبة', base, 'money'),
-          F('vat', `VAT (${num(data.vatPercentage)}%)`, `الضريبة (${num(data.vatPercentage)}%)`, vatAmount, 'money'),
+          // A charges amount is the full sum paid (VAT not split out): only the total below applies.
+          ...(isCharges ? [] : [
+            F('amount', 'Amount before VAT', 'المبلغ قبل الضريبة', base, 'money'),
+            F('vat', `VAT (${num(data.vatPercentage)}%)`, `الضريبة (${num(data.vatPercentage)}%)`, vatAmount, 'money'),
+          ]),
           ...(wht > 0 ? [F('wht', `Withholding tax (${whtRate}%)`, `ضريبة الخصم (${whtRate}%)`, -wht, 'money')] : []),
-          F('total', 'Payable', 'المستحق', round2(total - wht), 'money'),
+          isCharges ? F('total', 'Total paid (VAT included)', 'إجمالي المدفوع (شامل الضريبة)', round2(total), 'money') : F('total', 'Payable', 'المستحق', round2(total - wht), 'money'),
           F('reference', 'Reference', 'المرجع', data.reference),
           ...(data.payment?.paymentAccount ? [F('payment', 'Paid at posting from', 'يُدفع عند الترحيل من', accountLabel(payAccount))] : []),
           F('notes', 'Notes', 'ملاحظات', data.notes),
@@ -388,7 +394,10 @@ const valueAt = (data, path) => path.split('.').reduce((v, k) => (v == null ? un
 /** The stage's own required fields that are still empty. */
 function missingRequired(moduleKey, stage, data, attachmentCount) {
   const labels = new Map(MODULES[moduleKey].fields.map(f => [f.key, f.label]));
+  // A charges expense's payment method is its (mandatory) cash account; it has no `payment` object.
+  const notApplicable = moduleKey === 'expense' && data?.expenseType === 'charges' ? 'payment.paymentAccount' : null;
   return (stage.requiredFields || [])
+    .filter(key => key !== notApplicable)
     .filter(key => {
       if (key === 'attachments') return !attachmentCount;
       const v = valueAt(data || {}, key);

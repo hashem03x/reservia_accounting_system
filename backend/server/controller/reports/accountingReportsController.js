@@ -6,6 +6,7 @@ const ApiError = require('../../utils/apiError');
 const apiResponse = require('../../utils/apiResponse');
 const { REPORTS_BY_KEY, CATEGORIES, catalog } = require('../../services/reports/reportRegistry');
 const { taxAccountOptions } = require('../../services/reports/taxReports');
+const { categoryAccountOptions } = require('../../services/reports/expenseCategoryReports');
 const { loadAccounts, futureDatedEntriesCheck, localizeResult, reportError } = require('../../services/reports/reportCommon');
 const { pucAccountsOf, pucCategoryOf } = require('../../services/project/pucAccountService');
 const { contentDisposition } = require('../../utils/contentDisposition');
@@ -53,6 +54,11 @@ const getTaxAccounts = asyncHandler(async (req, res) => {
 const getPucAccounts = asyncHandler(async (req, res) => {
   const accounts = await pucAccountsOf(await loadAccounts());
   res.status(200).json(apiResponse('PUC accounts retrieved successfully', true, accounts.map(a => ({ _id: String(a._id), code: a.code, name: a.name, nameAr: a.nameAr || null, category: pucCategoryOf(a).key }))));
+});
+
+// GET /accounting-reports/expense-category-accounts?category= - the Expenses by Category account filter.
+const getExpenseCategoryAccounts = asyncHandler(async (req, res) => {
+  res.status(200).json(apiResponse('Expense accounts retrieved successfully', true, await categoryAccountOptions(req.query)));
 });
 
 // GET /accounting-reports/:key - sections flagged `paginate` return one page of rows (totals are
@@ -201,4 +207,4 @@ const deleteDisclosureNote = asyncHandler(async (req, res, next) => {
   res.status(204).send();
 });
 
-module.exports = { getCatalog, getTaxAccounts, getPucAccounts, getReport, exportReport, runReport, buildWorkbook, getDisclosureNotes, createDisclosureNote, updateDisclosureNote, deleteDisclosureNote };
+module.exports = { getCatalog, getTaxAccounts, getPucAccounts, getExpenseCategoryAccounts, getReport, exportReport, runReport, buildWorkbook, getDisclosureNotes, createDisclosureNote, updateDisclosureNote, deleteDisclosureNote };

@@ -16,6 +16,7 @@ export type ReportFilterName =
   | "cashAccount"
   | "expenseAccount"
   | "expenseType"
+  | "categoryAccount"
   | "orderStatus"
   | "paymentStatus"
   | "termDays"

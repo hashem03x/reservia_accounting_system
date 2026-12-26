@@ -18,13 +18,16 @@ require('./expenseCategoryModel');
 //     Salaries Payable, which stay tied to their own expense types). Paying it down later still
 //     goes through the existing Payment flow (addExpensePayment), crediting the SAME account - a
 //     liability settlement (Dr liability / Cr cash), never a second expense recognition; or
+//   - a charges expense (`expenseType: 'charges'`, no `vendor`): money already paid straight out of a
+//     Cash & Cash Equivalent account (`cashAccount`), posted Dr expense / Cr cashAccount - born
+//     'paid' with nothing owed, so it never has a liability, a Payment or a second entry; or
 //   - a legacy expense (no `vendor`): a category paid in cash immediately via `paymentId` - still
 //     created by paymentModel.js's finance-charges flow and kept for existing documents/reports.
-// A salary or liability expense also has no `vendor` (same as a legacy expense) - `expenseType` is
+// A salary, liability or charges expense also has no `vendor` (same as a legacy expense) - `expenseType` is
 // what tells them apart, so neither is ever mistaken for a legacy one and wrongly forced to carry
 // legacy-only fields (`expenseCategory`, `paymentId`) it was never given.
 const isLegacy = function () {
-  return !this.vendor && !['salary', 'liability'].includes(this.expenseType);
+  return !this.vendor && !['salary', 'liability', 'charges'].includes(this.expenseType);
 };
 
 // One payment made against a vendor expense.
@@ -54,12 +57,15 @@ const expenseSchema = new Schema(
     // services/expenses/expenseService.js and utils/accountingConstants.js#SalariesPayableAccountName).
     // 'liability': no vendor - posts Dr expense / Cr `liabilityAccount` (the user's own choice of
     // real liability account) instead of Suppliers/Salaries Payable.
-    expenseType: { type: String, enum: ['vendor', 'salary', 'liability'], default: 'vendor' },
+    // 'charges': no vendor, no payable - Dr expense / Cr `cashAccount`, already paid.
+    expenseType: { type: String, enum: ['vendor', 'salary', 'liability', 'charges'], default: 'vendor' },
     vendor: { type: Schema.Types.ObjectId, ref: 'Vendor' },
     expenseAccount: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount' },
     // Only set (and only meaningful) when expenseType === 'liability' - see this schema's own
     // header comment. Fixed once posted, same as expenseAccount/vendor.
     liabilityAccount: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount', default: null },
+    // Charges only: the Cash & Cash Equivalent account the money left. Fixed once posted.
+    cashAccount: { type: Schema.Types.ObjectId, ref: 'ChartOfAccount' },
     // Analysis grouping (Expense Categories - models/expense/expenseCategoryModel.js). Optional:
     // expenses created before categories existed have none. Separate from the legacy
     // `expenseCategory` string above, which only legacy cash expenses use.
@@ -145,6 +151,7 @@ expenseSchema.pre(/^find/, function () {
     .populate({ path: 'vendor', select: 'name vendorNumber' })
     .populate({ path: 'expenseAccount', select: 'code name nameAr type' })
     .populate({ path: 'liabilityAccount', select: 'code name nameAr type' })
+    .populate({ path: 'cashAccount', select: 'code name nameAr type' })
     .populate({ path: 'category', select: 'name nameAr isActive' })
     .populate({ path: 'payments.paymentAccount', select: 'code name nameAr' });
 });

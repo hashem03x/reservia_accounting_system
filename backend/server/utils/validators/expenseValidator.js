@@ -4,6 +4,7 @@ const Vendor = require('../../models/vendor/vendor');
 const Warehouse = require('../../models/inventory/warehouseModel');
 const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const { isPaymentAccountEligible } = require('../accountingConstants');
+const { isChargesCashAccountEligible, chargesRefusal } = require('../chargesExpense');
 const { VAT_TREATMENTS } = require('../vatTreatment');
 
 // Fast pre-checks - services/expenses/expenseService.js re-checks the accounts and the amount
@@ -24,11 +25,27 @@ const warehouseExists = async value => {
 };
 
 exports.createExpenseValidator = [
-  check('expenseType').optional({ nullable: true }).isIn(['vendor', 'salary', 'liability']).withMessage('Expense type must be "vendor", "salary" or "liability"'),
-  // A salary or liability expense is not a vendor purchase - no vendor is required (or used) for
+  check('expenseType').optional({ nullable: true }).isIn(['vendor', 'salary', 'liability', 'charges']).withMessage('Expense type must be "vendor", "salary", "liability" or "charges"'),
+  // Charges: paid from a cash account, and nothing that would make a payable, tax line or payment.
+  check('cashAccount')
+    .if((value, { req }) => req.body.expenseType === 'charges')
+    .notEmpty()
+    .withMessage('A Cash or Cash Equivalent account is required for charges')
+    .isMongoId()
+    .withMessage('Invalid cash account id')
+    .custom(async value => {
+      if (!isChargesCashAccountEligible(await ChartOfAccount.findById(value))) throw new Error('Charges must be paid from an active Cash or Cash Equivalent account.');
+      return true;
+    }),
+  check('expenseType').custom((value, { req }) => {
+    const refusal = value === 'charges' ? chargesRefusal(req.body) : null;
+    if (refusal) throw new Error(refusal);
+    return true;
+  }),
+  // A salary, liability or charges expense is not a vendor purchase - no vendor is required (or used) for
   // it. Every other expense type keeps the existing, unconditional requirement.
   check('vendor')
-    .if((value, { req }) => !['salary', 'liability'].includes(req.body.expenseType))
+    .if((value, { req }) => !['salary', 'liability', 'charges'].includes(req.body.expenseType))
     .notEmpty().withMessage('Vendor is required').isMongoId().withMessage('Invalid vendor id').custom(vendorExists),
   check('expenseAccount')
     .notEmpty()

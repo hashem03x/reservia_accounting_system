@@ -7,7 +7,7 @@ import useSectors from "@/hooks/useSectors";
 import CustomerSearch from "@/components/global/customer-search";
 import VendorSearch from "@/components/global/vendor-search";
 import PaymentAccountSelect from "@/components/global/payment-account-select";
-import ExpenseCategorySelect from "@/components/global/expense-category-select";
+import ExpenseCategoryFilters from "./expense-category-filters";
 import { toDateOnly } from "@/utils/helpers/format-date";
 import { Customer } from "@/types/customer";
 import { Vendor } from "@/types/vendor";
@@ -403,7 +403,7 @@ export default function ReportFilters({
         />
       )}
       {has("expenseCategory") && (
-        <ExpenseCategorySelect mode="filter" value={values.category || ""} onChange={(v) => set("category", v)} />
+        <ExpenseCategoryFilters values={values} onChange={onChange} withAccount={has("categoryAccount")} />
       )}
       {has("taxAccount") && (
         <Select
