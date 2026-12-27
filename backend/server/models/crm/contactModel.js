@@ -30,9 +30,9 @@ const contactSchema = new Schema(
     // admin-editable list at the service layer (services/crm/contactService.js), never a hard
     // Mongoose `enum:` here, so adding a category is a data change, never a code deploy.
     category: { type: String, trim: true, lowercase: true, maxlength: 60, default: null },
-    // "Mobile / WhatsApp - +20 format, validated" - optional (a contact may be office-phone-only),
-    // but when present is always the canonical '+20...' form from utils/crm/phone.js, exactly like
-    // CrmLead.phoneE164 - this is what "Linked leads and deals" matches against.
+    // Optional (a contact may be office-phone-only), but when present always the canonical '+...' form
+    // from utils/crm/phone.js#normalizeContactPhone, Egyptian or international. "Linked leads and
+    // deals" matches it against CrmLead.phoneE164 (Egyptian numbers only).
     mobileE164: { type: String, trim: true, default: null },
     officePhone: { type: String, trim: true, maxlength: 40, default: null },
     email: { type: String, trim: true, lowercase: true, maxlength: 200, default: null },

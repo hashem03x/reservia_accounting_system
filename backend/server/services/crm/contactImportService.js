@@ -9,7 +9,7 @@ const Company = require('../../models/crm/companyModel');
 const ContactImportLog = require('../../models/crm/contactImportLogModel');
 const User = require('../../models/userModel');
 const { MAX_FILE_BYTES, MAX_ROWS } = require('../../utils/csvImport/limits');
-const { normalizeEgyptianPhone } = require('../../utils/crm/phone');
+const { normalizeContactPhone, CONTACT_PHONE_ERROR } = require('../../utils/crm/phone');
 const { GOVERNORATE_NAMES_EN } = require('../../utils/crm/constants');
 const { CONTACT_LEAD_SOURCES, EMAIL_PATTERN, URL_PATTERN, companyNameKey, parseTags } = require('../../utils/crm/contactConstants');
 const { resolveRegion } = require('./contactService');
@@ -166,8 +166,8 @@ function validateMappedRow(row, mapping, context) {
   let mobileE164 = null;
   const mobileRaw = get('mobile');
   if (mobileRaw) {
-    mobileE164 = normalizeEgyptianPhone(mobileRaw);
-    if (!mobileE164) errors.push({ column: mapping.mobile, value: mobileRaw, message: 'Not a valid Egyptian mobile/WhatsApp number (e.g. 01012345678 or +201012345678).' });
+    mobileE164 = normalizeContactPhone(mobileRaw);
+    if (!mobileE164) errors.push({ column: mapping.mobile, value: mobileRaw, message: CONTACT_PHONE_ERROR });
   }
 
   let email = null;

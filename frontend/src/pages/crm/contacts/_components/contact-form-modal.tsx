@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useDebounce } from "use-debounce";
-import { Button, Select, TagsInput, Textarea, TextInput } from "@mantine/core";
+import { Autocomplete, Button, Select, TagsInput, Textarea, TextInput } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
@@ -8,7 +8,7 @@ import Modal from "@/components/ui/modal";
 import ErrorAlert from "@/components/ui/error-alert";
 import GovernorateSelect from "@/pages/crm/_shared/governorate-select";
 import { CRM_CONTACT_LEAD_SOURCES, CrmContact, CrmContactCategory } from "@/types/crm";
-import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidEgyptianPhone } from "@/utils/crm/contactValidation";
+import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidContactPhone } from "@/utils/crm/contactValidation";
 
 // Reservia CRM Contacts tab (Developer Request, 22 Dec 2026) - the create/edit form. One component
 // for both: `contact` present -> PATCH /crm/contacts/:id (edit); absent -> POST /crm/contacts
@@ -55,13 +55,13 @@ export default function ContactFormModal({
   const [emailTouched, setEmailTouched] = useState(false);
   const [debouncedMobile] = useDebounce(mobile, 500);
   const [debouncedEmail] = useDebounce(email, 500);
-  const mobileInvalid = !!mobile.trim() && !isValidEgyptianPhone(mobile);
+  const mobileInvalid = !!mobile.trim() && !isValidContactPhone(mobile);
   const emailInvalid = !!email.trim() && !isValidContactEmail(email);
   const showMobileError = mobileInvalid && (mobileTouched || debouncedMobile === mobile);
   const showEmailError = emailInvalid && (emailTouched || debouncedEmail === email);
 
   const [categories, setCategories] = useState<CrmContactCategory[]>([]);
-  const [companyOptions, setCompanyOptions] = useState<{ value: string; label: string }[]>([]);
+  const [companyOptions, setCompanyOptions] = useState<string[]>([]);
   const [team, setTeam] = useState<{ value: string; label: string }[]>([]);
 
   const { privateRequest, loading, setLoading, error, setError } = useDataHandler({ initialData: null });
@@ -109,7 +109,7 @@ export default function ContactFormModal({
     if (!q || q.length < 2) return;
     try {
       const res = await privateRequest({ url: "crm/contacts/companies/search", params: { q }, language });
-      setCompanyOptions((res.data as { _id: string; name: string }[]).map((c) => ({ value: c.name, label: c.name })));
+      setCompanyOptions((res.data as { _id: string; name: string }[]).map((c) => c.name));
     } catch {
       /* typeahead failures are silent - the free-text value is still usable */
     }
@@ -159,19 +159,16 @@ export default function ContactFormModal({
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <TextInput value={jobTitle} onChange={(e) => setJobTitle(e.target.value)} label={translate("Job title", "المسمى الوظيفي")} maxLength={150} />
-          <Select
-            value={companyName || null}
-            onChange={(v) => setCompanyName(v || "")}
-            onSearchChange={(q) => {
-              setCompanyName(q);
-              searchCompanies(q);
+          {/* Free text on purpose: a Select drops a name that is not in its list. The server finds or creates the company. */}
+          <Autocomplete
+            value={companyName}
+            onChange={(v) => {
+              setCompanyName(v);
+              searchCompanies(v);
             }}
-            searchValue={companyName}
             data={companyOptions}
             label={translate("Company", "الشركة")}
             placeholder={translate("Type to search or add a new company", "اكتب للبحث أو إضافة شركة جديدة")}
-            searchable
-            clearable
           />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -202,7 +199,7 @@ export default function ContactFormModal({
             }}
             onBlur={() => setMobileTouched(true)}
             label={translate("Mobile / WhatsApp", "الجوال / واتساب")}
-            placeholder="01012345678"
+            placeholder={translate("01012345678 or +971501234567", "01012345678 أو +971501234567")}
             type="tel"
             error={showMobileError ? translate(CONTACT_MOBILE_ERROR.en, CONTACT_MOBILE_ERROR.ar) : null}
           />

@@ -26,4 +26,21 @@ function normalizeEgyptianPhone(input) {
   return null;
 }
 
-module.exports = { normalizeEgyptianPhone };
+/**
+ * A contact's number: Egyptian as above, or international when written with its country code after
+ * '+' or '00' (E.164: 8 to 15 digits). Without that prefix a foreign number is rejected, not guessed.
+ * Contacts only - leads stay on normalizeEgyptianPhone. Mirrored in the frontend's
+ * utils/crm/contactValidation.ts.
+ */
+function normalizeContactPhone(input) {
+  const text = String(input || '').replace(/[٠-٩]/g, c => String(ARABIC_INDIC_DIGITS.indexOf(c)));
+  const digits = text.replace(/[^\d]/g, '');
+  const international = /^[^\d+]*\+/.test(text) ? digits.replace(/^00/, '') : digits.startsWith('00') ? digits.slice(2) : '';
+  // +20 is Egypt; ten digits starting 10/11/12/15 is an Egyptian mobile written without its 20.
+  if (!international || international.startsWith('20') || /^1[0125]\d{8}$/.test(international)) return normalizeEgyptianPhone(text);
+  return /^[1-9]\d{7,14}$/.test(international) ? `+${international}` : null;
+}
+
+const CONTACT_PHONE_ERROR = 'Enter a valid mobile/WhatsApp number: Egyptian (01012345678), or international with + and the country code (+971501234567).';
+
+module.exports = { normalizeEgyptianPhone, normalizeContactPhone, CONTACT_PHONE_ERROR };

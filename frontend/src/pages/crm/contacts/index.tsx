@@ -24,7 +24,7 @@ import { ClickableRow } from "@/components/ui/clickable-row";
 import TruncatedText from "@/components/ui/truncated-text";
 import { solidIcons } from "@/components/icons";
 import { InlineSelectCell, InlineTextCell } from "./_components/inline-cells";
-import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidEgyptianPhone } from "@/utils/crm/contactValidation";
+import { CONTACT_EMAIL_ERROR, CONTACT_MOBILE_ERROR, isValidContactEmail, isValidContactPhone } from "@/utils/crm/contactValidation";
 import ContactFormModal from "./_components/contact-form-modal";
 import ContactDetailModal from "./_components/contact-detail-modal";
 import ContactImportWizardModal from "./_components/contact-import-wizard-modal";
@@ -366,7 +366,7 @@ export default function CrmContacts() {
                             value={c.mobileE164 || ""}
                             onSave={(v) => patchContact(c._id, { mobile: v })}
                             type="tel"
-                            validate={(v) => (v.trim() && !isValidEgyptianPhone(v) ? translate(CONTACT_MOBILE_ERROR.en, CONTACT_MOBILE_ERROR.ar) : null)}
+                            validate={(v) => (v.trim() && !isValidContactPhone(v) ? translate(CONTACT_MOBILE_ERROR.en, CONTACT_MOBILE_ERROR.ar) : null)}
                           />
                         </Table.Td>
                       )}

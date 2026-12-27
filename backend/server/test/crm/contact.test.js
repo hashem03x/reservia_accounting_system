@@ -148,9 +148,16 @@ maybeTest('createContact: requires a name (English or Arabic)', async () => {
   await assert.rejects(() => contactService.createContact({ mobile: '01012345678' }), /name/i);
 });
 
-maybeTest('createContact: validates the Egyptian mobile/WhatsApp format and the email format', async () => {
-  await assert.rejects(() => contactService.createContact({ nameEn: 'Bad Phone', mobile: '123' }), /valid Egyptian mobile/i);
+maybeTest('createContact: validates the mobile/WhatsApp format and the email format', async () => {
+  await assert.rejects(() => contactService.createContact({ nameEn: 'Bad Phone', mobile: '123' }), /valid mobile/i);
   await assert.rejects(() => contactService.createContact({ nameEn: 'Bad Email', email: 'not-an-email' }), /valid email/i);
+});
+
+maybeTest('createContact: an international number is saved with its country code and still catches duplicates', async () => {
+  const contact = await contactService.createContact({ nameEn: 'Gulf Client', mobile: '00971 50 123 4567', companyName: 'Brand New Company' });
+  assert.equal(contact.mobileE164, '+971501234567');
+  assert.equal((await Company.findById(contact.company)).name, 'Brand New Company');
+  await assert.rejects(() => contactService.createContact({ nameEn: 'Same Client', mobile: '+971501234567' }), /already exists/i);
 });
 
 maybeTest('createContact: a well-formed contact is created, mobile normalized to +20..., company resolved, region derived from governorate', async () => {

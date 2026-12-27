@@ -28,8 +28,19 @@ export function normalizeEgyptianPhone(input: string): string | null {
   return null;
 }
 
-export function isValidEgyptianPhone(input: string): boolean {
-  return !!normalizeEgyptianPhone(input);
+/** A contact's number: Egyptian, or international written with + or 00 and its country code. Mirrors
+ * backend/server/utils/crm/phone.js#normalizeContactPhone. */
+export function normalizeContactPhone(input: string): string | null {
+  const text = String(input || "").replace(/[٠-٩]/g, (c) => String(ARABIC_INDIC_DIGITS.indexOf(c)));
+  const digits = text.replace(/[^\d]/g, "");
+  const international = /^[^\d+]*\+/.test(text) ? digits.replace(/^00/, "") : digits.startsWith("00") ? digits.slice(2) : "";
+  // +20 is Egypt; ten digits starting 10/11/12/15 is an Egyptian mobile written without its 20.
+  if (!international || international.startsWith("20") || /^1[0125]\d{8}$/.test(international)) return normalizeEgyptianPhone(text);
+  return /^[1-9]\d{7,14}$/.test(international) ? `+${international}` : null;
+}
+
+export function isValidContactPhone(input: string): boolean {
+  return !!normalizeContactPhone(input);
 }
 
 // backend/server/utils/crm/contactConstants.js EMAIL_PATTERN, verbatim.
@@ -42,5 +53,8 @@ export function isValidContactEmail(input: string): boolean {
 
 // Shared, translatable error text - matches services/crm/contactService.js#prepareFields's own
 // messages exactly, so the inline (pre-submit) error and a would-be 400 response never disagree.
-export const CONTACT_MOBILE_ERROR = { en: "Enter a valid Egyptian mobile/WhatsApp number (e.g. 01012345678 or +201012345678).", ar: "أدخل رقم جوال/واتساب مصري صحيح (مثال: 01012345678 أو +201012345678)." };
+export const CONTACT_MOBILE_ERROR = {
+  en: "Enter a valid mobile/WhatsApp number: Egyptian (01012345678), or international with + and the country code (+971501234567).",
+  ar: "أدخل رقم جوال/واتساب صحيحًا: مصري (01012345678)، أو دولي يبدأ بـ + ورمز الدولة (+971501234567).",
+};
 export const CONTACT_EMAIL_ERROR = { en: "Enter a valid email address.", ar: "أدخل عنوان بريد إلكتروني صالح." };

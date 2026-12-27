@@ -4,7 +4,7 @@ const ApiError = require('../../utils/apiError');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const Contact = require('../../models/crm/contactModel');
 const Lead = require('../../models/crm/leadModel');
-const { normalizeEgyptianPhone } = require('../../utils/crm/phone');
+const { normalizeContactPhone, CONTACT_PHONE_ERROR } = require('../../utils/crm/phone');
 const { GOVERNORATE_NAMES_EN } = require('../../utils/crm/constants');
 const { regionForGovernorate } = require('../../utils/commercial/regions');
 const { CONTACT_LEAD_SOURCES, EMAIL_PATTERN, URL_PATTERN, parseTags } = require('../../utils/crm/contactConstants');
@@ -40,7 +40,7 @@ async function findDuplicateContact({ mobileE164, email }, { excludeId = null } 
 
 /**
  * Validates and normalizes the fields a Contact create/edit may set. Throws ApiError(400) on any
- * format problem (request section 1: "Mobile/WhatsApp - +20 format, validated"; "Email - validated
+ * format problem (request section 1: "Mobile/WhatsApp - validated", Egyptian or international; "Email - validated
  * format"). Resolves `company` (find-or-create, request: "linked to company record where it
  * exists"), `category` (against the live, admin-editable list) and `region` (from governorate).
  * `partial`: true for an edit (PATCH) - only the keys actually present in `input` are touched/
@@ -60,8 +60,8 @@ async function prepareFields(input, { userId = null, partial = false } = {}) {
   if (!partial || input.mobile !== undefined || input.mobileE164 !== undefined) {
     const raw = input.mobile ?? input.mobileE164;
     if (raw) {
-      const normalized = normalizeEgyptianPhone(raw);
-      if (!normalized) throw new ApiError('Enter a valid Egyptian mobile/WhatsApp number (e.g. 01012345678 or +201012345678).', 400);
+      const normalized = normalizeContactPhone(raw);
+      if (!normalized) throw new ApiError(CONTACT_PHONE_ERROR, 400);
       out.mobileE164 = normalized;
     } else {
       out.mobileE164 = null;

@@ -188,6 +188,8 @@ export default function ContactDetailModal({ opened, close, contactId, onChanged
             </p>
             {!contact.mobileE164 ? (
               <p className="text-xs text-amber-600">{translate("Add a mobile/WhatsApp number to this contact first.", "أضف رقم جوال / واتساب لجهة الاتصال أولاً.")}</p>
+            ) : !contact.mobileE164.startsWith("+20") ? (
+              <p className="text-xs text-amber-600">{translate("Leads need an Egyptian number, so a lead cannot be created from this contact.", "العملاء المحتملون يحتاجون إلى رقم مصري، لذلك لا يمكن إنشاء عميل محتمل من جهة الاتصال هذه.")}</p>
             ) : (
               <div className="flex flex-wrap items-end gap-2">
                 <Select size="xs" label={translate("Channel", "القناة")} value={leadChannel} onChange={(v) => setLeadChannel((v as CrmChannel) || "referral")} data={CRM_CHANNELS.map((c) => ({ value: c, label: c }))} />

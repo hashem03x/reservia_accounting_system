@@ -4,7 +4,7 @@
 // contactValidation.ts's header comment for why a port exists here at all).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeEgyptianPhone, isValidEgyptianPhone, isValidContactEmail } from "./contactValidation.ts";
+import { normalizeEgyptianPhone, isValidContactPhone, isValidContactEmail, normalizeContactPhone } from "./contactValidation.ts";
 
 test("normalizeEgyptianPhone: a local 11-digit mobile number (010/011/012/015) normalizes to +20", () => {
   assert.equal(normalizeEgyptianPhone("01001234567"), "+201001234567");
@@ -46,10 +46,10 @@ test("normalizeEgyptianPhone: a 9-digit landline (leading 2, after its own leadi
   assert.equal(normalizeEgyptianPhone("0223456789"), "+20223456789");
 });
 
-test("isValidEgyptianPhone: true/false mirrors normalizeEgyptianPhone exactly", () => {
-  assert.equal(isValidEgyptianPhone("01001234567"), true);
-  assert.equal(isValidEgyptianPhone("01312345678"), false);
-  assert.equal(isValidEgyptianPhone(""), false);
+test("isValidContactPhone: true/false mirrors normalizeContactPhone", () => {
+  assert.equal(isValidContactPhone("01001234567"), true);
+  assert.equal(isValidContactPhone("01312345678"), false);
+  assert.equal(isValidContactPhone(""), false);
 });
 
 test("isValidContactEmail: accepts a standard address, rejects missing @ / domain / over-length", () => {
@@ -62,4 +62,21 @@ test("isValidContactEmail: accepts a standard address, rejects missing @ / domai
 
 test("isValidContactEmail: empty is not itself an error (the field is optional) - callers gate on it being non-empty first", () => {
   assert.equal(isValidContactEmail(""), false);
+});
+
+// The same list as backend/server/test/crm/phone.test.js.
+const CONTACT_PHONES: [string | undefined, string | null][] = [
+  // Egyptian input keeps giving exactly what it gave before.
+  ["01012345678", "+201012345678"], ["+20 101 234 5678", "+201012345678"], ["00201012345678", "+201012345678"],
+  ["201012345678", "+201012345678"], ["٠١٠١٢٣٤٥٦٧٨", "+201012345678"], ["0223456789", "+20223456789"], ["+1012345678", "+201012345678"],
+  // International, with + or 00.
+  ["+971 50 123 4567", "+971501234567"], ["00971501234567", "+971501234567"], ["+966-55-123-4567", "+966551234567"],
+  ["+44 (7911) 123456", "+447911123456"], ["+1 212 555 0123", "+12125550123"], ["+٩٧١٥٠١٢٣٤٥٦٧", "+971501234567"], ["+299123456", "+299123456"],
+  // Refused, never guessed: no country prefix, not a real Egyptian number, too short, too long.
+  ["971501234567", null], ["0501234567", null], ["+201312345678", null], ["+2001012345678", null], ["+97150", null],
+  ["+1234567890123456", null], ["+0501234567", null], ["abc", null], ["", null], [undefined, null],
+];
+
+test("normalizeContactPhone: Egyptian as before, international with + or 00, anything else refused", () => {
+  CONTACT_PHONES.forEach(([input, expected]) => assert.equal(normalizeContactPhone(input as string), expected, String(input)));
 });
