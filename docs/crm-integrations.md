@@ -195,6 +195,11 @@ these are available yet. These two paths work today:
 - **Unified endpoint** with a `tiktok` key, for any relay Cangrow runs (TikTok's CRM integrations,
   Zapier/Make, a script): `POST /api/v1/crm/integrations/tiktok/leads`.
 
+**Test connection** (CRM > Integrations > TikTok) is optional and does not affect lead delivery. It
+calls `GET https://business-api.tiktok.com/open_api/v1.3/oauth2/advertiser/get/` with `app_id` and
+`secret` as query parameters and the token in the `Access-Token` header. It passes only when at least
+one advertiser (the configured one, if an advertiser ID is set) has authorized the app.
+
 Needed to build the native door: a TikTok for Business developer app with Lead Generation access,
 `app_id` + `secret`, the advertiser id, a long-term access token, and the webhook subscription
 details.

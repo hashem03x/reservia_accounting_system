@@ -166,3 +166,57 @@ maybeTest('item 5: a WhatsApp test that fails for a missing token while secrets 
   const r2 = await settings.testConnection('whatsapp', { fetchImpl: async () => { throw new Error('no call'); } });
   assert.doesNotMatch(r2.message, /INTEGRATION_SECRETS_KEY/);
 });
+
+// TikTok Marketing API v1.3 "Get authorized ad accounts":
+// https://business-api.tiktok.com/portal/docs?id=1738455508553729
+const TT = { accessToken: 'TT-TOKEN-9f3a7c', appId: '7000000000000000001', appSecret: 'TT-SECRET-51be20' };
+const ttAnswer = (body, status = 200) => async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+const ttAccounts = list => ttAnswer({ code: 0, message: 'OK', data: { list } });
+
+maybeTest('TikTok: GET v1.3 advertiser/get/ with app_id + secret in the query and the bare token in Access-Token, never Authorization', async () => {
+  await settings.saveSettings('tiktok', { ...TT, accessToken: `  Bearer ${TT.accessToken}  ` });
+  const calls = [];
+  const r = await settings.testConnection('tiktok', {
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return ttAccounts([{ advertiser_id: '111', advertiser_name: 'Reservia' }])();
+    },
+  });
+  assert.deepEqual(r, { ok: true, message: 'Token valid - 1 authorized advertiser account(s).' });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `https://business-api.tiktok.com/open_api/v1.3/oauth2/advertiser/get/?app_id=${TT.appId}&secret=${TT.appSecret}`);
+  assert.equal(calls[0].init.method || 'GET', 'GET');
+  assert.equal(calls[0].init.body, undefined);
+  assert.deepEqual(calls[0].init.headers, { 'Access-Token': TT.accessToken });
+});
+
+maybeTest('TikTok: every failure says what to do, keeps the TikTok code and never carries the token or secret', async () => {
+  await settings.saveSettings('tiktok', TT);
+  const leak = `bad ${TT.accessToken} / ${TT.appSecret}`;
+  const cases = [
+    [ttAnswer({ code: 40105, message: leak }), /authorize the app again.*40105: bad \[redacted\] \/ \[redacted\]/],
+    [ttAnswer({ code: 40102, message: leak }), /authorize the app again.*40102/],
+    [ttAnswer({ code: 40104, message: leak }), /authorize the app again.*40104/],
+    [ttAnswer({ code: 40101, message: leak }), /app ID \/ secret.*40101/],
+    [ttAnswer({ code: 40113, message: leak }), /app ID \/ secret.*40113/],
+    [ttAnswer({ code: 40001, message: leak }), /permission scopes.*40001/],
+    [ttAnswer({ code: 40100, message: leak }), /rate limiting.*40100/],
+    [ttAnswer({ code: 50000, message: leak }, 500), /refused the request.*50000/],
+    [ttAnswer(`<html>${leak}</html>`, 502), /unexpected answer \(HTTP 502\)/],
+    [ttAnswer(`<html>${leak}</html>`), /unexpected answer \(HTTP 200\)/],
+    [async url => { throw new Error(`fetch failed for ${url} ${leak}`); }, /Could not reach/],
+    [ttAccounts([]), /no advertiser account has authorized/],
+  ];
+  for (const [fetchImpl, expected] of cases) {
+    const r = await settings.testConnection('tiktok', { fetchImpl });
+    assert.equal(r.ok, false, r.message);
+    assert.match(r.message, expected);
+    const st = await settings.computeStatus('tiktok');
+    assert.equal(st.state, 'error');
+    assert.equal(st.lastTest.message, r.message, 'stored whole, not cut off');
+    const raw = await mongoose.connection.collection('crmintegrationsettings').findOne({ channel: 'tiktok' });
+    for (const text of [JSON.stringify(r), JSON.stringify(st), JSON.stringify(raw)]) {
+      assert.ok(!text.includes(TT.accessToken) && !text.includes(TT.appSecret), r.message);
+    }
+  }
+});

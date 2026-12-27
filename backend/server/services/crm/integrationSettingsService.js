@@ -173,6 +173,23 @@ async function fetchJson(url, init, fetchImpl) {
 
 const appsecretProof = (token, secret) => crypto.createHmac('sha256', secret).update(token).digest('hex');
 
+// TikTok return codes (https://business-api.tiktok.com/portal/docs?id=1737172488964097). Failures
+// arrive as HTTP 200 with a non-zero `code`, so the code - not the HTTP status - decides.
+const TIKTOK_BAD_TOKEN = 'TikTok rejected the access token. Have the advertiser authorize the app again and save the new Marketing API access token.';
+const TIKTOK_BAD_APP = 'TikTok rejected the app ID / secret. Copy both again from the TikTok developer app that issued the token.';
+const TIKTOK_HINTS = {
+  40001: 'TikTok says there is no permission. Check the developer app permission scopes, then have the advertiser authorize the app again.',
+  40100: 'TikTok is rate limiting this app. Wait a few minutes and test again.',
+  40101: TIKTOK_BAD_APP,
+  40102: TIKTOK_BAD_TOKEN,
+  40104: TIKTOK_BAD_TOKEN,
+  40105: TIKTOK_BAD_TOKEN,
+  40113: TIKTOK_BAD_APP,
+};
+
+/** Removes known secret values from text that came from outside before it is returned or stored. */
+const redact = (text, secrets) => secrets.filter(Boolean).reduce((t, s) => t.split(s).join('[redacted]').split(encodeURIComponent(s)).join('[redacted]'), String(text));
+
 const TESTS = {
   async whatsapp(v, fetchImpl) {
     if (!v.accessToken || !v.phoneNumberId) return { ok: false, message: 'Enter the access token and phone number ID to test the Cloud API connection.' };
@@ -194,15 +211,28 @@ const TESTS = {
     return { ok: true, message: `Token is valid for page "${r.body.name}" (${r.body.id}).` };
   },
   async tiktok(v, fetchImpl) {
-    if (!v.accessToken || !v.appId || !v.appSecret) return { ok: false, message: 'Enter the access token, app ID and app secret to test the TikTok Marketing API.' };
-    const params = new URLSearchParams({ app_id: v.appId, secret: v.appSecret });
-    const r = await fetchJson(`https://business-api.tiktok.com/open_api/v1.3/oauth2/advertiser/get/?${params}`, { headers: { 'Access-Token': v.accessToken } }, fetchImpl);
-    if (r.network) return { ok: false, message: 'Could not reach the TikTok Marketing API.' };
-    if (!r.ok || r.body?.code !== 0) return { ok: false, message: `TikTok refused the credentials (${r.body?.code ?? r.status}: ${String(r.body?.message || 'error').slice(0, 150)}).` };
-    const list = r.body?.data?.list || [];
-    if (v.advertiserId && !list.some(a => String(a.advertiser_id) === String(v.advertiserId))) {
-      return { ok: false, message: `The token is valid but advertiser ${v.advertiserId} has not authorized this app.` };
+    // Pasted values often carry spaces, line breaks or a "Bearer " prefix (values from the server
+    // environment are not trimmed on save). The Marketing API takes the bare token in Access-Token.
+    const clean = x => String(x || '').trim();
+    const accessToken = clean(v.accessToken).replace(/^Bearer\s+/i, '');
+    const appId = clean(v.appId);
+    const appSecret = clean(v.appSecret);
+    if (!accessToken || !appId || !appSecret) return { ok: false, message: 'Enter the access token, app ID and app secret to test the TikTok Marketing API.' };
+    const params = new URLSearchParams({ app_id: appId, secret: appSecret });
+    const r = await fetchJson(`https://business-api.tiktok.com/open_api/v1.3/oauth2/advertiser/get/?${params}`, { headers: { 'Access-Token': accessToken } }, fetchImpl);
+    if (r.network) return { ok: false, message: 'Could not reach the TikTok Marketing API. Try again; if it keeps failing, check that the server can reach business-api.tiktok.com.' };
+    const code = r.body?.code;
+    if (typeof code !== 'number') return { ok: false, message: `TikTok sent an unexpected answer (HTTP ${r.status}). Try again later.` };
+    if (!r.ok || code !== 0) {
+      const detail = redact(r.body.message || 'error', [accessToken, appSecret]).slice(0, 100);
+      return { ok: false, message: `${TIKTOK_HINTS[code] || 'TikTok refused the request.'} (TikTok ${code}: ${detail})` };
     }
+    const list = Array.isArray(r.body.data?.list) ? r.body.data.list : [];
+    const advertiserId = clean(v.advertiserId);
+    if (advertiserId && !list.some(a => String(a.advertiser_id) === advertiserId)) {
+      return { ok: false, message: `The token is valid but advertiser ${advertiserId} has not authorized this app.` };
+    }
+    if (!list.length) return { ok: false, message: 'The token is valid but no advertiser account has authorized this app. Have the advertiser authorize it, then test again.' };
     return { ok: true, message: `Token valid - ${list.length} authorized advertiser account(s).` };
   },
   async google_ads(v, fetchImpl) {
