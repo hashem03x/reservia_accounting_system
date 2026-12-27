@@ -139,12 +139,12 @@ test('taxable allowances are annualized by the days, non-taxable ones are not ta
 });
 
 test('insurance: the employee share and the owner\'s own are annualized; the employer share is not', () => {
-  // 11% of the ceiling 16,700 = 1,837 a month; 11/30 of it = 673.5667; annualized 22,044.
-  const r = pay('2026-12', { hire: '2026-12-20', insCategory: 'employee' });
-  near(r.insEmp, 673.5667, 'deducted', 0.001);
-  assert.equal(r.taxTrace.annualInsurance, 22044);
-  check(r, 13640, 11, (1837 * 11) / 30, 20000, 'employee');
-  near(r.net, 13640 - (1837 * 11) / 30 - r.tax, 'net deducts the actual contribution');
+  // 11% of the ceiling 16,700 = 1,837, due in full for the month of leaving; 19 days of pay (23,560).
+  const r = pay('2026-12', { end: '2026-12-19', insCategory: 'employee' });
+  near(r.insEmp, 1837, 'deducted', 0.001);
+  near(r.taxTrace.annualInsurance, (1837 / 19) * 360, 'annualized', 0.001);
+  check(r, 23560, 19, 1837, 20000, 'employee');
+  near(r.net, 23560 - 1837 - r.tax, 'net deducts the actual contribution');
   assert.ok(r.insEr > 0, 'employer share exists but is not in the tax');
   // Owner: 25% of the insurable 37,200 = 9,300 a month.
   const o = pay('2026-12', { hire: '2026-12-20', insCategory: 'owner' });

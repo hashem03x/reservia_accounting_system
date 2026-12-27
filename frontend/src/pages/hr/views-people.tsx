@@ -255,6 +255,35 @@ const addMonths = (s: string, k: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+type InsWage = { from: string; base: number | "" };
+/** The insured wage by the payroll month it starts in; the latest one up to a month wins. */
+function InsWages({ f, disabled }: { f: ReturnType<typeof useFormVals>; disabled?: boolean }) {
+  const { translate } = useLanguage();
+  const list: InsWage[] = f.v.insWages || [];
+  const change = (i: number, patch: Partial<InsWage>) => f.set("insWages", list.map((w, j) => (j === i ? { ...w, ...patch } : w)));
+  return (
+    <div className="full" data-testid="ins-wages">
+      <span className="lbl">{translate("Insured wage by month (replaces the override from that month)", "الأجر التأميني حسب الشهر (يحل محل التجاوز من ذلك الشهر)")}</span>
+      {list.map((w, i) => (
+        <div className="acts" key={i}>
+          <input type="month" aria-label={translate("From month", "من شهر")} value={w.from} disabled={disabled} onChange={(e) => change(i, { from: e.target.value })} />
+          <input type="number" aria-label={translate("Insured wage", "الأجر التأميني")} value={w.base} disabled={disabled} onChange={(e) => change(i, { base: e.target.value === "" ? "" : +e.target.value })} />
+          {!disabled && (
+            <button type="button" className="btn sm" onClick={() => f.set("insWages", list.filter((_, j) => j !== i))}>
+              {translate("Remove", "حذف")}
+            </button>
+          )}
+        </div>
+      ))}
+      {!disabled && (
+        <button type="button" className="btn sm" onClick={() => f.set("insWages", [...list, { from: "", base: "" }])}>
+          {translate("Add insured wage", "إضافة أجر تأميني")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function EmployeeDrawer({ id }: { id?: string }) {
   const { state, call, toast, reload } = useHr();
   const { translate } = useLanguage();
@@ -280,6 +309,10 @@ export function EmployeeDrawer({ id }: { id?: string }) {
     // HR.pdf: the insurance category replaces the "Registered for social insurance" tickbox.
     body.insCategory = f.v.insCategory || "employee";
     if (pay) {
+      body.insStart = f.v.insStart || "";
+      body.insNote = f.v.insNote || "";
+      // Rows left empty are dropped; a half-filled one is sent so the server can say what is missing.
+      body.insWages = ((f.v.insWages || []) as InsWage[]).filter((w) => w.from || w.base !== "").map((w) => ({ from: w.from, base: w.base }));
       ["basic", "transport", "incentive", "commission", "other"].forEach((k) => (body[k] = +f.v[k] || 0));
       // HR Portal D5: a blank override means "use the rule" (null), never the digit 0 - sending 0
       // here would re-create the exact bug D5 reports (the field always showing "0").
@@ -367,7 +400,7 @@ export function EmployeeDrawer({ id }: { id?: string }) {
               k="insCategory"
               f={f}
               opts={[
-                ["employee", translate("Employee (11% + employer 18.75%)", "موظف (11% + صاحب العمل 18.75%)")],
+                ["employee", translate(`Employee (${state.cfg.insEmp}% + employer ${state.cfg.insEr}%)`, `موظف (${state.cfg.insEmp}% + صاحب العمل ${state.cfg.insEr}%)`)],
                 ["owner", translate("Owner (owner insurance, paid by the person)", "مالك (تأمين المالك، يدفعه الشخص)")],
                 ["none", translate("None (no social insurance)", "بدون (لا تأمين اجتماعي)")],
               ]}
@@ -385,6 +418,9 @@ export function EmployeeDrawer({ id }: { id?: string }) {
               disabled={ro}
             />
             <Inp label={translate("Insurable wage override", "تجاوز الأجر التأميني")} k="insBase" f={f} type="number" placeholder={translate("Blank = rule in Settings", "فارغ = القاعدة في الإعدادات")} disabled={ro} />
+            {f.v.insCategory === "employee" && <Inp label={translate("Insurance start date (blank = joining date)", "تاريخ بدء التأمين (فارغ = تاريخ الالتحاق)")} k="insStart" f={f} type="date" disabled={ro} />}
+            {f.v.insCategory === "none" && <Inp label={translate("Why not insured", "سبب عدم التأمين")} k="insNote" f={f} full disabled={ro} />}
+            {f.v.insCategory !== "none" && <InsWages f={f} disabled={ro} />}
             {f.v.insCategory === "owner" && (
               <Inp
                 label={translate("Owner insurance rate override (%)", "تجاوز نسبة تأمين المالك (%)")}

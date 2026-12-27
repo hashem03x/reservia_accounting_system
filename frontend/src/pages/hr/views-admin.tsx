@@ -1080,7 +1080,7 @@ export function Settings() {
   };
   const save = () => {
     const values: Record<string, unknown> = {};
-    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "incomeTax", "siteTaxable", "perDiemTaxable", "skipDay31", "sickPaid", "insBaseMode", "insProrate", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
+    const keys = ["stdHours", "breakH", "shiftStart", "grace", "graceTimes", "lateDeduct", "annualDays", "workWeek", "otDay", "otNight", "otFri", "otSat", "otHol", "nightFrom", "nightTo", "otBase", "siteGC", "siteOut", "perDiem", "insEmp", "insEr", "insMin", "insMax", "ownerInsRate", "ownerInsMin", "ownerInsMax", "ownerInsTaxDeductible", "incomeTax", "siteTaxable", "perDiemTaxable", "skipDay31", "sickPaid", "insBaseMode", "insProrate", "insPartMonth", "taxMethod", "martyrsFundPct", "reimbTaxable", "hrName", "mdName", "holidays", "cities", "req"];
     keys.forEach((k) => {
       if (JSON.stringify(f.v[k]) !== JSON.stringify(c[k])) values[k] = f.v[k];
     });
@@ -1165,10 +1165,10 @@ export function Settings() {
         </Panel>
         <Panel title={translate("Social insurance and income tax", "التأمينات الاجتماعية وضريبة الدخل")}>
           <div className="fg">
-            {N(translate("Employee share %", "نسبة حصة الموظف %"), "insEmp", translate("Law 148 of 2019: 11%", "القانون 148 لسنة 2019: 11%"), "0.05")}
-            {N(translate("Employer share %", "نسبة حصة الشركة %"), "insEr", translate("Law 148 of 2019: 18.75%", "القانون 148 لسنة 2019: 18.75%"), "0.05")}
-            {N(translate("Insurable wage floor (EGP a month)", "الحد الأدنى للأجر التأميني (جنيه شهريًا)"), "insMin", translate("Two sources give 2,700 for 2026; one older page gives 2,300", "مصدران يذكران 2,700 لعام 2026؛ وصفحة أقدم تذكر 2,300"), "1")}
-            {N(translate("Insurable wage ceiling (EGP a month)", "الحد الأقصى للأجر التأميني (جنيه شهريًا)"), "insMax", translate("Two sources give 16,700 for 2026; one older page gives 14,500", "مصدران يذكران 16,700 لعام 2026؛ وصفحة أقدم تذكر 14,500"), "1")}
+            {N(translate("Employee share %", "نسبة حصة الموظف %"), "insEmp", translate("Law 148 of 2019: 11% in 2026, 11.5% from January 2027", "القانون 148 لسنة 2019: 11% في 2026، و11.5% من يناير 2027"), "0.05")}
+            {N(translate("Employer share %", "نسبة حصة الشركة %"), "insEr", translate("Law 148 of 2019: 18.75% in 2026, 19.25% from January 2027", "القانون 148 لسنة 2019: 18.75% في 2026، و19.25% من يناير 2027"), "0.05")}
+            {N(translate("Insurable wage floor (EGP a month)", "الحد الأدنى للأجر التأميني (جنيه شهريًا)"), "insMin", translate("2,700 in 2026, 3,200 from January 2027", "2,700 في 2026، و3,200 من يناير 2027"), "1")}
+            {N(translate("Insurable wage ceiling (EGP a month)", "الحد الأقصى للأجر التأميني (جنيه شهريًا)"), "insMax", translate("16,700 in 2026, 19,300 from January 2027. A figure you change here applies until the next legal change starts.", "16,700 في 2026، و19,300 من يناير 2027. أي رقم تغيّره هنا يسري حتى بدء التعديل القانوني التالي."), "1")}
             {N(translate("Owner insurance rate %", "نسبة تأمين المالك %"), "ownerInsRate", translate("Law 148 of 2019 art. 19 (21%) + art. 70 (4%) = 25%, paid by the owner; to be confirmed by NOSI", "القانون 148 لسنة 2019 م19 (21%) + م70 (4%) = 25%، يدفعها المالك؛ تؤكدها هيئة التأمينات"), "0.05")}
             {N(translate("Owner minimum insurable income (EGP a month)", "الحد الأدنى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMin", translate("Blank = no minimum (not confirmed yet). The employee floor is never used for owners.", "فارغ = بلا حد أدنى (غير مؤكد بعد). لا يُطبَّق الحد الأدنى للموظف على المالك."), "1")}
             {N(translate("Owner maximum insurable income (EGP a month)", "الحد الأقصى لدخل المالك التأميني (جنيه شهريًا)"), "ownerInsMax", translate("Blank = no maximum (not confirmed yet). The employee ceiling is never used for owners.", "فارغ = بلا حد أقصى (غير مؤكد بعد). لا يُطبَّق الحد الأقصى للموظف على المالك."), "1")}
@@ -1185,7 +1185,19 @@ export function Settings() {
                 ["basic", translate("Basic gross salary only", "الراتب الأساسي الإجمالي فقط")],
               ]}
             />
-            <Chk label={translate("Prorate insurance for a partial month (today's rule)", "تناسب التأمين لشهر جزئي (القاعدة الحالية)")} k="insProrate" f={f} full />
+            <Sel
+              label={translate("Insurance for a month of joining or leaving (from December 2026)", "التأمين في شهر الالتحاق أو ترك العمل (من ديسمبر 2026)")}
+              k="insPartMonth"
+              f={f}
+              full
+              disabled={!edit}
+              opts={[
+                ["statutory", translate("By law: nothing for a start after the 1st, the full month when leaving", "حسب القانون: لا شيء إذا بدأ بعد يوم 1، والشهر كاملاً عند ترك العمل")],
+                ["prorate", translate("Prorate by the days employed", "بالتناسب مع أيام العمل")],
+                ["full", translate("Always the full month", "الشهر كاملاً دائمًا")],
+              ]}
+            />
+            <Chk label={translate("Before December 2026: prorate insurance for a partial month", "قبل ديسمبر 2026: تناسب التأمين لشهر جزئي")} k="insProrate" f={f} full />
             <Sel
               label={translate("Income tax method", "طريقة ضريبة الدخل")}
               k="taxMethod"

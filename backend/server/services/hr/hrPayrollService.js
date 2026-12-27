@@ -18,6 +18,7 @@ const C = require('./hrCore');
 const GL = require('./hrGlMapping');
 const box = require('./hrCrypto');
 const pdf = require('./hrPdf');
+const { insWord } = require('./socialInsurance');
 
 const { assertRole, assertMonth, audit } = C;
 
@@ -54,6 +55,13 @@ function issues(engine, month, rawAttendance) {
   if (unrec) out.push({ level: 'warn', view: 'att', text: `${unrec} working day${unrec > 1 ? 's have' : ' has'} no attendance entry. Blank days are paid in full, so fill them first.` });
   if (unap) out.push({ level: 'info', view: 'ts', text: `${unap} timesheet${unap > 1 ? 's are' : ' is'} not approved yet.` });
   if (otNo) out.push({ level: 'info', view: 'forms', text: `${otNo} day${otNo > 1 ? 's' : ''} of overtime or rest-day work have no approved HR-F02 form. Policy requires approval before the work.` });
+  // Never a silent zero: name whoever's insurance cannot be calculated or has no recorded reason.
+  const rows = E.map(e => engine.calcPay(e, month));
+  const named = status => rows.filter(r => r.insStatus === status).map(r => r.name).join(', ');
+  const review = named('review');
+  if (review) out.push({ level: 'warn', view: 'people', text: `No social insurance and no reason recorded: ${review}. Set the insurance category, or record why they are not insured.` });
+  const broken = named('misconfigured');
+  if (broken) out.push({ level: 'warn', view: 'set', text: `Social insurance cannot be calculated (a rate or the wage ceiling is 0 in Settings): ${broken}.` });
   const nIns = E.filter(e => e.insured !== false && !(e.docs?.si && e.docs.si.st === 'ok')).length;
   if (nIns) out.push({ level: 'info', view: 'docs', text: `${nIns} insured employee${nIns > 1 ? 's have' : ' has'} no social insurance registration recorded in Documents.` });
   return { list: out, unrec };
@@ -322,8 +330,8 @@ async function registerPdf(month, ctx) {
 async function registerCsv(month, ctx) {
   assertRole(ctx, ['md', 'hr'], 'export the register');
   const { rows } = await payRows(month);
-  const head = ['Code', 'Name', 'Department', 'Role', 'Days present', 'Unpaid days', 'Fixed pay', 'Absence deduction', 'Late deduction', 'Overtime hours', 'Overtime pay', 'Site allowances', 'Reimbursements', 'Commission', 'Additions', 'Deductions', 'Insurance category', 'Employee insurance', 'Owner insurance', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
-  return [head].concat(rows.map(r => [r.code, r.name, r.dept, r.role, r.t.present, r.unpaidDays, P.r2(r.fixed), P.r2(r.absDed), P.r2(r.lateDed), P.r1(r.otHours), P.r2(r.otPay), P.r2(r.site), P.r2(r.reimb), P.r2(r.comm), P.r2(r.addTx + r.addNo), P.r2(r.ded), r.insCategory === 'owner' ? 'Owner' : r.insCategory === 'none' ? 'None' : 'Employee', P.r2(r.insEmp), P.r2(r.insOwner || 0), P.r2(r.tax), P.r2(r.net), P.r2(r.insEr), P.r2(r.cost)]));
+  const head = ['Code', 'Name', 'Department', 'Role', 'Days present', 'Unpaid days', 'Fixed pay', 'Absence deduction', 'Late deduction', 'Overtime hours', 'Overtime pay', 'Site allowances', 'Reimbursements', 'Commission', 'Additions', 'Deductions', 'Insurance category', 'Employee insurance', 'Owner insurance', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost', 'Insurance status'];
+  return [head].concat(rows.map(r => [r.code, r.name, r.dept, r.role, r.t.present, r.unpaidDays, P.r2(r.fixed), P.r2(r.absDed), P.r2(r.lateDed), P.r1(r.otHours), P.r2(r.otPay), P.r2(r.site), P.r2(r.reimb), P.r2(r.comm), P.r2(r.addTx + r.addNo), P.r2(r.ded), r.insCategory === 'owner' ? 'Owner' : r.insCategory === 'none' ? 'None' : 'Employee', P.r2(r.insEmp), P.r2(r.insOwner || 0), P.r2(r.tax), P.r2(r.net), P.r2(r.insEr), P.r2(r.cost), insWord(r) || (r.insCategory === 'owner' ? 'Owner' : 'Due')]));
 }
 
 async function journal(month, ctx) {

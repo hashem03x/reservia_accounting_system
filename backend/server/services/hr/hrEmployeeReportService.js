@@ -16,6 +16,7 @@ const ApiError = require('../../utils/apiError');
 const M = require('../../models/hr/hrModels');
 const C = require('./hrCore');
 const P = require('./payrollEngine');
+const { insWord } = require('./socialInsurance');
 const { payRows } = require('./hrPayrollService');
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -52,6 +53,8 @@ function lineFrom(r, month, run, frozen) {
     deductions: n(r.absDed) + n(r.lateDed) + n(r.ded),
     insEmp: n(r.insEmp),
     insOwner: n(r.insOwner),
+    insStatus: r.insStatus || (r.insCategory === 'none' ? 'notInsured' : ''),
+    insNotDue: r.insNotDue || '',
     martyrsAmt: n(r.martyrsAmt),
     tax: n(r.tax),
     net: n(r.net),
@@ -136,7 +139,7 @@ async function employeeReport(query, ctx) {
   };
 }
 
-const CSV_HEAD = ['Code', 'Name', 'Department', 'Role', 'Employee status', 'Month', 'Payroll status', 'Source', 'Days present', 'Unpaid days', 'Overtime hours', 'Fixed pay', 'Overtime pay', 'Commission', 'Site allowances', 'Reimbursements', 'Additions', 'Deductions', 'Employee insurance', 'Owner insurance', 'Martyrs Fund', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost'];
+const CSV_HEAD = ['Code', 'Name', 'Department', 'Role', 'Employee status', 'Month', 'Payroll status', 'Source', 'Days present', 'Unpaid days', 'Overtime hours', 'Fixed pay', 'Overtime pay', 'Commission', 'Site allowances', 'Reimbursements', 'Additions', 'Deductions', 'Employee insurance', 'Owner insurance', 'Martyrs Fund', 'Income tax', 'Net payout', 'Employer insurance', 'Employer cost', 'Insurance status'];
 const money = v => P.r2(v);
 
 /** CSV of the same filtered report: one row per employee-month, a total row per employee, a grand total. MD or HR (as the register CSV). */
@@ -147,11 +150,11 @@ async function employeeReportCsv(query, ctx) {
   const figures = l => [money(l.fixed), money(l.otPay), money(l.comm), money(l.site), money(l.reimb), money(l.additions), money(l.deductions), money(l.insEmp), money(l.insOwner), money(l.martyrsAmt), money(l.tax), money(l.net), money(l.insEr), money(l.cost)];
   for (const e of rep.employees) {
     for (const l of e.months) {
-      rows.push([e.code, e.name, e.dept, e.role, e.status, l.month, l.status, l.frozen ? 'Closed register' : 'Live calculation (not closed)', l.daysPresent, l.unpaidDays, P.r1(l.otHours), ...figures(l)]);
+      rows.push([e.code, e.name, e.dept, e.role, e.status, l.month, l.status, l.frozen ? 'Closed register' : 'Live calculation (not closed)', l.daysPresent, l.unpaidDays, P.r1(l.otHours), ...figures(l), insWord(l)]);
     }
-    rows.push([e.code, e.name, e.dept, e.role, e.status, `TOTAL (${e.monthsPaid} months)`, '', '', '', '', '', ...figures(e.totals)]);
+    rows.push([e.code, e.name, e.dept, e.role, e.status, `TOTAL (${e.monthsPaid} months)`, '', '', '', '', '', ...figures(e.totals), '']);
   }
-  rows.push(['', 'ALL EMPLOYEES', '', '', '', `${rep.from} to ${rep.to}`, '', '', '', '', '', ...figures(rep.totals)]);
+  rows.push(['', 'ALL EMPLOYEES', '', '', '', `${rep.from} to ${rep.to}`, '', '', '', '', '', ...figures(rep.totals), '']);
   return { rows, name: `reservia_employee_payroll_${rep.from}_${rep.to}.csv` };
 }
 

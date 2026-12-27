@@ -1,8 +1,8 @@
-// The pay drawer only displays what the server computed: paid days and taxable-pay components.
+// The pay table and drawer only display what the server computed: paid days and taxable-pay components.
 import { MantineProvider } from "@mantine/core";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PayDrawer } from "./views-pay";
+import { Payroll, PayDrawer } from "./views-pay";
 
 const hr = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock("./hr-context", async (orig) => ({
@@ -66,5 +66,30 @@ describe("PayDrawer", () => {
       ["Income tax for the period", "3,795.69"],
     ]);
     expect(screen.queryByText(/Income tax by method/)).toBeNull();
+  });
+});
+
+describe("Payroll table insurance", () => {
+  afterEach(cleanup);
+  it("shows a word instead of -0 and totals the employee share only", () => {
+    const rows = [
+      { id: "a", code: "A", insEmp: 1100, insEr: 1875, insCategory: "employee", insStatus: "due" },
+      { id: "b", code: "B", insEmp: 0, insEr: 0, insCategory: "none", insStatus: "notInsured" },
+      { id: "c", code: "C", insEmp: 0, insEr: 0, insCategory: "none", insStatus: "review" },
+      { id: "d", code: "D", insEmp: 0, insEr: 0, insCategory: "employee", insStatus: "notDue", insNotDue: "joined" },
+      { id: "e", code: "E", insEmp: 0, insEr: 0, insCategory: "employee", insStatus: "misconfigured" },
+      // Frozen before the status existed.
+      { id: "f", code: "F", insEmp: 0, insEr: 0, insCategory: "none" },
+    ].map((r) => row(r, {}));
+    hr.state = { cfg: {}, role: "finance", canSeePay: true, time: {}, payroll: { status: "closed", rows, issues: [], log: [] }, employees: [], adjustments: [], visits: [], expenses: [] };
+    render(
+      <MantineProvider>
+        <Payroll />
+      </MantineProvider>
+    );
+    expect(rows.map((r) => screen.getByTestId(`pay-ins-${(r as unknown as { code: string }).code}`).textContent)).toEqual([
+      "-1,100", "Not insured", "Check setup", "Not due (joined mid-month)", "Check setup", "Not insured",
+    ]);
+    expect(screen.getByTestId("pay-total-ins").textContent).toBe("-1,100");
   });
 });

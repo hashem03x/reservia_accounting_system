@@ -706,11 +706,12 @@ test('part month from December 2026: the 31st is never an extra paid day; Februa
   close(r.basic, 10706.67);
   close(r.transport, 1466.67);
   close(r.incentive, 1466.67);
-  close(r.insEmp, 673.57);
+  // Law 148 art. 115: no insurance for a month joined after the 1st.
+  close(r.insEmp, 0);
   // Annualized by days with the 20,000 exemption (see annualizedTax.test.js).
-  close(r.tax, 2317.26);
-  close(r.net, 10642.36);
-  close(monthRow('2026-12', { hire: '2026-12-20', end: '2026-12-30' }).net, 10642.36);
+  close(r.tax, 2485.69);
+  close(r.net, 11147.49);
+  close(monthRow('2026-12', { hire: '2026-12-20', end: '2026-12-30' }).net, 11147.49);
   [
     ['2026-12', { end: '2026-12-19' }, 19], ['2026-12', { hire: '2026-12-02' }, 29], ['2026-12', { end: '2026-12-30' }, 30],
     ['2026-12', {}, 30], ['2026-12', { hire: '2026-12-31' }, 1], ['2027-02', { hire: '2027-02-15' }, 14],

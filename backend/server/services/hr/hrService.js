@@ -26,7 +26,7 @@ async function found(Model, id, label) {
 const plain = d => (d && d.toObject ? d.toObject() : d);
 
 /* ===================== employees ===================== */
-const EMP_FIELDS = ['code', 'name', 'role', 'dept', 'status', 'type', 'hire', 'end', 'city', 'mgr', 'phone', 'email', 'emg', 'emgp', 'file', 'nat', 'sin', 'sinRegDate', 'edu', 'cno', 'offerDate', 'cstart', 'cend', 'probEnd', 'paym', 'signedFile'];
+const EMP_FIELDS = ['code', 'name', 'role', 'dept', 'status', 'type', 'hire', 'end', 'city', 'mgr', 'phone', 'email', 'emg', 'emgp', 'file', 'nat', 'sin', 'sinRegDate', 'edu', 'cno', 'offerDate', 'cstart', 'cend', 'probEnd', 'paym', 'signedFile', 'insStart', 'insNote'];
 
 async function nextCode() {
   const all = await M.HrEmployee.find({}, { code: 1 }).lean();
@@ -43,7 +43,7 @@ async function cleanEmployee(body, existing) {
   });
   if (existing === null || o.name !== undefined) if (!(o.name ?? existing?.name)) throw new ApiError('Enter the employee name.', 400);
   if (existing === null || o.hire !== undefined) assertDate(o.hire ?? existing?.hire, 'Joining date');
-  ['end', 'offerDate', 'cstart', 'cend', 'probEnd', 'sinRegDate'].forEach(k => {
+  ['end', 'offerDate', 'cstart', 'cend', 'probEnd', 'sinRegDate', 'insStart'].forEach(k => {
     if (o[k]) assertDate(o[k], k);
   });
   if (o.end && (o.hire || existing?.hire) && o.end < (o.hire || existing.hire)) throw new ApiError('The leaving date is before the joining date.', 400);
@@ -89,7 +89,23 @@ async function cleanEmployee(body, existing) {
       pay[k] = n === undefined ? (k === 'insBase' ? null : 0) : n;
     }
   });
+  // Dated insured wages are pay data: kept inside the encrypted pay box.
+  if (body.insWages !== undefined) {
+    payTouched = true;
+    pay.insWages = cleanInsWages(body.insWages);
+  }
   return { o, pay, payTouched };
+}
+
+/** [{ from: 'YYYY-MM', base }] - the insured wage from a payroll month on. One entry a month. */
+function cleanInsWages(list) {
+  if (!Array.isArray(list) || list.length > 100) throw new ApiError('Insured wages are a list of month and amount.', 400);
+  const out = list.map(w => ({
+    from: C.assertMonth(w?.from, 'Insured wage month'),
+    base: num(w?.base, 'Insured wage', { min: 1, max: 10000000, optional: false }),
+  }));
+  if (new Set(out.map(w => w.from)).size !== out.length) throw new ApiError('Only one insured wage can start in the same month.', 400);
+  return out.sort((a, b) => a.from.localeCompare(b.from));
 }
 
 async function createEmployee(body, ctx) {
@@ -125,7 +141,7 @@ async function updateEmployee(id, body, ctx) {
   if (o.code && o.code !== doc.code && (await M.HrEmployee.exists({ code: o.code }))) throw new ApiError(`Employee code ${o.code} is already used.`, 409);
   const oldPay = C.payOf(before);
   const newPay = payTouched ? Object.assign({}, oldPay, pay) : oldPay;
-  const contractChanged = payTouched && C.PAY_FIELDS.some(k => (+oldPay[k] || 0) !== (+newPay[k] || 0));
+  const contractChanged = payTouched && (C.PAY_FIELDS.some(k => (+oldPay[k] || 0) !== (+newPay[k] || 0)) || JSON.stringify(oldPay.insWages || []) !== JSON.stringify(newPay.insWages || []));
   if (contractChanged || (o.cno && o.cno !== doc.cno)) {
     // One current contract; the previous terms are kept (spec section 4: "history kept").
     doc.contractHistory.push({ at: new Date(), by: ctx.user?._id, cno: doc.cno, cstart: doc.cstart, cend: doc.cend, payBox: doc.payBox });

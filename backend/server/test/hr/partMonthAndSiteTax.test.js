@@ -9,6 +9,9 @@ const assert = require('node:assert/strict');
 // From 2026-12 the tax is also annualized by the days paid (x 360 / days), less the 20,000 exemption,
 // and the result taken x days / 360 (annualizedTax.test.js). The other two methods stay selectable.
 //
+// Social insurance from 2026-12 (Law 148 art. 115): nothing for a month joined after the 1st, the full
+// month when leaving; 11% up to 16,700 in December 2026, 11.5% up to 19,300 from January 2027.
+//
 // Figures used throughout. "Fixed 37,200" = basic 29,200 + transport 4,000 + incentive 4,000, so one
 // day = 37,200 / 30 = 1,240. Its insurable wage is held at the ceiling 16,700; the employee share is
 // 11% = 1,837 for a full month. Martyrs fund = 0.05% of gross wages.
@@ -50,15 +53,21 @@ const FULL_TAX = 75837.5 / 12; // 6,319.791...
 // Full month net: 37,200 - 1,837 - 18.60 - 6,319.7917 = 29,024.6083.
 const FULL_NET = 29024.6083;
 
-// Joined 20 Dec: 11/30 = 13,640; insurance 1,837 x 11/30 = 673.5667. The annual figures equal a full
-// month's (75,837.50), so tax = 75,837.50 / 12 x 11/30 = 2,317.2569;
-// net 13,640 - 673.5667 - 6.82 - 2,317.2569 = 10,642.3564.
-const JOIN20 = { fixed: 13640, insEmp: 673.5667, tax: 2317.2569, martyrsAmt: 6.82, net: 10642.3564 };
+// From January 2027: (37,200 - 2,219.50) x 12 - 20,000 = 399,766 -> 399,760; 29,750 + 199,760 x 22.5%
+// = 74,696; / 12. Net 37,200 - 2,219.50 - 18.60 - 6,224.6667 = 28,737.2333.
+const FULL_2027 = { insEmp: 2219.5, tax: 74696 / 12, net: 28737.2333 };
+
+// Joined 20 Dec: 11/30 = 13,640; no insurance. 13,640 x 360/11 - 20,000 = 426,400; tax 74,750 + 26,400
+// x 25% = 81,350; x 11/360 = 2,485.6944; net 13,640 - 6.82 - 2,485.6944 = 11,147.4856.
+const JOIN20 = { fixed: 13640, insEmp: 0, insEr: 0, insStatus: 'notDue', tax: 2485.6944, martyrsAmt: 6.82, net: 11147.4856 };
 
 test('the dated rules: from 2026-12 only, a stored value wins, no month means the old rules', () => {
   const dated = P.DATED_DEFAULTS;
   assert.ok(Object.isFrozen(dated), 'exported and frozen');
-  assert.deepEqual(dated.map(d => [d.from, { ...d.values }]), [['2026-12', { skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays', incomeTax: { personalExemptionAnnual: 20000, limitInclusive: true } }]]);
+  assert.deepEqual(dated.map(d => [d.from, { ...d.values }]), [
+    ['2026-12', { skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays', incomeTax: { personalExemptionAnnual: 20000, limitInclusive: true }, insEmp: 11, insEr: 18.75, insMin: 2700, insMax: 16700, insPartMonth: 'statutory' }],
+    ['2027-01', { insEmp: 11.5, insEr: 19.25, insMin: 3200, insMax: 19300 }],
+  ]);
   const pick = c => [c.skipDay31, c.siteTaxable, c.perDiemTaxable];
   assert.deepEqual(pick(P.config({}, '2026-12')), [true, true, false]);
   assert.deepEqual(pick(P.config(undefined, '2027-03')), [true, true, false]);
@@ -70,7 +79,8 @@ test('the dated rules: from 2026-12 only, a stored value wins, no month means th
 
 test('full month: 100% of fixed pay in 28, 30 and 31-day months', () => {
   for (const month of ['2027-02', '2027-04', '2026-12', '2027-01']) {
-    figures(pay(month), { fixed: 37200, basic: 29200, transport: 4000, incentive: 4000, payDays: 30, partMonth: false, insEmp: 1837, tax: FULL_TAX, net: FULL_NET }, month);
+    const rates = month < '2027-01' ? { insEmp: 1837, tax: FULL_TAX, net: FULL_NET } : FULL_2027;
+    figures(pay(month), { fixed: 37200, basic: 29200, transport: 4000, incentive: 4000, payDays: 30, partMonth: false, ...rates }, month);
   }
 });
 
@@ -108,9 +118,9 @@ test('a leaver on the 19th and a joiner on the 20th add up to one full salary', 
   const inn = pay('2026-12', { hire: '2026-12-20' });
   near(out.fixed + inn.fixed, 37200, 'fixed');
   near(out.basic + inn.basic, 29200, 'basic');
-  // 1,837 x 19/30 = 1,163.4333; with 673.5667 makes 1,837.
-  near(out.insEmp, 1163.4333, 'leaver insurance');
-  near(out.insEmp + inn.insEmp, 1837, 'insurance');
+  // The leaver owes the whole month, the joiner nothing.
+  near(out.insEmp, 1837, 'leaver insurance');
+  near(inn.insEmp, 0, 'joiner insurance');
 });
 
 test('part month: present every day, and nothing recorded at all, both pay the 11 days', () => {
@@ -122,10 +132,10 @@ test('part month: present every day, and nothing recorded at all, both pay the 1
 });
 
 test('part month: one absence, and unpaid leave', () => {
-  // One day 1,240: taxable 12,400; 12,400 x 360/11 - 22,044 - 20,000 = 363,774.18 -> 363,770;
-  // tax 29,750 + 163,770 x 22.5% = 66,598.25; x 11/360 = 2,034.9465. Net 13,640 - 1,240 - 673.5667 - 6.82 - tax.
+  // One day 1,240: taxable 12,400; 12,400 x 360/11 - 20,000 = 385,818.18 -> 385,810;
+  // tax 29,750 + 185,810 x 22.5% = 71,557.25; x 11/360 = 2,186.4715. Net 13,640 - 1,240 - 6.82 - tax.
   const one = pay('2026-12', { hire: '2026-12-20' }, { days: mark('A', 22) });
-  figures(one, { fixed: 13640, absDed: 1240, tax: 2034.9465, net: 9684.6668 }, 'one absence');
+  figures(one, { fixed: 13640, absDed: 1240, tax: 2186.4715, net: 10206.7085 }, 'one absence');
   figures(pay('2026-12', { hire: '2026-12-20' }, { days: mark('U', 28, 29) }), { fixed: 13640, absDed: 2480 }, 'unpaid leave');
 });
 
@@ -211,23 +221,24 @@ test('a stored setting still decides what site pay is taxed', () => {
 
 test('part month with fixed allowances and site allowance, all three tax methods', () => {
   // The site allowance uses the full daily wage and is not prorated: 6,200 and 750.
-  // Taxable 13,640 + 6,200 = 19,840; 19,840 x 360/11 - 22,044 - 20,000 = 607,265.09 -> 607,260 (over
-  // 600,000: group B); tax 78,750 + 207,260 x 25% = 130,565; x 11/360 = 3,989.4861.
-  // Martyrs (13,640 + 6,950) x 0.05% = 10.295. Net 20,590 - 673.5667 - 10.295 - 3,989.4861 = 15,916.6522.
+  // Taxable 13,640 + 6,200 = 19,840; 19,840 x 360/11 - 20,000 = 629,309.09 -> 629,300 (over
+  // 600,000: group B); tax 78,750 + 229,300 x 25% = 136,075; x 11/360 = 4,157.8472.
+  // Martyrs (13,640 + 6,950) x 0.05% = 10.295. Net 20,590 - 10.295 - 4,157.8472 = 16,421.8578.
   const r = pay('2026-12', { hire: '2026-12-20' }, { visits: TRIP });
-  figures(r, { fixed: 13640, siteAllow: 6200, sitePd: 750, siteTaxed: 6200, tax: 3989.4861, net: 15916.6522 });
+  figures(r, { fixed: 13640, siteAllow: 6200, sitePd: 750, siteTaxed: 6200, tax: 4157.8472, net: 16421.8578 });
   near(r.taxTrace.periodTaxableEarnings, 19840, 'taxable earnings');
-  // Prorated: (19,840 - 673.5667) x 12 - 20,000 = 209,997.2 -> 209,990; 31,997.75 / 12 = 2,666.4792.
-  // Full-month equivalent: (37,200 + 6,200 - 1,837) x 12 - 20,000 = 478,756 -> 94,437.50 / 12 x 11/30 = 2,885.5903.
+  // Prorated: 19,840 x 12 - 20,000 = 218,080; 33,818 / 12 = 2,818.1667.
+  // Full-month equivalent: (37,200 + 6,200) x 12 - 20,000 = 500,800 -> 99,950 / 12 x 11/30 = 3,054.0278.
   const f = pay('2026-12', { hire: '2026-12-20' }, { visits: TRIP, cfg: { taxMethod: 'fullMonthEquivalent' } });
-  figures(f, { tax: 2885.5903, taxProrated: 2666.4792 });
+  figures(f, { tax: 3054.0278, taxProrated: 2818.1667 });
   near(f.taxTrace.recurringMonthlyBasis, 43400, 'full basis');
 });
 
 test('part month under the full-month-equivalent method', () => {
-  // 75,837.50 / 12 x 11/30 = 2,317.2569 (no variable pay, so the same as annualized by days);
-  // prorated: 155,597.2 - 20,000 = 135,597.2 -> 135,590; 16,868 / 12 = 1,405.6667.
-  figures(pay('2026-12', { hire: '2026-12-20' }, { cfg: { taxMethod: 'fullMonthEquivalent' } }), { tax: 2317.2569, taxProrated: 1405.6667, net: 10642.3564 });
+  // 81,350 / 12 x 11/30 = 2,485.6944 (no variable pay, so the same as annualized by days);
+  // prorated: 13,640 x 12 lands a hair under 163,680 in floating point, so the existing method floors
+  // 143,680 to 143,670; 18,484 / 12 = 1,540.3333.
+  figures(pay('2026-12', { hire: '2026-12-20' }, { cfg: { taxMethod: 'fullMonthEquivalent' } }), { tax: 2485.6944, taxProrated: 1540.3333, net: 11147.4856 });
 });
 
 test('the tax components add up to the taxable earnings under both methods', () => {

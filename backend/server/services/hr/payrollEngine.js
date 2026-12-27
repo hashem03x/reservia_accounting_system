@@ -13,6 +13,8 @@
 // Cairo date) - "today" matters because a blank working day only counts as unrecorded once it has
 // passed, and document/training expiry is measured from it.
 
+const SI = require('./socialInsurance');
+
 /* ---------- date helpers (same semantics as the prototype) ---------- */
 const pad = n => (n < 10 ? '0' : '') + n;
 const ymd = d => {
@@ -75,6 +77,8 @@ const DEFAULTS = Object.freeze({
   // payroll) prorates the insurance base by the employed fraction of the month; off charges the
   // full month's insurance even for a partial month.
   insProrate: true,
+  // From 2026-12 this replaces insProrate (socialInsurance.js): 'statutory' | 'prorate' | 'full'.
+  insPartMonth: 'statutory',
   // Income tax method. 'prorated' annualizes the already-prorated month; 'fullMonthEquivalent'
   // annualizes the full-month fixed base and prorates the tax; 'annualizedDays' (the rule from
   // 2026-12, see DATED_DEFAULTS) annualizes what was actually earned by the days paid. All three
@@ -218,21 +222,45 @@ const LEAVE_CODE = { 'Annual leave': 'L', 'Casual leave': 'L', 'Sick leave': 'S'
 // annualized by days paid, with the 20,000 personal exemption, and an income exactly on a group limit
 // stays in the lower group ("does not exceed 600,000" / "over 600,000"). `incomeTax` holds only the
 // nested keys a rule sets - the brackets always come from the stored or default configuration.
-const DATED_DEFAULTS = Object.freeze([
-  Object.freeze({
-    from: '2026-12',
-    values: Object.freeze({
-      skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays',
-      incomeTax: Object.freeze({ personalExemptionAnnual: 20000, limitInclusive: true }),
-    }),
+// The social insurance figures come from socialInsurance.RULES.
+const OWNER_RULES = Object.freeze({
+  '2026-12': Object.freeze({
+    skipDay31: true, siteTaxable: true, perDiemTaxable: false, taxMethod: 'annualizedDays',
+    incomeTax: Object.freeze({ personalExemptionAnnual: 20000, limitInclusive: true }),
   }),
-]);
+});
+const DATED_DEFAULTS = Object.freeze(
+  SI.RULES.map(({ from, ...insurance }) => Object.freeze({ from, values: Object.freeze({ ...OWNER_RULES[from], ...insurance }) }))
+);
 
-/** The dated-rule keys in force in `month`, nested ones as `incomeTax.name`. */
-function datedKeys(month) {
-  return DATED_DEFAULTS.filter(d => d.from <= month).flatMap(d =>
-    Object.entries(d.values).flatMap(([k, v]) => (k === 'incomeTax' ? Object.keys(v).map(n => `incomeTax.${n}`) : [k]))
+/** The dated-rule keys in force in `month` (nested ones as `incomeTax.name`), each with the month of its latest rule. */
+function datedSince(month) {
+  const since = {};
+  DATED_DEFAULTS.filter(d => d.from <= month).forEach(d =>
+    Object.entries(d.values).forEach(([k, v]) => {
+      (k === 'incomeTax' ? Object.keys(v).map(n => `incomeTax.${n}`) : [k]).forEach(key => {
+        since[key] = d.from;
+      });
+    })
   );
+  return since;
+}
+const datedKeys = month => Object.keys(datedSince(month));
+
+/**
+ * How HrSettings.chosen records that a user set a dated key: the bare key under the first rule
+ * (2026-12), `key@YYYY-MM` under a later one. A choice stands until a newer rule for that key starts.
+ */
+const choiceTag = (key, month) => {
+  const from = datedSince(month)[key];
+  return from === DATED_DEFAULTS[0].from ? key : `${key}@${from}`;
+};
+function choiceStands(chosen, key, month) {
+  const from = datedSince(month)[key];
+  return (chosen || []).some(entry => {
+    const [name, tag = DATED_DEFAULTS[0].from] = entry.split('@');
+    return name === key && tag >= from;
+  });
 }
 
 /** Settings merged over the defaults (the prototype's C()), for payroll month `month` when given; a stored value wins. */
@@ -482,14 +510,6 @@ function createEngine(data) {
     return { allow, pd, tr, ac, ml, reimb: tr + ac + ml, total: allow + pd + tr + ac + ml, gc, daily };
   }
 
-  /** The owner's insurable income: the override or total fixed wage, held to the OWNER limits only when set. */
-  function ownerInsurableIncome(x) {
-    let v = x;
-    if (typeof c.ownerInsMin === 'number' && Number.isFinite(c.ownerInsMin)) v = Math.max(c.ownerInsMin, v);
-    if (typeof c.ownerInsMax === 'number' && Number.isFinite(c.ownerInsMax)) v = Math.min(c.ownerInsMax, v);
-    return v;
-  }
-
   function calcPay(e, m) {
     const H = hols();
     const dim = daysIn(m);
@@ -575,34 +595,13 @@ function createEngine(data) {
         else addNo += x;
       } else ded += x;
     });
-    // Insurance category (HR.pdf): 'employee' (default - 11% + 18.75% between the floor and ceiling, as
-    // before), 'owner' (25% paid by the person on the insurable income, nothing by the company) or
-    // 'none'. Records saved before the category existed read it from the old "insured" tickbox.
+    // Insurance category (HR.pdf): 'employee' (default), 'owner' (paid by the person, nothing by the
+    // company) or 'none'. Records saved before the category existed read it from the old "insured"
+    // tickbox. The calculation itself is socialInsurance.js.
     const insCategory = insuranceCategoryOf(e);
     const owner = insCategory === 'owner';
-    const insBase =
-      insCategory === 'none'
-        ? 0
-        : owner
-          ? ownerInsurableIncome(+e.insBase > 0 ? +e.insBase : gross)
-          : Math.min(c.insMax, Math.max(c.insMin, +e.insBase > 0 ? +e.insBase : c.insBaseMode === 'basic' ? basic : c.insBaseMode === 'basicother' ? basic + oth : gross));
-    // HR Portal D5: insurance proration is a setting (`insProrate`, default true = today's always-
-    // prorated behavior - the November 2026 reference payroll's own 16/30 figures are this
-    // default, so turning the setting on preserves exactly what is already verified correct). An
-    // employee's own `insBase` override (above) already means "use the rule" when left blank -
-    // this setting only affects whether the computed/overridden base is itself prorated by `f`.
-    const insF = c.insProrate === false ? 1 : f;
-    const insEmp = insCategory === 'employee' ? ((insBase * c.insEmp) / 100) * insF : 0;
-    const insEr = insCategory === 'employee' ? ((insBase * c.insEr) / 100) * insF : 0;
-    // Owner rate: this employee's own override when set, else the global HrSettings.ownerInsRate -
-    // this is the one hook that lets a single owner (e.g. Ahmed A. Fattah at 21%) sit at a different
-    // rate from every other 'owner'-category employee (who stay on the global default) without any
-    // employee name ever appearing in this calculation.
-    const ownerRate = owner ? (typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : c.ownerInsRate || 0) : 0;
-    // Owner: per month, prorated for a partial month (HR.pdf item 3), paid entirely by the person.
-    const insOwner = owner ? ((insBase * ownerRate) / 100) * f : 0;
-    // What reduces the salary-tax base: the employee share, or the owner's insurance when deductible.
-    const insTaxDeduction = owner ? (c.ownerInsTaxDeductible === false ? 0 : insOwner) : insEmp;
+    const ins = SI.insuranceFor(e, m, c, { category: insCategory, gross, basic, other: oth, f, payDays });
+    const { insBase, insEmp, insEr, insOwner, ownerInsRate, insTaxDeduction, insEmpFullMonth, insStatus, insNotDue, insWageSource } = ins;
     // Martyrs and Veterans of War Fund: `martyrsFundPct` (default 0.05%) of the gross wages of the
     // month - fixed pay (already prorated), overtime, commission, site allowances and additions,
     // before any deduction. Every employee, insured or not. Travel reimbursements are refunds of
@@ -627,7 +626,6 @@ function createEngine(data) {
     const taxProratedDetail = taxAnnualDetail(annualTaxableProrated);
     const taxProrated = taxProratedDetail.total / 12;
     const fullBasis = gross - absDed - lateDed + otPay + comm + addTx + siteTaxed + reimbTaxed;
-    const insEmpFullMonth = insCategory === 'employee' ? (insBase * c.insEmp) / 100 : owner && c.ownerInsTaxDeductible !== false ? (insBase * ownerRate) / 100 : 0;
     const annualTaxableFullMonth = Math.max(0, (fullBasis - insEmpFullMonth) * 12);
     const taxFullMonthEquivalentDetail = taxAnnualDetail(annualTaxableFullMonth);
     const taxFullMonthEquivalent = (taxFullMonthEquivalentDetail.total / 12) * f;
@@ -665,7 +663,7 @@ function createEngine(data) {
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
       payDays, partMonth, siteAllow, sitePd, siteTaxed,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerRate : null, martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, taxAnnualizedDays, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerInsRate : null, insStatus, insNotDue, insWageSource, insNote: insStatus === 'notInsured' ? String(e.insNote).trim() : '', martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, taxAnnualizedDays, net, earn,
       // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
       // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
       // methods that are not applied, so they can always be inspected side by side.
@@ -830,7 +828,7 @@ function insuranceCategoryOf(e) {
 
 module.exports = {
   INS_CATEGORIES, insuranceCategoryOf,
-  createEngine, config, datedKeys, DEFAULTS, DATED_DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
+  createEngine, config, datedKeys, choiceTag, choiceStands, DEFAULTS, DATED_DEFAULTS, DOCS, DEPTS, EMP_STATUS, EMP_TYPE, PAY_METHODS, STAGES, ATT_CODES, PURPOSES, VISIT_STATUS, ASSET_TYPES,
   EXPENSE_TYPES, CERT_KINDS, LEAVE_TYPES, OT_KINDS, FORM_STATUS, LEAVE_CODE,
   pad, ymd, r1, r2, fmt, daysIn, mLabel, mAdd, dAdd, diffDays, addMonthsTo, mins,
   cascadeTax, roundAnnualIncome, selectIncomeGroup, incomeTaxDetail,

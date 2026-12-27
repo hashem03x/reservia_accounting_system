@@ -60,6 +60,8 @@ const employeeSchema = new Schema(
     // 'employee' (default) | 'owner' (second category, Law 148 art. 2 - 25% paid by the person) | 'none'.
     // Absent on records saved before it existed: read from `insured` (payrollEngine.insuranceCategoryOf).
     insCategory: { type: String, enum: ['employee', 'owner', 'none'], default: undefined },
+    insStart: String, // YYYY-MM-DD, insurance start date; blank = the joining date
+    insNote: String, // why someone with category 'none' is not insured
     // Per-employee owner-insurance rate override (0-100), e.g. a specific owner's agreed rate that
     // differs from the global HrSettings.ownerInsRate every other 'owner'-category employee uses.
     // Unset (null/undefined) = use the global rate. Only meaningful when insCategory === 'owner'.
@@ -67,7 +69,7 @@ const employeeSchema = new Schema(
     // Salary-tax personal exemption eligibility; absent = 'standard'. 'disability' raises it, 'none' removes it.
     taxExemption: { type: String, enum: ['standard', 'disability', 'none'], default: undefined },
     signedFile: String,
-    payBox: { type: String, default: null }, // encrypted { basic, transport, incentive, commission, other, insBase }
+    payBox: { type: String, default: null }, // encrypted { basic, transport, incentive, commission, other, insBase, insWages: [{ from, base }] }
     contractHistory: [{ at: Date, by: ref('User'), cno: String, cstart: String, cend: String, payBox: String, _id: false }],
     docs: { type: Map, of: docEntry, default: {} },
     exit: { last: String, reason: String, steps: { type: Map, of: Boolean, default: {} } },
@@ -259,7 +261,7 @@ const candidateSchema = new Schema(
 
 // Settings (spec section 5): versioned - a change keeps the old values with the month they applied
 // from, so a reopened month recalculates with the rates of its own time.
-// `chosen`: dated-rule keys a user set themselves (hrCore.dropUnchosen).
+// `chosen`: dated-rule keys a user set themselves (payrollEngine.choiceTag / choiceStands).
 const settingsSchema = new Schema({ effectiveMonth: { type: String, required: true }, values: { type: Schema.Types.Mixed, default: {} }, chosen: { type: [String], default: [] }, note: String, by: ref('User'), byName: String }, { timestamps: true, minimize: false });
 settingsSchema.index({ effectiveMonth: 1, createdAt: 1 });
 

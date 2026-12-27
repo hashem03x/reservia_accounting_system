@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import usePrivateRequest from "@/hooks/usePrivateRequest";
-import { fmt, mLabel, useHr } from "./hr-context";
+import { fmt, insWord, InsStatus, mLabel, useHr } from "./hr-context";
 import { Empty, Panel, Top } from "./ui";
 
 // Employee payroll report (1 Dec 2026): every employee's payroll month by month - what each run paid
@@ -9,7 +9,7 @@ import { Empty, Panel, Top } from "./ui";
 // locked register (exactly what was paid); open months appear only when asked for, as the live
 // calculation. Backend: services/hr/hrEmployeeReportService.js (pay roles only; CSV for MD and HR).
 
-type Figures = { fixed: number; otPay: number; comm: number; site: number; reimb: number; additions: number; deductions: number; insEmp: number; insOwner?: number; martyrsAmt: number; tax: number; net: number; insEr: number; cost: number };
+type Figures = { fixed: number; otPay: number; comm: number; site: number; reimb: number; additions: number; deductions: number; insEmp: number; insOwner?: number; insStatus?: InsStatus | ""; insNotDue?: string; martyrsAmt: number; tax: number; net: number; insEr: number; cost: number };
 type MonthLine = Figures & { month: string; status: string; frozen: boolean; daysPresent: number; unpaidDays: number; otHours: number };
 type EmployeeRow = { id: string; code: string; name: string; dept: string; role: string; status: string; months: MonthLine[]; totals: Figures; monthsPaid: number; averageNet: number };
 type Report = { from: string; to: string; includeOpen: boolean; months: { month: string; status: string; frozen: boolean }[]; departments: string[]; employees: EmployeeRow[]; totals: Figures };
@@ -226,7 +226,7 @@ export function EmployeeReport() {
                                     <td className="num">{fmt(l.reimb)}</td>
                                     <td className="num">{fmt(l.additions)}</td>
                                     <td className="num">{fmt(l.deductions)}</td>
-                                    <td className="num">{fmt(l.insEmp + (l.insOwner || 0))}</td>
+                                    <td className="num">{insWord(l) ? <span className="sub">{translate(...insWord(l)!)}</span> : fmt(l.insEmp + (l.insOwner || 0))}</td>
                                     <td className="num">{fmt(l.martyrsAmt)}</td>
                                     <td className="num">{fmt(l.tax)}</td>
                                     <td className="num">

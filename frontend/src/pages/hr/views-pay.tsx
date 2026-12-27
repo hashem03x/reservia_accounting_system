@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
-import { canEdit, daysIn, fmt, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
+import { canEdit, daysIn, fmt, insWord, minus, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
 import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, Sel, TaxBreakdownTable, Top, useFormVals, useModal } from "./ui";
 import { GlMappingPanel } from "./gl-mapping";
 import { accountText, categoryText, useGlMapping } from "./gl-mapping-data";
@@ -214,8 +214,12 @@ export function Payroll() {
                 <td className="num">{r.site ? fmt(r.site) : ""}</td>
                 <td className="num">{r.reimb ? fmt(r.reimb) : ""}</td>
                 <td className="num">{r.addTx + r.addNo - r.ded ? fmt(r.addTx + r.addNo - r.ded) : ""}</td>
-                <td className="num">
-                  -{fmt(r.insEmp + (r.insOwner || 0))}
+                <td className="num" data-testid={`pay-ins-${r.code}`}>
+                  {insWord(r) ? (
+                    <span className={r.insStatus === "review" || r.insStatus === "misconfigured" ? "warnline" : "sub"}>{translate(...insWord(r)!)}</span>
+                  ) : (
+                    minus(r.insEmp + (r.insOwner || 0))
+                  )}
                   {r.insCategory === "owner" && <span className="sub"> {translate("owner", "مالك")}</span>}
                 </td>
                 <td className="num">-{fmt(r.tax)}</td>
@@ -242,7 +246,7 @@ export function Payroll() {
               <td className="num">{fmt(sum(rows, (r) => r.site))}</td>
               <td className="num">{fmt(sum(rows, (r) => r.reimb))}</td>
               <td className="num">{fmt(sum(rows, (r) => r.addTx + r.addNo - r.ded))}</td>
-              <td className="num">-{fmt(sum(rows, (r) => r.insEmp + (r.insOwner || 0)))}</td>
+              <td className="num" data-testid="pay-total-ins">{minus(sum(rows, (r) => r.insEmp + (r.insOwner || 0)))}</td>
               <td className="num">-{fmt(sum(rows, (r) => r.tax))}</td>
               <td className="num">
                 <b data-testid="pay-total-net">{fmt(sum(rows, (r) => r.net))}</b>
@@ -350,11 +354,11 @@ export function PayDrawer({ id }: { id: string }) {
           {r.absDed ? L(`Absence: ${r.unpaidDays} day${r.unpaidDays > 1 ? "s" : ""} unpaid`, `-${fmt(r.absDed)}`) : null}
           {r.lateDed ? L(`Late arrival: ${r.t.late} min (after the free grace arrivals)`, `-${fmt(r.lateDed)}`) : null}
           {ad.filter((a) => a.type !== "add").map((a) => L(a.label, `-${fmt(a.amount)}`))}
-          {r.insCategory === "owner"
+          {insWord(r)
+            ? L("Social insurance, employee share", `${insWord(r)![0]}${r.insNote ? `: ${r.insNote}` : ""}`)
+            : r.insCategory === "owner"
             ? L(`Owner insurance ${r.ownerInsRate ?? c.ownerInsRate}% on ${fmt(r.insBase)}`, `-${fmt(r.insOwner || 0)}`)
-            : r.insCategory === "none"
-              ? null
-              : L(`Social insurance, employee ${c.insEmp}% on ${fmt(r.insBase)}`, `-${fmt(r.insEmp)}`)}
+            : L(`Social insurance, employee ${c.insEmp}% on ${fmt(r.insBase)}`, `-${fmt(r.insEmp)}`)}
           {r.martyrsAmt ? L(`Martyrs and Veterans of War Fund, ${c.martyrsFundPct}% on ${fmt(r.martyrsBase ?? 0)}`, `-${fmt(r.martyrsAmt)}`) : null}
           {L("Income tax", `-${fmt(r.tax)}`)}
           {L("Net payout", fmt(r.net), "net")}

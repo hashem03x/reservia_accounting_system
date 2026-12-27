@@ -21,7 +21,7 @@ export type Employee = {
   _id: string; code: string; name: string; role: string; dept: string; status: string; type: string; hire: string; end: string; city: string; mgr: string;
   mgrId: string | null; user: string | null; phone?: string; email?: string; emg?: string; emgp?: string; file?: string; nat?: string; sin?: string; edu?: string;
   cno?: string; offerDate?: string; cstart?: string; cend?: string; probEnd?: string; paym?: string; insured: boolean; insCategory?: "employee" | "owner" | "none";
-  docs?: Record<string, { st: string; date?: string; exp?: string; loc?: string }>; exit?: { last?: string; reason?: string; steps?: Record<string, boolean> } | null; example?: boolean;
+  docs?: Record<string, { st: string; date?: string; exp?: string; loc?: string }>; insStart?: string; insNote?: string; insWages?: { from: string; base: number }[]; exit?: { last?: string; reason?: string; steps?: Record<string, boolean> } | null; example?: boolean;
   basic?: number; transport?: number; incentive?: number; commission?: number; other?: number; insBase?: number; ownerInsRateOverride?: number | null; taxExemption?: "standard" | "disability" | "none";
 };
 export type PayRow = {
@@ -37,7 +37,24 @@ export type PayRow = {
   // Optional: rows frozen before payroll 2026-12 do not have them.
   taxAnnualizedDays?: number; taxAnnualizedDaysDetail?: TaxDetail;
   payDays?: number; partMonth?: boolean; siteAllow?: number; sitePd?: number; siteTaxed?: number;
+  insStatus?: InsStatus; insNotDue?: "" | "joined" | "start"; insWageSource?: "dated" | "override" | "rule"; insNote?: string;
 };
+export type InsStatus = "due" | "owner" | "notInsured" | "review" | "notDue" | "misconfigured";
+
+/**
+ * The words (en, ar) shown instead of a zero insurance amount, or null when the amount itself is shown.
+ * Mirrors insWord in the server's socialInsurance.js; a row frozen without a status reads its category.
+ */
+export function insWord(r: { insEmp?: number; insOwner?: number; insStatus?: InsStatus | ""; insNotDue?: string; insCategory?: string }): [string, string] | null {
+  if (r.insEmp || r.insOwner) return null;
+  const status = r.insStatus || (r.insCategory === "none" ? "notInsured" : "");
+  if (status === "notInsured") return ["Not insured", "غير مؤمَّن عليه"];
+  if (status === "review" || status === "misconfigured") return ["Check setup", "راجع الإعداد"];
+  if (status === "notDue") return r.insNotDue === "start" ? ["Not due (insurance not started)", "غير مستحق (لم يبدأ التأمين)"] : ["Not due (joined mid-month)", "غير مستحق (التحاق أثناء الشهر)"];
+  return null;
+}
+/** A deduction as printed: never "-0". */
+export const minus = (n: number) => (Math.round(n || 0) ? `-${fmt(n)}` : "0");
 export type TaxComponents = { fixed: number; absence: number; late: number; overtime: number; commission: number; additions: number; site: number; reimbursements: number };
 export type TaxBracketLine = { from: number; to: number | null; rate: number; taxableAmount: number; tax: number };
 export type TaxDetail = {
@@ -74,7 +91,7 @@ export type Cfg = Record<string, unknown> & {
   siteTaxable: boolean; sickPaid: boolean; insBaseMode: string; commPro: boolean; reimbTaxable: boolean;
   skipDay31?: boolean; perDiemTaxable?: boolean;
   // HR Portal D4/D5/D6.
-  insProrate: boolean; taxMethod: "prorated" | "fullMonthEquivalent" | "annualizedDays"; martyrsFundPct: number;
+  insProrate: boolean; insPartMonth?: "statutory" | "prorate" | "full"; taxMethod: "prorated" | "fullMonthEquivalent" | "annualizedDays"; martyrsFundPct: number;
   hrName: string; mdName: string; erpName: string; erpUrl: string; erpCo: string; erpAuto: boolean; gl: Record<string, { account: string | null; category: string | null; legacy?: string } | string | null>; holidays: string; cities: { n: string; z: string }[]; req: { n: string; m: number; d: string }[];
 };
 export type HrState = {

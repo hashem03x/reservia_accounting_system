@@ -6,6 +6,7 @@
 const ApiError = require('../../utils/apiError');
 const M = require('../../models/hr/hrModels');
 const P = require('./payrollEngine');
+const SI = require('./socialInsurance');
 const crypto = require('./hrCrypto');
 
 const PAY_ROLES = ['md', 'hr', 'finance']; // spec section 2: pay fields go only to MD, HR and Finance
@@ -82,12 +83,12 @@ async function audit(ctx, table, rowId, action, before, after, note) {
 /* ---------- settings (spec section 5, versioned) ---------- */
 /**
  * A dated rule (P.DATED_DEFAULTS) beats a stored value of the same key unless a user chose that value
- * for a month the rule already covers (HrSettings.chosen). Every version copies the earlier values,
- * so without this a value saved before the rule existed would silently block it.
+ * under that rule (HrSettings.chosen, P.choiceStands). Every version copies the earlier values, so
+ * without this a value saved before a rule existed would silently block it.
  */
 function dropUnchosen(values, month, chosen) {
   P.datedKeys(month)
-    .filter(key => !(chosen || []).includes(key))
+    .filter(key => !P.choiceStands(chosen, key, month))
     .forEach(key => {
       const [top, nested] = key.split('.');
       if (!nested) delete values[top];
@@ -129,6 +130,7 @@ function validateSettings(patch) {
       out[k] = String(v ?? '').slice(0, 4000);
       if (k === 'shiftStart' && !TIME_RE.test(out[k])) throw new ApiError('Shift start must be HH:MM.', 400);
       if (k === 'otBase' && !['gross', 'basic'].includes(out[k])) throw new ApiError('Overtime base must be gross or basic.', 400);
+      if (k === 'insPartMonth' && !SI.PART_MONTH.includes(out[k])) throw new ApiError('Insurance for a part month is statutory, prorate or full.', 400);
       if (k === 'insBaseMode' && !['all', 'basicother', 'basic'].includes(out[k])) throw new ApiError('Insurable wage base is all, basicother or basic.', 400);
       if (k === 'taxMethod' && !['prorated', 'fullMonthEquivalent', 'annualizedDays'].includes(out[k])) throw new ApiError('Income tax method is prorated, fullMonthEquivalent or annualizedDays.', 400);
       if (k === 'erpUrl' && out[k] && !/^https:\/\//.test(out[k])) throw new ApiError('The ERP endpoint must start with https://', 400);
@@ -213,6 +215,23 @@ function validateSettings(patch) {
   return out;
 }
 
+const INS_FIGURES = { insEmp: 'Employee insurance rate', insEr: 'Employer insurance rate', insMin: 'Minimum insured wage', insMax: 'Maximum insured wage' };
+/**
+ * A zero rate or limit, or a minimum above the maximum, silently switches insurance off. Only figures
+ * this save changes are checked, so a value already stored does not block saving other settings.
+ */
+function assertInsuranceValues(clean, resolved) {
+  const changed = Object.keys(INS_FIGURES).filter(k => clean[k] !== undefined && clean[k] !== resolved[k]);
+  changed.forEach(k => {
+    if (!(clean[k] > 0)) throw new ApiError(`${INS_FIGURES[k]} must be more than 0. To leave someone out of insurance, set their insurance category to None.`, 400);
+  });
+  const min = clean.insMin ?? resolved.insMin;
+  const max = clean.insMax ?? resolved.insMax;
+  if (changed.some(k => k === 'insMin' || k === 'insMax') && min > max) {
+    throw new ApiError(`Minimum insured wage (${min}) cannot be above the maximum (${max}).`, 400);
+  }
+}
+
 async function saveSettings(patch, effectiveMonth, ctx, note) {
   const keys = Object.keys(patch || {});
   if (!keys.length) throw new ApiError('Nothing to change.', 400);
@@ -243,10 +262,11 @@ async function saveSettings(patch, effectiveMonth, ctx, note) {
   }
   // Dated-rule keys this save really changes, for a month their rule covers, are the user's choice.
   const resolved = P.config(cur.values, effectiveMonth);
+  assertInsuranceValues(clean, resolved);
   const chosen = new Set(prev?.chosen || []);
   P.datedKeys(effectiveMonth).forEach(key => {
     const next = settingAt(clean, key);
-    if (next !== undefined && next !== settingAt(resolved, key)) chosen.add(key);
+    if (next !== undefined && next !== settingAt(resolved, key)) chosen.add(P.choiceTag(key, effectiveMonth));
   });
   const values = Object.assign(base, clean);
   const doc = await M.HrSettings.create({ effectiveMonth, values, chosen: [...chosen], note: str(note), by: ctx.user?._id, byName: userName(ctx.user) });
@@ -342,6 +362,7 @@ function engineEmployee(e) {
     // payrollEngine's `typeof e.ownerInsRateOverride === 'number'` check can tell "no override" from "0%".
     ownerInsRateOverride: typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null,
     taxExemption: e.taxExemption || 'standard',
+    insStart: e.insStart || '', insNote: e.insNote || '', insWages: pay.insWages || [],
   };
   PAY_FIELDS.forEach(k => {
     o[k] = +pay[k] || 0;
@@ -354,7 +375,7 @@ function shapeEmployee(e, role) {
   const o = {
     _id: String(e._id), code: e.code, name: e.name, role: e.role, dept: e.dept, status: e.status, type: e.type, hire: e.hire, end: e.end || '',
     city: e.city, mgr: e.mgr, mgrId: e.mgrId ? String(e.mgrId) : null, user: e.user ? String(e.user) : null, phone: e.phone, email: e.email,
-    emg: e.emg, emgp: e.emgp, file: e.file, nat: e.nat, sin: e.sin, sinRegDate: e.sinRegDate, edu: e.edu, cno: e.cno, offerDate: e.offerDate, cstart: e.cstart,
+    emg: e.emg, emgp: e.emgp, file: e.file, nat: e.nat, sin: e.sin, sinRegDate: e.sinRegDate, insStart: e.insStart || '', insNote: e.insNote || '', edu: e.edu, cno: e.cno, offerDate: e.offerDate, cstart: e.cstart,
     cend: e.cend, probEnd: e.probEnd, paym: e.paym, insured: e.insured !== false, insCategory: P.insuranceCategoryOf(e), docs: docsObj(e.docs),
     exit: e.exit ? { last: e.exit.last, reason: e.exit.reason, steps: docsObj(e.exit.steps) } : null, example: !!e.example,
   };
@@ -363,6 +384,8 @@ function shapeEmployee(e, role) {
     delete o.docs;
     delete o.sin;
     delete o.sinRegDate;
+    delete o.insStart;
+    delete o.insNote;
     delete o.paym;
   }
   if (canSeePay(role)) {
@@ -370,6 +393,7 @@ function shapeEmployee(e, role) {
     PAY_FIELDS.forEach(k => {
       o[k] = +pay[k] || 0;
     });
+    o.insWages = pay.insWages || [];
     o.ownerInsRateOverride = typeof e.ownerInsRateOverride === 'number' ? e.ownerInsRateOverride : null;
     o.taxExemption = e.taxExemption || 'standard';
   }

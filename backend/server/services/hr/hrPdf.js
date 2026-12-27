@@ -11,6 +11,7 @@
 const path = require('path');
 const PDFDocument = require('pdfkit');
 const P = require('./payrollEngine');
+const { insWord } = require('./socialInsurance');
 
 const LOGO = path.join(__dirname, '..', '..', 'assets', 'reservia-logo-full.png');
 const NAVY = '#0E3346';
@@ -163,7 +164,10 @@ function slipRows(r, m, cfg, extras) {
   if (r.absDed) D(`Absence: ${r.unpaidDays} unpaid day${r.unpaidDays > 1 ? 's' : ''}`, r.absDed);
   if (r.lateDed) D(`Late arrival: ${r.t.late} minutes`, r.lateDed);
   (extras.adjustments || []).filter(a => a.type !== 'add').forEach(a => D(a.label, a.amount));
-  if (r.insCategory === 'owner') D(`Owner insurance ${r.ownerInsRate ?? cfg.ownerInsRate}% on ${fmt(r.insBase)}`, r.insOwner);
+  // A zero is never printed for insurance: a word says why (not part of the totals).
+  const insNone = insWord(r);
+  if (insNone) R.push(['Social insurance, employee share', r.insNote ? `${insNone}: ${r.insNote}` : insNone]);
+  else if (r.insCategory === 'owner') D(`Owner insurance ${r.ownerInsRate ?? cfg.ownerInsRate}% on ${fmt(r.insBase)}`, r.insOwner);
   else if (r.insCategory !== 'none') D(`Social insurance, employee share ${cfg.insEmp}% on ${fmt(r.insBase)}`, r.insEmp);
   // Martyrs and Veterans of War Fund - martyrsFundPct of the gross wages (0.05% by default).
   if (r.martyrsAmt) D(`Martyrs and Veterans of War Fund, ${cfg.martyrsFundPct}% on ${fmt(r.martyrsBase)}`, r.martyrsAmt);
@@ -282,6 +286,9 @@ function payslip(r, m, { cfg, status, emp = {}, extras = {} }) {
 }
 
 /* ---------- register ---------- */
+const insCell = r => -W((r.insEmp || 0) + (r.insOwner || 0)) || 0;
+// The narrow column takes a short form of the word.
+const REG_INS = { 'Not insured': 'None', 'Check setup': 'Check', 'Not due (joined mid-month)': 'Not due', 'Not due (insurance not started)': 'Not due' };
 const REG_COLS = [
   ['Code', 52, r => r.code],
   ['Name', 118, r => r.name],
@@ -294,7 +301,7 @@ const REG_COLS = [
   ['Adj.', 46, r => W(r.addTx + r.addNo - r.ded), 1],
   ['Absence', 52, r => -W(r.absDed + r.lateDed), 1],
   // Employee share, or the owner's own insurance for an owner (HR.pdf) - never labelled employee insurance.
-  ['Ins.', 46, r => -W((r.insEmp || 0) + (r.insOwner || 0)) + (r.insCategory === 'owner' ? ' (O)' : ''), 1],
+  ['Ins.', 46, r => REG_INS[insWord(r)] || (r.insCategory === 'owner' ? `${insCell(r).toLocaleString('en-US')} (O)` : insCell(r)), 1, r => insCell(r)],
   ['Tax', 46, r => -W(r.tax), 1],
   ['Net', 58, r => W(r.net), 1],
   ['Er. ins.', 50, r => W(r.insEr), 1],
@@ -303,7 +310,8 @@ const REG_COLS = [
 /** Register lines as displayed (whole EGP) and totals as the sums of the displayed lines. */
 function registerTable(rows) {
   const lines = rows.map(r => REG_COLS.map(c => c[2](r)));
-  const totals = REG_COLS.map((c, i) => (c[3] ? lines.reduce((a, l) => a + l[i], 0) : i === 0 ? 'Total' : ''));
+  // A column whose cell can be text gives the amount to add as its fifth entry.
+  const totals = REG_COLS.map((c, i) => (c[3] ? lines.reduce((a, l, n) => a + (c[4] ? c[4](rows[n]) : l[i]), 0) : i === 0 ? 'Total' : ''));
   return { lines, totals };
 }
 

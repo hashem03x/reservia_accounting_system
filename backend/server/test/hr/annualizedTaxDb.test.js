@@ -52,10 +52,10 @@ const rulesOf = async month => {
   return [c.taxMethod, c.incomeTax.personalExemptionAnnual || 0, c.incomeTax.limitInclusive === true, c.siteTaxable];
 };
 
-// Joined 20 Dec: 13,640 and insurance 673.5667 in 11 days -> 446,400 - 22,044 - 20,000 = 404,356 ->
-// 404,350; tax 74,750 + 4,350 x 25% = 75,837.50; / 12 x 11/30 = 2,317.2569.
-const JOIN = { tax: 2317.2569, net: 10642.3564 };
-// Full month: the same annual figures, a whole month: 75,837.50 / 12.
+// Joined 20 Dec: 13,640 in 11 days, no insurance (art. 115) -> 446,400 - 20,000 = 426,400; tax 74,750 +
+// 26,400 x 25% = 81,350; / 12 x 11/30 = 2,485.6944.
+const JOIN = { tax: 2485.6944, net: 11147.4856 };
+// Full month: (37,200 - 1,837) x 12 - 20,000 -> 404,350: 75,837.50 / 12.
 const STAY = { tax: 6319.7917, net: 29024.6083 };
 
 test('month view, register, payslip and the closed rows all carry the same figures', async () => {
@@ -68,14 +68,14 @@ test('month view, register, payslip and the closed rows all carry the same figur
   near(preview['EMP-02'].tax, STAY.tax, 'full month tax');
   near(preview['EMP-02'].net, STAY.net, 'full month net');
   const t = preview['EMP-01'].taxTrace;
-  assert.deepEqual([t.method, t.workedDays, t.annualGross, t.annualInsurance, t.roundedAnnualIncome], ['annualizedDays', 11, 446400, 22044, 404350]);
+  assert.deepEqual([t.method, t.workedDays, t.annualGross, t.annualInsurance, t.roundedAnnualIncome], ['annualizedDays', 11, 446400, 0, 426400]);
 
   const [head, ...lines] = await pay.registerCsv('2026-12', ctx);
   near(lines.find(l => l[0] === 'EMP-01')[head.indexOf('Income tax')], JOIN.tax, 'register tax');
   assert.ok(isPdf((await pay.registerPdf('2026-12', ctx)).buffer));
   assert.ok(isPdf((await pay.payslipPdf('2026-12', String(join._id), ctx)).buffer));
   const steps = Object.fromEntries(hrPdf.taxStepRows(t).map(r => [r[0], r[1]]));
-  assert.deepEqual([steps['Days paid (of 30)'], steps['Annual gross'], steps['Personal exemption'], steps['Income tax for the period']], ['11', '446,400.00', '20,000.00', '2,317.26']);
+  assert.deepEqual([steps['Days paid (of 30)'], steps['Annual gross'], steps['Personal exemption'], steps['Income tax for the period']], ['11', '446,400.00', '20,000.00', '2,485.69']);
 
   await pay.submit('2026-12', { override: true, note: 'test data, blank days' }, ctx);
   await pay.approve('2026-12', { note: 'one person in the test' }, ctx);
@@ -118,16 +118,16 @@ test('a choice made after the rule wins, is carried forward, and can be changed 
   await oldVersion('2026-10');
   await C.saveSettings({ taxMethod: 'prorated' }, '2026-12', ctx);
   assert.deepEqual(await rulesOf('2026-12'), ['prorated', 20000, true, true]);
-  // (13,640 - 673.5667) x 12 = 155,597.2 - 20,000 -> 135,590; 16,868 / 12.
-  near((await rowsOf('2026-12'))['EMP-01'].tax, 1405.6667, 'prorated by choice');
+  // 13,640 x 12 - 20,000 = 143,680, a hair under it in floating point -> 143,670; 18,484 / 12.
+  near((await rowsOf('2026-12'))['EMP-01'].tax, 1540.3333, 'prorated by choice');
 
   await C.saveSettings({ grace: 20 }, '2027-01', ctx);
   assert.equal((await rulesOf('2027-02'))[0], 'prorated', 'carried');
 
   await C.saveSettings({ taxMethod: 'annualizedDays', incomeTax: { ...P.config({}, '2026-12').incomeTax, personalExemptionAnnual: 0 } }, '2026-12', ctx);
   assert.deepEqual(await rulesOf('2026-12'), ['annualizedDays', 0, true, true]);
-  // 424,350 with no exemption: 80,837.50 / 12 x 11/30.
-  near((await rowsOf('2026-12'))['EMP-01'].tax, 2470.0347, 'exemption off by choice');
+  // 446,400 with no exemption: 86,350 / 12 x 11/30.
+  near((await rowsOf('2026-12'))['EMP-01'].tax, 2638.4722, 'exemption off by choice');
 
   // A bracket edit that does not mention the dated keys keeps the chosen exemption.
   const { personalExemptionAnnual, limitInclusive, ...brackets } = P.config({}, '2026-12').incomeTax;
@@ -151,8 +151,8 @@ test('exemption eligibility is stored on the employee, shown to pay roles only, 
   await hrService.updateEmployee(String(stay._id), { taxExemption: 'none' }, ctx);
   const by = await rowsOf('2026-12');
   assert.equal(by['EMP-01'].taxTrace.personalExemptionApplied, 30000);
-  // 424,356 - 30,000 -> 394,350: 29,750 + 194,350 x 22.5% = 73,478.75 / 12 x 11/30.
-  near(by['EMP-01'].tax, 2245.1840, 'disability');
+  // 446,400 - 30,000 = 416,400: 74,750 + 16,400 x 25% = 78,850 / 12 x 11/30.
+  near(by['EMP-01'].tax, 2409.3056, 'disability');
   // 424,350: 80,837.50 / 12.
   near(by['EMP-02'].tax, 6736.4583, 'none');
   const doc = await M.HrEmployee.findById(join._id).lean();
