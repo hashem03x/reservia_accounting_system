@@ -14,7 +14,7 @@ const { findOrCreateCustomer } = require('../customer/sharedCustomerService');
 const { getNextProjectNumber } = require('../project/projectNumberService');
 const { resolveCategorySector } = require('../project/sectorService');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
-const { lineStatus, STATUS } = require('../../utils/commercial/boqLineRules');
+const { lineStatus, STATUS, inBase } = require('../../utils/commercial/boqLineRules');
 const pricingConfigService = require('../commercial/pricingConfigService');
 const { systemTypeOfCategory } = require('../../utils/commercial/constants');
 
@@ -111,8 +111,10 @@ async function buildAverageCostLines(revision, config, session) {
 
   // Raw Materials: every BOQ line that isn't Installation/Transportation (those map to their own
   // named accounts below) - the equipment/materials cost of the BOQ.
+  // Optional and excluded lines were not sold: nothing of theirs reaches the ERP.
+  const sold = (revision.boqLines || []).filter(inBase);
   let rawMaterialsTotal = 0;
-  for (const l of revision.boqLines || []) {
+  for (const l of sold) {
     const hit = BOQ_GROUP_TO_ACCOUNT_NAME.find(([rx]) => rx.test(l.component));
     if (hit) continue; // handled below by exact name
     rawMaterialsTotal += netLineTotal(l) || 0;
@@ -120,7 +122,7 @@ async function buildAverageCostLines(revision, config, session) {
   await add('Raw Materials', rawMaterialsTotal);
 
   for (const [rx, accountName] of BOQ_GROUP_TO_ACCOUNT_NAME) {
-    const total = (revision.boqLines || []).filter(l => rx.test(l.component)).reduce((s, l) => s + (netLineTotal(l) || 0), 0);
+    const total = sold.filter(l => rx.test(l.component)).reduce((s, l) => s + (netLineTotal(l) || 0), 0);
     // eslint-disable-next-line no-await-in-loop
     await add(accountName, total);
   }
@@ -158,9 +160,10 @@ async function buildErpBoqLines(boqLines, session) {
   const warnings = [];
   const byProduct = new Map();
 
-  const context = await loadMatchingContext(boqLines, session);
+  const sold = (boqLines || []).filter(inBase);
+  const context = await loadMatchingContext(sold, session);
 
-  for (const l of boqLines || []) {
+  for (const l of sold) {
     const lineTotal = netLineTotal(l);
     if (!(lineTotal > 0) || !(l.qty > 0)) continue; // by-client, unpriced and zero-qty lines have nothing to compare
 
@@ -194,10 +197,10 @@ async function buildErpBoqLines(boqLines, session) {
   return { lines, warnings };
 }
 
-/** C-07: every BOQ line of the Won revision. Quantity 0 is not supplied; a by-client line is recorded at zero cost. */
+/** C-07: every included BOQ line of the Won revision. Quantity 0 is not supplied; a by-client line is recorded at zero cost. */
 function buildDealBoqLines(boqLines) {
   return (boqLines || [])
-    .filter(l => lineStatus(l) !== STATUS.NOT_SUPPLIED)
+    .filter(l => inBase(l) && lineStatus(l) !== STATUS.NOT_SUPPLIED)
     .map(l => ({
       component: l.component,
       description: l.customerDescription || l.description || null,

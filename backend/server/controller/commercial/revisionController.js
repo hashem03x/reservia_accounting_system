@@ -336,6 +336,10 @@ exports.setWarningReason = asyncHandler(async (req, res) => {
   const revision = await revisionService.setWarningReason(req.params.id, req.params.code, req.body || {}, actor(req));
   await respondRecalculated(res, revision, req.commercialRoles, 'Reason saved.');
 });
+exports.classifyBoqLine = asyncHandler(async (req, res) => {
+  const revision = await revisionService.setLineClassification(req.params.id, req.params.component, req.body || {}, actor(req));
+  await respondRecalculated(res, revision, req.commercialRoles, 'Line classification saved.');
+});
 exports.setTargetPrice = asyncHandler(async (req, res) => {
   const revision = await revisionService.setTargetPrice(req.params.id, req.body || {}, actor(req));
   await respondRecalculated(res, revision, req.commercialRoles, 'Target price applied.');

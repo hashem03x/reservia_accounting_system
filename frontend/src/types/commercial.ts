@@ -42,6 +42,18 @@ export type RemovedLine = { component: string; templateCode?: string | null; sco
 
 export type VatBasis = "excl" | "incl" | "not_stated";
 /** DE-CR-CAT-01 5.2: what a BOQ line carries beyond quantity and price (all optional). */
+/** Absent on a line = included. */
+export type LineClassification = "included" | "optional" | "excluded";
+
+type OfferAmounts = { netExclVat: number; vatAmt: number; grossInclVat: number };
+/** Sent to the selling roles once a line is optional or excluded (backend utils/commercial/offerTotals.js). */
+export type OfferTotals = {
+  base: OfferAmounts | null;
+  optional: OfferAmounts;
+  withAllOptions: OfferAmounts | null;
+  counts: Record<LineClassification, number>;
+};
+
 export type BoqLineDetails = {
   section?: string | null;
   customerDescription?: string | null;
@@ -50,6 +62,7 @@ export type BoqLineDetails = {
   zeroCostReason?: string | null;
   showToCustomer?: boolean;
   byClient?: boolean;
+  classification?: LineClassification;
   scopeKey?: "main" | ExtraScopeKey | null;
   templateCode?: string | null;
   locked?: boolean;
@@ -549,6 +562,7 @@ export type CommercialRevision = {
   removedLines?: RemovedLine[];
   extraScopes?: { key: ExtraScopeKey; category: string; engineeringInput?: Record<string, unknown>; engineeringResult?: Record<string, unknown> | null }[];
   scopeTotals?: ScopeTotal[];
+  offerTotals?: OfferTotals;
   engineeringWarnings?: EngineeringWarning[];
   itemPicks?: { component: string; materialItemKey: string; qty: number; byName?: string | null; at?: string | null }[];
   // DE-CR-OPT-01: absent/length <= 1 = this revision behaves exactly as before Options existed -
@@ -860,3 +874,49 @@ export type OmPolicyView = {
   ratesEgpPerKwpYear?: Record<OmTier, Record<OmSegment, number>>; minimumFeeEgp?: Record<OmSegment, number>; leversSource?: "om" | "epc"; escalationPct?: number | null;
   paymentTerms: string; renewalReminderDays: number;
 };
+
+/** Overall GP adjustment (29 Dec 2026) - commercial/gp-adjustments. */
+export type GpRequestStatus = "pending" | "approved" | "rejected" | "withdrawn" | "stale";
+export type GpRequest = {
+  _id: string;
+  status: GpRequestStatus;
+  optionKey: string;
+  revisionNumber: number;
+  submittedAt: string;
+  requestedByName?: string;
+  note?: string;
+  requestedGpPct?: number;
+  currentGpPct?: number;
+  currentPrice?: number;
+  requestedPrice?: number;
+  priceDifference?: number;
+  totalCost?: number;
+  decidedByName?: string | null;
+  decidedAt?: string | null;
+  comment?: string | null;
+  outdated?: string | null;
+  canDecide?: boolean;
+  canWithdraw?: boolean;
+};
+export type GpAdjustmentView = {
+  optionKey: string;
+  blockedReason: string | null;
+  canAdjust: boolean;
+  canDecide: boolean;
+  figures: { totalCost: number; currentPrice: number; currentGpPct: number } | null;
+  adjustment: { active: boolean; targetGpPct: number | null; approval: { gpPct: number; byName?: string; at: string } | null; problem: string | null } | null;
+  openRequest: GpRequest | null;
+  requests: GpRequest[];
+};
+export type GpPreview = {
+  totalCost: number;
+  currentPrice: number;
+  currentGpPct: number;
+  targetGpPct: number;
+  adjustedPrice: number;
+  adjustedGpPct: number;
+  priceDifference: number;
+  needsApproval: boolean;
+  belowMinimum: boolean;
+};
+export type ApprovalWorkflowViewWithGp = ApprovalWorkflowView & { gpRequests?: GpRequest[] };

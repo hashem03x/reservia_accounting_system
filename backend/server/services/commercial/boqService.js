@@ -16,6 +16,7 @@ const { priceAcrossEquivalents } = require('./equivalentPricing');
 const ratesMatrix = require('./ratesMatrix');
 const { usesRatesMatrix, canonicalCountry, locate } = require('../../utils/commercial/regions');
 const { scopeSettings } = require('../../utils/commercial/scopeDefaults');
+const { inBase } = require('../../utils/commercial/boqLineRules');
 const siteRates = require('./siteRates');
 const pricingService = require('./commercialPricingService');
 const { applyManualAndPickedLines } = require('./boqManualLines');
@@ -1053,6 +1054,7 @@ function applyLineChoices(lines, removedLines = [], lineEdits = []) {
     const out = { ...line };
     for (const k of ['customerDescription', 'internalNote', 'zeroCostReason']) if (edit[k]) out[k] = edit[k];
     if (edit.showToCustomer === false) out.showToCustomer = false;
+    if (edit.classification && edit.classification !== 'included') out.classification = edit.classification;
     if (edit.byClient === true) Object.assign(out, { byClient: true, unitPrice: 0, total: 0, flag: null });
     else {
       if (edit.byClient === false) delete out.byClient;
@@ -1095,7 +1097,7 @@ async function buildBoq({ category, engineeringInput, country: rawCountry, regio
     const rates = needsRates ? await scopeEngine.ratesFor(project, ratesSite(project, engineSettings)) : null;
     const withManual = await applyManualAndPickedLines(chosen, { manualLines, itemPicks, rates });
     const lines = scopeEngine.applyContingency(applySupplierSelections(await priceAcrossEquivalents(withManual, supplierSelections), supplierSelections));
-    return { ...built, lines, boqTotal: lines.reduce((s, l) => s + (l.total || 0), 0), extraScopes: extras, warnings, oms };
+    return { ...built, lines, boqTotal: lines.filter(inBase).reduce((s, l) => s + (l.total || 0), 0), extraScopes: extras, warnings, oms };
   };
   // B-05: a basic-mode BOQ is the typed lines only - no engine runs and nothing is sized.
   if (engineeringMode === 'basic') return withSelections({ engineeringResult: {}, lines: [], kWp: null });

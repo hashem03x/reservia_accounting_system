@@ -50,7 +50,13 @@ export default function CommercialProjectDetail() {
   const catLabel = categoryLabel(translate, categories);
   // ?tab=approvals (the Approval Tasks page opens a deal straight on its Approvals tab).
   const [searchParams, setSearchParams] = useSearchParams();
-  const [tab, setTab] = useState<string | null>(searchParams.get("tab") || "overview");
+  // The URL holds the open tab, so a notification link also switches it on a deal that is already open.
+  const tab = searchParams.get("tab") || "overview";
+  function setTab(value: string | null) {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", value || "overview");
+    setSearchParams(next, { replace: true });
+  }
   const [editOpen, setEditOpen] = useState(false);
   // B-16: "Add engineering" was chosen (from the BOQ or Overview tab) on a project without engineering.
   const [addingEngineering, setAddingEngineering] = useState(false);

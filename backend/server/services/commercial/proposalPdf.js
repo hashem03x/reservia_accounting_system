@@ -1,7 +1,7 @@
 'use strict';
 
 const { lineAfterCategoryAddition, finalLineTotalOf } = require('./commercialPricingService');
-const { customerLines } = require('../../utils/commercial/boqLineRules');
+const { customerLines, classificationOf, inBase } = require('../../utils/commercial/boqLineRules');
 const { lineText, byClientTexts } = require('./proposalScopes');
 
 const path = require('path');
@@ -141,6 +141,18 @@ function scopeRows(boqLines, eng = {}, { legacy = false } = {}) {
   return [...items.values()]
     .sort((a, b) => (ORDER.indexOf(a.item) === -1 ? 99 : ORDER.indexOf(a.item)) - (ORDER.indexOf(b.item) === -1 ? 99 : ORDER.indexOf(b.item)))
     .map(e => [e.item, describe(e).slice(0, 160), quantity(e)]);
+}
+
+/**
+ * The customer wording of one optional or excluded line. An engineered PV line takes the scope-of-supply
+ * wording: its BOQ description can carry fares, crew numbers or rates.
+ */
+function offerText(line, pv, eng) {
+  if (!pv || line.source === 'manual' || line.customerDescription) return lineText(line);
+  const [row] = scopeRows([{ ...line, classification: undefined, showToCustomer: undefined }], eng || {});
+  if (!row) return lineText(line);
+  const [item, description] = row;
+  return description && description !== item ? `${item}: ${description}` : item;
 }
 
 const article = n => (/^(8|11|18)/.test(String(n)) ? 'an' : 'a');
@@ -571,6 +583,7 @@ function writeOptionSections(w, d, od, prefix) {
     performanceTables(w, o);
     exclusionLists(w, o);
   }
+  excludedScope(w, od.offer);
 
   // 3. Technical design
   if (e.designKwp) {
@@ -654,6 +667,7 @@ function writeOptionSections(w, d, od, prefix) {
     ],
     { boldRows: [2 + subtotalRows(od).length] }
   );
+  optionalPricing(w, od.offer);
   unitPrices(w, others);
   for (const o of others) warrantyPara(w, `${o.name} warranty`, o.warranty);
   // Client retest 18 Dec 2026: this option's warranty - the equipment it contains, with its brand.
@@ -713,6 +727,31 @@ function exclusionLists(w, o) {
     w.para('To be provided by you:');
     w.bullets(o.clientDuties);
   }
+}
+
+function excludedScope(w, offer) {
+  if (!offer?.excluded.length) return;
+  w.subheading('Excluded Scope');
+  w.para('Not offered in this proposal:');
+  w.bullets(offer.excluded);
+}
+
+/** The one place a customer copy shows a price per line: the items that can be added. */
+function optionalPricing(w, offer) {
+  if (!offer?.items.length) return;
+  w.subheading('Optional Items & Separate Pricing');
+  w.table(
+    [{ header: 'Description', width: 0.6 }, { header: 'Qty', width: 0.16, align: 'right' }, { header: 'Price excl. VAT, EGP', width: 0.24, align: 'right' }],
+    offer.items.map(i => [i.description, i.qty, egp(i.price)])
+  );
+  w.subheading('Commercial Summary');
+  const { base, optional, withAllOptions } = offer.totals;
+  w.table(
+    [{ header: 'EGP', width: 0.37 }, { header: 'Excl. VAT', width: 0.21, align: 'right' }, { header: 'VAT', width: 0.18, align: 'right' }, { header: 'Incl. VAT', width: 0.24, align: 'right' }],
+    [['Base Proposal Price', base], ['Optional Items Total', optional], ['Total with All Optional Items', withAllOptions]].map(([label, t]) => [label, egp(t?.netExclVat), egp(t?.vatAmt), egp(t?.grossInclVat)]),
+    { boldRows: [0] }
+  );
+  w.para('Optional items are not included in the base proposal price unless explicitly selected and agreed.', { size: 8.5, italic: true, color: '#555' });
 }
 
 function unitPrices(w, described) {
@@ -804,6 +843,7 @@ function writeScopeOption(w, d, od, prefix) {
     if (!single) w.subheading(o.name);
     exclusionLists(w, o);
   }
+  excludedScope(w, od.offer);
 
   heading('Price and payment');
   w.table(
@@ -815,6 +855,7 @@ function writeScopeOption(w, d, od, prefix) {
     ],
     { boldRows: [2] }
   );
+  optionalPricing(w, od.offer);
   for (const o of od.scopes) warrantyPara(w, single ? 'Warranty' : `${o.name} warranty`, o.warranty);
   const terms = od.paymentTerms || d.settings.paymentTerms;
   w.para(`Payment terms: ${od.smallDeal ? terms.small : terms.standard} Prices are in Egyptian pounds and valid until ${dateText(d.validUntil)}. ${d.scopeTexts.priceNote}`);
@@ -832,16 +873,22 @@ function writeInternalOption(w, od, label) {
   // discount - the same stored values the BOQ tab, the export and the price summary show), so the
   // selling column adds up to the net price below.
   const lineSelling = (od.boqLines || []).some(l => typeof l.lineSellingTotal === 'number');
+  const all = od.boqLines || [];
+  const base = all.filter(inBase);
+  const others = all.filter(l => !inBase(l));
+  const sumBase = value => base.reduce((t, l) => t + (value(l) || 0), 0);
+  const totalLabel = text => (others.length ? `${text}, included lines` : text);
+  const componentOf = l => (inBase(l) ? l.component : `${l.component} (${classificationOf(l) === 'optional' ? 'Optional' : 'Excluded'})`);
   w.table(
     lineSelling
       ? [{ header: '#', width: 0.04 }, { header: 'Component', width: 0.15 }, { header: 'Description', width: 0.16 }, { header: 'Qty', width: 0.07, align: 'right' }, { header: 'Unit cost', width: 0.09, align: 'right' }, { header: 'Line cost', width: 0.11, align: 'right' }, { header: 'Final line total', width: 0.12, align: 'right' }, { header: 'After cat. addition', width: 0.12, align: 'right' }, { header: 'After discount', width: 0.14, align: 'right' }]
       : [{ header: '#', width: 0.06 }, { header: 'Component', width: 0.22 }, { header: 'Description', width: 0.32 }, { header: 'Qty', width: 0.1, align: 'right' }, { header: 'Unit cost', width: 0.14, align: 'right' }, { header: 'Line cost', width: 0.16, align: 'right' }],
     (od.boqLines || [])
       .map(l => {
-        const row = [String(l.lineNo ?? l.no ?? ''), l.component, l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
+        const row = [String(l.lineNo ?? l.no ?? ''), componentOf(l), l.description || '', l.qty != null ? `${Math.round(l.qty * 100) / 100} ${l.unit || ''}` : '-', egp2(l.unitPrice), egp2(l.total)];
         return lineSelling ? [...row, egp2(finalLineTotalOf(l)), egp2(lineAfterCategoryAddition(l)), egp2(l.lineSellingTotal)] : row;
       })
-      .concat([lineSelling ? ['', 'BOQ total (cost / net selling, excl. VAT)', '', '', '', egp2(p.cogs), egp2((od.boqLines || []).reduce((t, l) => t + (finalLineTotalOf(l) || 0), 0)), egp2((od.boqLines || []).reduce((t, l) => t + (lineAfterCategoryAddition(l) || 0), 0)), egp2(p.netExclVat)] : ['', 'BOQ total (COGS)', '', '', '', egp2(p.cogs)]]),
+      .concat([lineSelling ? ['', totalLabel('BOQ total (cost / net selling, excl. VAT)'), '', '', '', egp2(p.cogs), egp2(sumBase(finalLineTotalOf)), egp2(sumBase(lineAfterCategoryAddition)), egp2(p.netExclVat)] : ['', totalLabel('BOQ total (COGS)'), '', '', '', egp2(p.cogs)]]),
     { boldRows: [(od.boqLines || []).length], size: lineSelling ? 7 : 8 }
   );
   w.heading(`Internal: ${label}pricing stack`);
@@ -884,4 +931,4 @@ function writeInternalOption(w, od, label) {
 }
 
 // Developer Note Rev 01, M10: the O&M proposal (omProposalPdf.js) prints on the same letterhead.
-module.exports = { renderProposalPdf, scopeRows, Writer, frame, egpText, dateText, PAGE };
+module.exports = { renderProposalPdf, scopeRows, offerText, qtyText, Writer, frame, egpText, dateText, PAGE };

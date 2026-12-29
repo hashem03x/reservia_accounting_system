@@ -46,6 +46,7 @@ function fingerprintsOf(r) {
   const technicalDetail = l => ({
     cd: l.customerDescription || undefined, bm: l.brandModel || undefined, se: l.section || undefined, sh: l.showToCustomer === false ? false : undefined,
     bc: l.byClient === true ? true : undefined, zr: l.zeroCostReason || undefined, in: l.internalNote || undefined, sk: l.scopeKey && l.scopeKey !== 'main' ? l.scopeKey : undefined,
+    cl: l.classification && l.classification !== 'included' ? l.classification : undefined,
   });
   const commercialDetail = l => ({
     vb: l.vatBasis || undefined, tc: l.typedUnitCost ?? undefined, sn: l.supplierNameTyped || undefined, ow: l.ownWork || undefined,

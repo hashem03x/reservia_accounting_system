@@ -10,7 +10,7 @@
 //   Suspended and Removed suppliers never price.
 //   RECHECK PRICE: a price past its validity date, or older than 30 days when it has none.
 
-const { isSupplied, isOutdated } = require('../../utils/commercial/boqLineRules');
+const { isQuoted, isOutdated } = require('../../utils/commercial/boqLineRules');
 
 const STALE_DAYS = 30;
 const COMPARISON_VERSION = 'SUPPLIER-COMPARISON-2026-11-29';
@@ -237,7 +237,7 @@ function releaseBlockers(revision) {
     return reasons;
   }
   // F-07: price validity matters only on a line the deal supplies (quantity above 0, not "by client").
-  for (const l of (revision.boqLines || []).filter(isSupplied)) {
+  for (const l of (revision.boqLines || []).filter(isQuoted)) {
     // A manual supplier choice whose offer is no longer valid must be replaced (or reset to Best Price)
     // before release - the line is priced at the Best Price meanwhile (boqSupplierSelection.js).
     if (l.supplierComparison && l.supplierComparison.status === 'selection-invalid') {

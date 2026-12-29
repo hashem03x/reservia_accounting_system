@@ -14,6 +14,7 @@ import errorMessage from "@/utils/helpers/error-message";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { canEdit, canView, canSeeCosts, canEditCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import BoqPriceSummary from "./boq-price-summary";
+import GpAdjustmentCard from "./gp-adjustment-card";
 import { TargetPriceControl } from "./pricing-extras";
 import { OmSectionCard } from "./om-project-panels";
 import CreatePrModal from "./create-pr-modal";
@@ -28,7 +29,8 @@ import EmptySection from "@/components/ui/sections/empty";
 import useFormOptions from "../../../_shared/useFormOptions";
 import { categorySections, isPvCategory, targetPriceAvailable } from "../../../_shared/categories";
 import { categoryLabel } from "../../../_shared/categoryLabel";
-import { hasPricedLine } from "../../../_shared/boqLineStatus";
+import { classificationOf, hasPricedLine, isIncluded } from "../../../_shared/boqLineStatus";
+import BoqLineClassification from "./boq-classification";
 import { canChooseSupplier, lineSupplierState, stateLabel, STATE_COLOR } from "../../../_shared/boqSupplier";
 
 // Feature 2/3 - who may select/change a BOQ line's procurement vendor (mirrors backend
@@ -256,7 +258,7 @@ export default function BoqTab({
     if (!preview && typeof line.finalLineTotal === "number") return { total: line.finalLineTotal, preview: false };
     return { total: net * (1 + ca - d), preview };
   }
-  const finalSum = revision.boqLines.reduce((t, l) => t + (finalOf(l).total ?? 0), 0);
+  const finalSum = revision.boqLines.filter(isIncluded).reduce((t, l) => t + (finalOf(l).total ?? 0), 0);
   // 1 Dec 2026 (requirement 6): lines added on the BOQ tab, and the DC Circuit Breaker's Price Book item.
   const [lineModal, setLineModal] = useState<BoqLineModalMode | null>(null);
   const manualOf = (line: BoqLine) => (line.manualLineId ? (revision.manualLines || []).find((m) => m._id === line.manualLineId) || null : null);
@@ -352,8 +354,8 @@ export default function BoqTab({
         return [{ scope, key: `${scope}-unsectioned`, label: "", lines: untitled }, ...titled].filter((g) => g.lines.length);
       })
     : [{ scope: "main", key: "all", label: "", lines: revision.boqLines }];
-  const listSum = (lines: BoqLine[]) => (hasPricedLine(lines) ? lines.reduce((t, l) => t + (l.listTotal ?? l.total ?? 0), 0) : null);
-  const finalSumOf = (lines: BoqLine[]) => (hasPricedLine(lines) ? lines.reduce((t, l) => t + (finalOf(l).total ?? 0), 0) : null);
+  const listSum = (lines: BoqLine[]) => (hasPricedLine(lines.filter(isIncluded)) ? lines.filter(isIncluded).reduce((t, l) => t + (l.listTotal ?? l.total ?? 0), 0) : null);
+  const finalSumOf = (lines: BoqLine[]) => (hasPricedLine(lines.filter(isIncluded)) ? lines.filter(isIncluded).reduce((t, l) => t + (finalOf(l).total ?? 0), 0) : null);
   const priced = hasPricedLine(revision.boqLines);
   const columns = 4 + (costs ? 6 : 0) + (canViewSupplierDiscount ? 1 : 0) + (showMarkup ? 2 : 0) + 1;
 
@@ -612,11 +614,11 @@ export default function BoqTab({
               const repeatsName = !line.manualLineId && !isPvCategory(scopeCategory(scopeKeyOf(line)), categories) && description?.trim().toLowerCase() === line.component.trim().toLowerCase();
               const details = [repeatsName ? "" : description, line.brandModel].filter(Boolean).join(" - ");
               return (
-                <Table.Tr key={`${line.component}-${i}`} data-testid={`boq-line-${line.component}`}>
+                <Table.Tr key={`${line.component}-${i}`} data-testid={`boq-line-${line.component}`} className={isIncluded(line) ? undefined : "bg-gray-50 text-gray-500 dark:bg-white/5"}>
                   {/* Item: name, description, flags, and the auto/override source with "reset to auto". */}
                   <Table.Td className="max-w-[320px] align-top">
                     <div className="font-medium">
-                      {line.component}
+                      <span className={classificationOf(line) === "excluded" ? "line-through" : undefined}>{line.component}</span>
                       {line.flag && (
                         <Tooltip label={line.flag} multiline w={280}>
                           {/* A span: the Tooltip needs a child that takes a ref (the icon component does not). */}
@@ -637,6 +639,13 @@ export default function BoqTab({
                       </div>
                     )}
                     <BoqLineBadges line={line} showPrices={costs} />
+                    <BoqLineClassification
+                      line={line}
+                      editable={canEditBoq && !isLocked}
+                      disabled={!!busy || pricingDirty}
+                      busy={busy === `class-${line.component}`}
+                      onChange={(classification) => write(`class-${line.component}`, `boq-lines/${encodeURIComponent(line.component)}/classification`, "PATCH", { classification, scopeKey: scopeKeyOf(line) })}
+                    />
                     {line.showToCustomer === false && <div className="text-[11px] text-gray-500">{translate("Hidden from the customer copy", "مخفي من نسخة العميل")}</div>}
                     {line.internalNote && <div className="whitespace-normal text-[11px] text-gray-500">{translate("Note", "ملاحظة")}: {line.internalNote}</div>}
                     {costs && line.quoteFile && (
@@ -989,6 +998,7 @@ export default function BoqTab({
         </div>
       )}
       {selling && costs && priced && revision.pricing && revision.pricing.netExclVat != null && <BoqPriceSummary pricing={revision.pricing} lines={revision.boqLines} currency={project.currency} project={project} revision={revision} categories={categories} />}
+      {selling && costs && priced && <GpAdjustmentCard project={project} revision={revision} onChanged={onChanged} />}
       {canSetTarget && targetPriceAvailable(project, revision, categories) && <TargetPriceControl revision={revision} currency={project.currency} onChanged={onChanged} disabled={pricingDirty} />}
       {/* Developer Note Rev 01, M4: the optional O&M (annual service) section - a separate fee under the EPC price. */}
       {selling && <OmSectionCard revision={revision} canEdit={projectTabAccess(roles, "proposal") === "edit" && project.outcome !== "Won"} />}

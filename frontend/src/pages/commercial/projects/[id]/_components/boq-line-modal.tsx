@@ -4,10 +4,11 @@ import { useLanguage } from "@/context/LanguageContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import Modal from "@/components/ui/modal";
-import { CategoryDetail, ExtraScopeKey, MaterialItem, ManualBoqLine, VatBasis } from "@/types/commercial";
+import { CategoryDetail, ExtraScopeKey, LineClassification, MaterialItem, ManualBoqLine, VatBasis } from "@/types/commercial";
 import { notifyRecalculated } from "../../../_shared/recalcNotice";
 import { categorySections } from "../../../_shared/categories";
 import { BOQ_UNITS } from "../../../_shared/useFormOptions";
+import { useClassificationOptions } from "./boq-classification";
 
 export type BoqLineModalMode = { kind: "add" } | { kind: "edit"; line: ManualBoqLine } | { kind: "pick"; component: string; materialItemKey?: string | null; qty?: number | null };
 
@@ -72,6 +73,8 @@ export default function BoqLineModal({
   const [newFile, setNewFile] = useState<File | null>(null);
   const [showToCustomer, setShowToCustomer] = useState(true);
   const [byClient, setByClient] = useState(false);
+  const [classification, setClassification] = useState<LineClassification>("included");
+  const classificationOptions = useClassificationOptions();
   const [internalNote, setInternalNote] = useState("");
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<MaterialItem[]>([]);
@@ -102,6 +105,7 @@ export default function BoqLineModal({
     setQuoteFile(l?.quoteFile || null);
     setShowToCustomer(l?.showToCustomer !== false);
     setByClient(l?.byClient === true);
+    setClassification(l?.classification || "included");
     setInternalNote(l?.internalNote || "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, mode]);
@@ -182,6 +186,8 @@ export default function BoqLineModal({
 
   function save() {
     if (!validate()) return;
+    const excluding = !picking && !byClient && classification === "excluded" && editing?.classification !== "excluded";
+    if (excluding && !window.confirm(translate("Exclude this line? It will not be offered and counts in no total.", "استبعاد هذا البند؟ لن يُعرض على العميل ولن يُحتسب في أي إجمالي."))) return;
     handleRequest(language, setLoading, setError, async () => {
       let res;
       if (picking) {
@@ -203,6 +209,8 @@ export default function BoqLineModal({
           qty,
           materialItemKey: itemKey,
           byClient,
+          // A line left to the client is neither optional nor excluded.
+          classification: byClient ? "included" : classification,
           showToCustomer,
           internalNote: internalNote.trim(),
           ...(scopes.length ? { scopeKey } : {}),
@@ -301,6 +309,18 @@ export default function BoqLineModal({
               <TextInput label={translate("Item name", "اسم البند")} value={component} maxLength={120} onChange={(e) => setComponent(e.target.value)} required error={fieldErrors.component} data-testid="boq-line-name" />
               <TextInput className="sm:col-span-2" label={translate("Customer description", "الوصف للعميل")} description={translate("Printed on the customer copy when the line is visible.", "يُطبع في نسخة العميل عندما يكون البند ظاهراً.")} value={customerDescription} maxLength={300} onChange={(e) => setCustomerDescription(e.target.value)} required error={fieldErrors.customerDescription} data-testid="boq-line-customer-description" />
               <TextInput label={translate("Brand and model", "الماركة والموديل")} value={brandModel} maxLength={160} onChange={(e) => setBrandModel(e.target.value)} />
+              {!byClient && (
+                <Select
+                  className="sm:col-span-2"
+                  label={translate("In the offer", "في العرض")}
+                  description={translate("Optional is priced separately; excluded is listed under exclusions and counts in no total.", "الاختياري يُسعّر منفصلاً؛ المستبعد يُدرج ضمن الاستثناءات ولا يدخل في أي إجمالي.")}
+                  data={classificationOptions}
+                  value={classification}
+                  onChange={(v) => setClassification((v as LineClassification) || "included")}
+                  allowDeselect={false}
+                  data-testid="boq-line-class-field"
+                />
+              )}
             </div>
             {!byClient && itemSelect}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

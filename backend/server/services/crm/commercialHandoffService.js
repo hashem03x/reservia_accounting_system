@@ -5,7 +5,7 @@ const Lead = require('../../models/crm/leadModel');
 const Activity = require('../../models/crm/activityModel');
 const { OM_DEAL_TYPES, categoryOfLead, usesKwp, leadSizeOf } = require('../../utils/crm/leadSize');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
-const { lineStatus, STATUS } = require('../../utils/commercial/boqLineRules');
+const { lineStatus, STATUS, inBase } = require('../../utils/commercial/boqLineRules');
 const CommercialProject = require('../../models/commercial/commercialProjectModel');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const CommercialProposal = require('../../models/commercial/commercialProposalModel');
@@ -224,7 +224,7 @@ async function wonReadiness(project) {
 
   const lines = revision.boqLines || [];
   // F-07 / LI-42: nothing to price on a line not supplied or left to the client.
-  const unpriced = lines.find(l => l.total == null && ![STATUS.NOT_SUPPLIED, STATUS.BY_CLIENT].includes(lineStatus(l)));
+  const unpriced = lines.find(l => l.total == null && ![STATUS.NOT_SUPPLIED, STATUS.BY_CLIENT, STATUS.EXCLUDED].includes(lineStatus(l)));
   if (unpriced) return `the BOQ line "${unpriced.component}" has no price yet. Price every BOQ line on the Deal Engine, then mark the lead Won.`;
   // The two site-cost lines are what the PV engines bill; a lighting, water heating or basic-mode BOQ has its own lines.
   await categoryRegistry.load();
@@ -394,7 +394,7 @@ function erpBudgetFromRevision(revision, optionKey = 'A') {
     b.budgetEgp += amount || 0;
     buckets.set(code, b);
   };
-  for (const l of option.boqLines || []) {
+  for (const l of (option.boqLines || []).filter(inBase)) {
     const hit = COST_GROUP_BY_COMPONENT.find(([rx]) => rx.test(l.component));
     const [code, label] = hit ? hit[1] : ['AD-01', 'Utility adders / other'];
     add(code, label, l.total);

@@ -1,5 +1,6 @@
 const { AsyncLocalStorage } = require('async_hooks');
 const ApiError = require('../../utils/apiError');
+const { inBase } = require('../../utils/commercial/boqLineRules');
 
 // Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026) - the one accessor every consumer (approval,
 // proposal, Won/ERP, dashboard) uses instead of reading a revision's legacy top-level fields
@@ -325,7 +326,8 @@ function optionCapacity(option) {
   const designKwp = num(o.pricing?.designKwp) ?? num(er.designKwp) ?? num(er.pv?.kWp) ?? num(er.pv?.selectedCapacityKwp) ?? num(er.installedKwp) ?? num(ei.kWp) ?? null;
   const batteryLine = (o.boqLines || []).find(l => /batter/i.test(l.component || ''));
   // Off-Grid: usable / nameplate capacity; Hybrid: the installed bank (voltage x Ah x qty).
-  const batteryKwh = num(er.battery?.usableCapacityKwh) ?? num(er.battery?.nameplateCapacityKwh) ?? num(er.battery?.totalKwh)
+  // A battery that is only optional or excluded is not part of the offered system.
+  const batteryKwh = batteryLine && !inBase(batteryLine) ? null : num(er.battery?.usableCapacityKwh) ?? num(er.battery?.nameplateCapacityKwh) ?? num(er.battery?.totalKwh)
     ?? (batteryLine && num(batteryLine.unitCapacityKwh) ? num(batteryLine.qty * batteryLine.unitCapacityKwh) : null);
   return { designKwp: designKwp != null ? Math.round(designKwp * 100) / 100 : null, batteryKwh: batteryKwh != null ? Math.round(batteryKwh * 100) / 100 : null };
 }

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button, NumberInput, SegmentedControl, Table } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
+import { useSystemAccess } from "@/context/SystemAccessContext";
 import useDataHandler from "@/hooks/useDataHandler";
 import handleRequest from "@/utils/helpers/handle-request";
 import { formatAmount } from "@/utils/helpers/format-amount";
@@ -19,6 +20,7 @@ export function TargetPriceControl({ revision, currency, onChanged, disabled }: 
   const [chosen, setBy] = useState<"gp" | "net">("gp");
   const by = showGp ? chosen : "net";
   const [value, setValue] = useState<number | "">("");
+  const isMd = useSystemAccess().systems?.COMMERCIAL?.role === "md";
 
   function send(data: Record<string, unknown>) {
     handleRequest(language, setLoading, setError, async () => {
@@ -54,6 +56,14 @@ export function TargetPriceControl({ revision, currency, onChanged, disabled }: 
             {translate("Reset to standard", "العودة للقياسي")}
           </Button>
         </div>
+        {showGp && !isMd && (
+          <p className="text-xs text-gray-500" data-testid="target-price-rule">
+            {translate(
+              "A price below 35% GP is not applied here: the Managing Director approves it first. The Sales and Commercial Director requests it under Overall GP adjustment.",
+              "لا يُطبق هنا سعر بهامش ربح أقل من 35%: يلزم موافقة العضو المنتدب أولاً، ويطلبها المدير التجاري من تعديل هامش الربح الإجمالي."
+            )}
+          </p>
+        )}
         {error && <p className="text-sm text-red-600">{error}</p>}
       </div>
     </SectionCard>
@@ -65,13 +75,14 @@ export function SectionShares({ project, revision, categories }: { project: Comm
   const { translate } = useLanguage();
   const extras = revision.extraScopes || [];
   const costOf = (l: CommercialRevision["boqLines"][number]) => l.netTotal ?? l.total ?? 0;
-  const total = revision.boqLines.reduce((t, l) => t + costOf(l), 0);
+  const included = revision.boqLines.filter((l) => !l.classification || l.classification === "included");
+  const total = included.reduce((t, l) => t + costOf(l), 0);
   if (!(total > 0)) return null;
   const scopes = [{ key: "main", category: project.category as string }, ...extras];
   const rows = scopes.flatMap((scope) => {
     const sections = categorySections(scope.category, categories);
     const known = new Set(sections.map((s) => s.key));
-    const lines = revision.boqLines.filter((l) => (l.scopeKey || "main") === scope.key);
+    const lines = included.filter((l) => (l.scopeKey || "main") === scope.key);
     return sections
       .map((s) => ({
         key: `${scope.key}-${s.key}`,

@@ -34,6 +34,8 @@ const LINE_DETAIL_FIELDS = {
   zeroCostReason: { type: String, trim: true, maxlength: 300, default: undefined },
   showToCustomer: { type: Boolean, default: undefined }, // absent = shown
   byClient: { type: Boolean, default: undefined }, // LI-42 / WI-42: zero cost, printed as an exclusion
+  // 29 Dec 2026: absent = included, so no earlier revision needs a migration (boqLineRules.js#classificationOf).
+  classification: { type: String, enum: ['included', 'optional', 'excluded'], default: undefined },
   // 'main' (absent) or the extra scope the line belongs to in a combined project (C-04).
   scopeKey: { type: String, enum: ['main', 'lighting', 'water_heating'], default: undefined },
   templateCode: { type: String, default: undefined }, // 'LB-13', 'WB-08'

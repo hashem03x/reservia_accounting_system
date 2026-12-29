@@ -7,6 +7,7 @@ const CommercialProject = require('../../models/commercial/commercialProjectMode
 const CommercialSupplier = require('../../models/commercial/supplierModel');
 const Requisition = require('../../models/vendor/requisitionModel');
 const { loadMatchingContext, matchLineToProduct } = require('./boqProductMatchingService');
+const { inBase, classificationOf } = require('../../utils/commercial/boqLineRules');
 
 // Feature 3/B4 - "Create PR" on a Deal Engine BOQ line creates a REAL ERP Purchase Order
 // (Requisition model - see requisitionModel.js's own header comment on the user-facing/internal
@@ -94,6 +95,10 @@ async function createPrFromBoqLine(revisionId, component, { supplierId, quantity
   if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
   const line = revision.boqLines.find(l => l.component === component);
   if (!line) throw new ApiError(`BOQ line "${component}" not found on this revision.`, 404);
+  if (!inBase(line)) {
+    const kind = classificationOf(line) === 'optional' ? 'Optional' : 'Excluded';
+    throw new ApiError(`"${component}" is ${kind}, so it is not part of what was sold. Make it Included in a new revision before creating a purchase request.`, 400);
+  }
   if (line.byClient || !(line.qty > 0) || !(netLineUnitPrice(line) > 0)) throw new ApiError('This BOQ line has no priced quantity to procure.', 400);
 
   const project = await CommercialProject.findById(revision.project).select('erpProject dealNumber');

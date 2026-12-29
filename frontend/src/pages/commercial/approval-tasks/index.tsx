@@ -14,8 +14,10 @@ import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/compone
 import paths from "@/utils/constants/paths";
 import { categoryLabel } from "../_shared/categoryLabel";
 import { CommercialCategory } from "@/types/commercial";
+import { formatAmount } from "@/utils/helpers/format-amount";
+import { gpPct } from "../_shared/gpRequestLabels";
 
-/** One approval stage waiting for the signed-in user (GET /commercial/approvals/tasks). No price is ever sent. */
+/** One approval waiting for the signed-in user (GET /commercial/approvals/tasks). Only the MD's GP requests carry prices. */
 export type ApprovalTask = {
   projectId: string;
   revisionId: string;
@@ -25,7 +27,14 @@ export type ApprovalTask = {
   projectName: string;
   customerName: string | null;
   category: CommercialCategory;
-  stage: "STAGE1" | "STAGE2" | "MD";
+  stage: "STAGE1" | "STAGE2" | "MD" | "GP";
+  kind?: "gp";
+  requestId?: string;
+  optionKey?: string;
+  currentGpPct?: number;
+  requestedGpPct?: number;
+  currentPrice?: number;
+  requestedPrice?: number;
   stageLabel: string;
   requestedAction: string;
   assignedRole: string | null;
@@ -111,7 +120,7 @@ export default function ApprovalTasks() {
             </Table.Thead>
             <Table.Tbody>
               {tasks.map((t) => (
-                <Table.Tr key={`${t.revisionId}-${t.stage}`} className="cursor-pointer" onClick={() => open(t)} data-testid={`approval-task-${t.stage}`}>
+                <Table.Tr key={`${t.revisionId}-${t.stage}-${t.requestId || ""}`} className="cursor-pointer" onClick={() => open(t)} data-testid={`approval-task-${t.stage}`}>
                   <Table.Td className="align-top">
                     <div className="font-medium">{t.dealNumber || t.projectCode}</div>
                     <div className="text-xs text-gray-500">
@@ -124,7 +133,17 @@ export default function ApprovalTasks() {
                     <div className="text-xs text-gray-500">{catLabel(t.category)}</div>
                   </Table.Td>
                   <Table.Td className="align-top">
-                    <div>{t.stageLabel}</div>
+                    <div>{t.kind === "gp" ? translate("Overall GP adjustment", "تعديل هامش الربح الإجمالي") : t.stageLabel}</div>
+                    {t.kind === "gp" && (
+                      <div className="text-xs tabular-nums text-gray-500">
+                        <div>
+                          {translate("Option", "الخيار")} {t.optionKey} - {translate("GP", "هامش الربح")}: {gpPct(t.currentGpPct)} → {gpPct(t.requestedGpPct)}
+                        </div>
+                        <div>
+                          {translate("Price", "السعر")}: {formatAmount(t.currentPrice, "EGP")} → {formatAmount(t.requestedPrice, "EGP")}
+                        </div>
+                      </div>
+                    )}
                     {t.stage2Missing && t.stage2Missing.length > 0 && (
                       <div className="text-xs text-gray-500">
                         {translate("Still needs", "ما زال يحتاج")}: {t.stage2Missing.join(", ")}
@@ -136,7 +155,7 @@ export default function ApprovalTasks() {
                       </Tooltip>
                     )}
                   </Table.Td>
-                  <Table.Td className="align-top text-sm">{t.requestedAction}</Table.Td>
+                  <Table.Td className="align-top text-sm">{t.kind === "gp" ? translate("Approve or reject the GP request", "اعتماد أو رفض طلب هامش الربح") : t.requestedAction}</Table.Td>
                   <Table.Td className="align-top">{t.assignedRoleLabel || "-"}</Table.Td>
                   <Table.Td className="align-top whitespace-nowrap text-sm">{t.submittedAt ? dayjs(t.submittedAt).format("DD MMM YYYY HH:mm") : "-"}</Table.Td>
                   <Table.Td className="align-top">

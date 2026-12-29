@@ -26,6 +26,7 @@ router.post('/:id/apply-pricing-config', requireCommercialRole('md'), requireAct
 router.post('/:id/refresh-prices', requireActiveProject('revision'), revisionController.refreshPrices);
 router.post('/project/:projectId', requireActiveProject('project'), revisionController.createRevisionForProject);
 router.patch('/:id/boq-lines/:component/vendor', requireActiveProject('revision'), revisionController.setBoqLineVendor);
+router.patch('/:id/boq-lines/:component/classification', requireActiveProject('revision'), revisionController.classifyBoqLine);
 router.patch('/:id/boq-lines/:component/supplier', requireActiveProject('revision'), revisionController.selectBoqLineSupplier);
 // 1 Dec 2026: lines added on the BOQ tab, and the Price Book item of a placeholder line (DC Circuit Breaker).
 router.post('/:id/manual-lines', requireActiveProject('revision'), revisionController.addManualLine);

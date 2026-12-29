@@ -13,9 +13,10 @@ const CommercialProject = require('../../models/commercial/commercialProjectMode
 const revisionService = require('./revisionService');
 const revisionOptions = require('./revisionOptions');
 const { withGrossProfit } = require('./commercialPricingService');
+const { inBase } = require('../../utils/commercial/boqLineRules');
 
 const lineTotal = (lines, component) => {
-  const hit = (lines || []).filter(l => l.component === component && l.total != null);
+  const hit = (lines || []).filter(l => inBase(l) && l.component === component && l.total != null);
   return hit.length ? Math.round(hit.reduce((s, l) => s + Number(l.total || 0), 0) * 100) / 100 : null;
 };
 

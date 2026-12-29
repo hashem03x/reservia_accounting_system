@@ -22,7 +22,10 @@ const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const { scopeSettings } = require('../../utils/commercial/scopeDefaults');
 const Attachment = require('../../models/system/attachmentModel');
 const scopeEngine = require('./scopeEngine');
-const { targetApplies, solveTarget } = require('./targetPricing');
+const { targetApplies, hasTarget, solveTarget, standardLevers } = require('./targetPricing');
+const { inBase, CLASSIFICATIONS, classificationOf } = require('../../utils/commercial/boqLineRules');
+const { GP_DIRECT_MIN, needsGpApproval } = require('../../utils/commercial/gpRule');
+const auditService = require('../system/auditService');
 const { buildOm } = require('./omBuild');
 
 // Reservia Commercial - revision lifecycle. Mirrors services/crm/quotationService.js's
@@ -150,11 +153,15 @@ function withLineSupplierDiscount(lines, { priorLines = null, bulk = {} } = {}) 
 }
 
 /** Part A3: writes each line's selling figures (unit selling price, line selling total, margin, below cost). */
-function withLineSelling(lines, levers) {
+function withLineSelling(lines, levers, optionalLevers = levers) {
   const priced = priceLines(lines, levers);
+  const asOption = optionalLevers === levers ? priced : priceLines(lines, optionalLevers);
   return lines.map((l, i) => {
-    const p = priced[i];
+    const kind = classificationOf(l);
+    const p = kind === 'optional' ? asOption[i] : priced[i];
     const priceable = typeof l.total === 'number' && Number.isFinite(l.total);
+    // An excluded line keeps its cost for internal use and has no selling price.
+    const sells = priceable && kind !== 'excluded';
     return {
       ...l,
       categoryAdditionPct: p.categoryAdditionPct,
@@ -174,13 +181,13 @@ function withLineSelling(lines, levers) {
       netTotal: priceable ? p.cost : null,
       // 2 Dec 2026: line cost + category addition - discount, both on the (net) cost (no markup).
       finalLineTotal: priceable ? p.finalLineTotal : null,
-      unitAfterCategoryAddition: priceable ? p.unitAfterCategoryAddition : null,
-      lineAfterCategoryAddition: priceable ? p.lineAfterCategoryAddition : null,
-      unitSellingPrice: priceable ? p.unitSellingPrice : null,
-      lineSellingTotal: priceable ? p.lineSellingTotal : null,
-      lineMargin: priceable ? p.lineMargin : null,
-      lineMarginPct: priceable ? p.lineMarginPct : null,
-      belowCost: priceable && p.belowCost,
+      unitAfterCategoryAddition: sells ? p.unitAfterCategoryAddition : null,
+      lineAfterCategoryAddition: sells ? p.lineAfterCategoryAddition : null,
+      unitSellingPrice: sells ? p.unitSellingPrice : null,
+      lineSellingTotal: sells ? p.lineSellingTotal : null,
+      lineMargin: sells ? p.lineMargin : null,
+      lineMarginPct: sells ? p.lineMarginPct : null,
+      belowCost: sells && p.belowCost,
     };
   });
 }
@@ -212,7 +219,7 @@ function recalcSummary(before, after) {
 }
 
 const BLANK_WHEN_NO_COST = ['cogs', 'listCogs', 'basePrice', 'poolAmt', 'overheadAmt', 'contingencyAmt', 'profitAmt', 'salesBonusAmt', 'engineeringIncentiveAmt', 'netExclVat', 'vatAmt', 'grossInclVat', 'grossProfit', 'grossProfitPct', 'ebitda', 'ebitdaPctOfNet', 'ebitdaPctOfGp', 'operatingProfit', 'operatingProfitPct'];
-const totalOf = lines => lines.reduce((s, l) => s + (l.total || 0), 0);
+const totalOf = lines => lines.filter(inBase).reduce((s, l) => s + (l.total || 0), 0);
 
 /**
  * Prices the whole BOQ. A combined project (C-04, C-05) also gets one subtotal per scope, and its PV
@@ -413,16 +420,19 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
     }),
     { priorLines: revision?.boqLines }
   );
-  if (targeted) {
-    const prior = priorTarget || (revision && !leftBasic ? revision.pricingConfigApplied?.levers : null) || {};
-    const solved = solveTarget({ levers, lines: leveredLines, category: project.category, target: prior });
+  const storedTarget = priorTarget || (revision && !leftBasic ? revision.pricingConfigApplied?.levers : null) || {};
+  if (targeted || hasTarget(storedTarget)) {
+    // On engineered PV the standard profit is the configuration's (new pricing) or the one kept with the target.
+    const standardProfitPct = !revision || applyCurrentConfig ? levers.profitPct : storedTarget.standardProfitPct;
+    const solved = solveTarget({ levers, lines: leveredLines, category: project.category, target: { ...storedTarget, standardProfitPct }, byCategory: targeted });
     if (overrideLevers.profitPct !== undefined && overrideLevers.profitPct !== storedLevers(revision).profitPct && Math.abs(overrideLevers.profitPct - solved.levers.profitPct) > 1e-9) {
       throw new ApiError('The profit % of this project follows its target gross profit - set a target price or GP instead.', 400);
     }
     levers = solved.levers;
-    applied.pricingMethod = 'gp';
+    applied.pricingMethod = levers.pricingMethod;
     applied.levers = { ...applied.levers, profitPct: levers.profitPct, ...solved.record };
   }
+  const optionalLevers = standardLevers({ levers, category: project.category, engineeringMode: mode, stored: applied.levers });
   const discountAuthorityPct = applied.discountAuthorityPct ?? config.discountAuthorityPct;
   const { pricing, mainPricing, mainTotal, scopeTotals } = priceRevisionLines({ lines: leveredLines, boqTotal: built.boqTotal, kWp: built.kWp, vatPct, levers, discountAuthorityPct, extraScopes: built.extraScopes, category: project.category, engineeringMode: mode });
   const { feasibility, dieselComparison } = boqService.computeFeasibility({
@@ -433,7 +443,7 @@ async function computeAndSave(project, rawEngineeringInput, { manualOverrides = 
   // What refreshPrices needs to work the percentage lines out again without the engine.
   const contingency = built.lines.filter(l => l.contingency).map(l => ({ component: l.component, scopeKey: l.scopeKey || 'main', ...l.contingency }));
 
-  const finalBoqLines = carryForwardVendors(withLineSelling(leveredLines, levers), revision?.boqLines).map(({ contingency: rule, placeholder, ...line }) => line);
+  const finalBoqLines = carryForwardVendors(withLineSelling(leveredLines, levers, optionalLevers), revision?.boqLines).map(({ contingency: rule, placeholder, ...line }) => line);
   // Phase 4 safety net: every line's unitPrice is checked here, in the ONE place both createRevision
   // and recomputeCurrentRevision funnel through - never let a bad number (NaN/Infinity/undefined)
   // reach CommercialRevision.create/.save(), where Mongoose's own cast error names neither the
@@ -532,7 +542,8 @@ async function createRevision(projectId, engineeringInput, opts = {}) {
     ...opts, revision: null, supplierSelections: selectionsFromLines(base?.boqLines), manualLines, itemPicks: opts.itemPicks || base?.itemPicks || null,
     engineeringMode, removedLines, lineEdits: opts.lineEdits || base?.lineEdits || [], extraScopes: opts.extraScopes || base?.extraScopes || [], priorWarnings: base?.engineeringWarnings || [],
     // A target GP someone set is carried; a target price belongs to the quantities it was set on.
-    priorTarget: base?.pricingConfigApplied?.levers?.targetMode === 'gp' ? base.pricingConfigApplied.levers : null,
+    // An adjustment made on engineered PV is not carried once the project is basic, or the reverse.
+    priorTarget: base?.pricingConfigApplied?.levers?.targetMode === 'gp' && (base.engineeringMode === 'basic') === (engineeringMode === 'basic') ? base.pricingConfigApplied.levers : null,
   });
   computed.approvalBasis = fingerprints(computed);
   // R9: checked on the REAL computed result, before anything is persisted - never a separate,
@@ -1189,12 +1200,13 @@ async function applyPricingConfig(revisionId, { roles = [], userId = null, userN
   const lines = revision.boqLines.map(l => (typeof l.toObject === 'function' ? l.toObject() : { ...l }));
   // Each line keeps its own category addition / discount (a legacy revision's revision-level values seed them).
   const seeded = withLineLevers(lines, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 });
-  if (targeted) {
-    const solved = solveTarget({ levers, lines: seeded, category: project.category, target: revision.pricingConfigApplied?.levers || {} });
+  const storedTarget = revision.pricingConfigApplied?.levers || {};
+  if (targeted || hasTarget(storedTarget)) {
+    const solved = solveTarget({ levers, lines: seeded, category: project.category, target: { ...storedTarget, standardProfitPct: levers.profitPct }, byCategory: targeted });
     levers = solved.levers;
     targetRecord = { profitPct: levers.profitPct, ...solved.record };
   }
-  const repriced = withLineSelling(seeded, levers);
+  const repriced = withLineSelling(seeded, levers, standardLevers({ levers, category: project.category, engineeringMode: revision.engineeringMode, stored: targetRecord }));
   const { pricing, mainPricing, mainTotal, scopeTotals } = priceRevisionLines({
     lines: repriced, boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct, levers,
     discountAuthorityPct: config.discountAuthorityPct, extraScopes: revision.extraScopes, category: project.category, engineeringMode: revision.engineeringMode,
@@ -1318,10 +1330,11 @@ async function refreshPrices(revisionId, { roles = [], userId = null, userName =
   let levers = pricingLeversOf(revision.pricing || {});
   const levered = withLineLevers(withSelections, { priorLines: lines, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 });
   const targetStored = revision.pricingConfigApplied?.levers;
-  if (targetApplies(revision.project.category, revision.engineeringMode) && targetStored?.gpFloorPct !== undefined) {
-    levers = solveTarget({ levers, lines: levered, category: revision.project.category, target: targetStored }).levers;
+  const byCategory = targetApplies(revision.project.category, revision.engineeringMode);
+  if ((byCategory && targetStored?.gpFloorPct !== undefined) || hasTarget(targetStored)) {
+    levers = solveTarget({ levers, lines: levered, category: revision.project.category, target: targetStored, byCategory }).levers;
   }
-  const repriced = withLineSelling(levered, levers);
+  const repriced = withLineSelling(levered, levers, standardLevers({ levers, category: revision.project.category, engineeringMode: revision.engineeringMode, stored: targetStored }));
   const boqTotal = totalOf(repriced);
   const { pricing, mainPricing, mainTotal, scopeTotals } = priceRevisionLines({ lines: repriced, boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers, discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, extraScopes: revision.extraScopes, category: revision.project.category, engineeringMode: revision.engineeringMode });
   const { feasibility, dieselComparison } = boqService.computeFeasibility({
@@ -1510,6 +1523,15 @@ async function addProjectLines(projectId, inputs, { roles = [], userId = null, u
   return { added: added.length, rejected, revision, created: !current };
 }
 
+/** Refuses to make a line optional or excluded when the base offer needs it. */
+function assertMayLeaveBase(line, lines) {
+  const { component } = line;
+  if (line.locked) throw new ApiError(`"${component}" is a safety item - it always stays in the base offer.`, 400);
+  if (line.byClient) throw new ApiError(`"${component}" is left to the client, so it cannot also be optional or excluded.`, 400);
+  if (line.orderedQty > 0) throw new ApiError(`"${component}" is already in a purchase request - it stays included.`, 400);
+  if (!lines.some(l => l !== line && inBase(l) && l.total > 0)) throw new ApiError('At least one priced line must stay included.', 400);
+}
+
 /** Edits a BOQ-tab line (any field) and recalculates. */
 async function updateManualLine(revisionId, lineId, input, { roles = [], userId = null, userName = null } = {}) {
   const revision = await editableRevisionFor(revisionId, roles);
@@ -1520,6 +1542,7 @@ async function updateManualLine(revisionId, lineId, input, { roles = [], userId 
   const clean = await check(input, { existing: lines[i], revisionLines: revision.boqLines, manualLines: lines });
   const stored = revision.boqLines.find(l => l.manualLineId === String(lineId));
   if (stored && stored.orderedQty > 0 && clean.qty < stored.orderedQty) throw new ApiError(`${stored.orderedQty} ${stored.unit} of "${stored.component}" are already in a purchase request - the quantity cannot go below that.`, 400);
+  if (stored && inBase(stored) && !inBase(clean)) assertMayLeaveBase(stored, revision.boqLines);
   const before = lines[i];
   lines[i] = { ...before, ...clean, updatedBy: userId, updatedAt: new Date() };
   const saved = await recomputeCurrentRevision(revisionId, null, { userId, roles, manualLines: lines });
@@ -1626,7 +1649,8 @@ async function editGeneratedLine(revisionId, component, body = {}, { roles = [],
       const previous = edits.find(e => !e.om && same(e)) || {};
       const sent = k => body[k] !== undefined;
       const entry = { component, scopeKey: key, by: userId, byName: userName, at: new Date(), ...(reason || previous.reason ? { reason: reason || previous.reason } : {}) };
-      for (const k of ['byClient', 'zeroCostReason', 'showToCustomer', 'customerDescription', 'internalNote']) if (previous[k] !== undefined) entry[k] = previous[k];
+      for (const k of ['byClient', 'zeroCostReason', 'showToCustomer', 'customerDescription', 'internalNote', 'classification']) if (previous[k] !== undefined) entry[k] = previous[k];
+      if (byClient && classificationOf(line) !== 'included') throw new ApiError(`"${component}" is ${classificationOf(line)} - include it before leaving it to the client.`, 400);
       if (sent('byClient')) {
         if (byClient) entry.byClient = true;
         // false also takes back a "by client" the engine itself set.
@@ -1718,53 +1742,228 @@ async function setWarningReason(revisionId, code, { reason, scopeKey } = {}, { u
   return revision;
 }
 
+/** The category the loaded revision is priced as - an option may carry its own. */
+function pricedCategory(revision) {
+  const viewed = revision.$locals.optionView ? revisionOptions.getOption(revision, revision.$locals.optionView) : null;
+  return viewed?.category || revision.project.category;
+}
+
+/**
+ * Re-prices the revision's STORED lines with `levers` - costs and quantities stay as they are - and
+ * works out everything that follows: totals, payback, O&M share, sign-off resets, release status.
+ * Nothing is saved; returns what changed for the caller to save and record.
+ */
+function repriceStored(revision, { lines, levers, record = null, scopeChanged = false }, { roles = [], userId = null, userName = null } = {}) {
+  const category = pricedCategory(revision);
+  const before = revision.toObject();
+  const stored = before.pricingConfigApplied?.levers || {};
+  const { targetMode, targetNetExclVat, targetGpPct, gpRule, roundUp, gpApproval, standardProfitPct, ...kept } = stored;
+  const appliedLevers = record ? { ...kept, profitPct: levers.profitPct, ...record } : stored;
+  const optionalLevers = standardLevers({ levers, category, engineeringMode: revision.engineeringMode, stored: appliedLevers });
+  const repriced = withLineSelling(lines, levers, optionalLevers);
+  const boqTotal = totalOf(repriced);
+  const { pricing, mainPricing, mainTotal, scopeTotals } = priceRevisionLines({
+    lines: repriced, boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct: revision.pricing?.vatPct, levers,
+    discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, extraScopes: revision.extraScopes, category, engineeringMode: revision.engineeringMode,
+  });
+  const { feasibility, dieselComparison } = boqService.computeFeasibility({
+    category, engineeringInput: revision.engineeringInput || {}, pricing: mainPricing, boqTotal: mainTotal, kWp: revision.pricing?.designKwp ?? null,
+    engineeringResult: revision.engineeringResult, engineSettings: revision.engineSettingsApplied || null, region: revision.project.region,
+  });
+
+  revision.boqLines = repriced;
+  revision.boqTotal = boqTotal;
+  revision.pricing = pricing;
+  if (scopeTotals) revision.scopeTotals = scopeTotals;
+  if (record) revision.pricingConfigApplied = { ...before.pricingConfigApplied, source: 'revision', levers: appliedLevers };
+  revision.feasibility = feasibility || null;
+  revision.dieselComparison = dieselComparison || null;
+  if (revision.omBuild?.yearlyPrice && pricing.netExclVat > 0) revision.omBuild = { ...before.omBuild, shareOfInstallation: Math.round((before.omBuild.yearlyPrice / pricing.netExclVat) * 10000) / 10000 };
+  revision.mdRequired = computeMdRequired(pricing.netExclVat);
+  for (const f of ['boqLines', 'pricingConfigApplied', 'feasibility']) revision.markModified(f);
+  revision.approvalBasis = fingerprints(revision);
+  let resets = [];
+  const moved = Math.abs((before.pricing?.netExclVat ?? 0) - (pricing.netExclVat ?? 0)) > 0.005;
+  if (moved || scopeChanged) {
+    const after = revision.approvalBasis;
+    resets = invalidateForChanges(revision, { technical: scopeChanged ? null : after.technical, customer: after.customer, commercial: null }, after, { userId, userName, role: (roles || [])[0] || null });
+  }
+  revision.releaseStatus = computeReleaseStatus(revision);
+  return { before, resets };
+}
+
+/** What follows a saved re-pricing: the reset log, the project rollups and the summary the screen shows. */
+async function afterReprice(revision, { before, resets }) {
+  await recordResets(revision, resets);
+  await syncProjectRollups(revision);
+  revision.$locals.recalcSummary = { ...recalcSummary(before, revision.toObject()), approvalsReset: resets.map(r => r.stage), workflowStatus: workflowStatus(revision) };
+}
+
 /** B-11, B-12: sets (or resets) the target net price or GP of a target-priced revision. */
 async function setTargetPrice(revisionId, body = {}, { roles = [], userId = null, userName = null } = {}) {
   await categoryRegistry.load();
   if (!canSeePricing(roles) || !canEdit(widestLevel(PROJECT_TAB_MATRIX.pricing, roles))) throw new ApiError('Setting a target price is for the selling roles.', 403);
   const revision = await editableOptionRevision(revisionId);
-  const category = revision.category || revision.project.category;
-  if (!targetApplies(category, revision.engineeringMode)) throw new ApiError('A target price applies to basic-mode, solar lighting and solar water heating projects only.', 400);
+  const category = pricedCategory(revision);
+  const byCategory = targetApplies(category, revision.engineeringMode);
+  const stored = revision.pricingConfigApplied?.levers || {};
+  // On engineered PV this route only takes an overall GP adjustment back off (setGpTarget puts it on).
+  if (!byCategory && !(body.reset === true && hasTarget(stored))) throw new ApiError('A target price applies to basic-mode, solar lighting and solar water heating projects only.', 400);
+  if (!byCategory && !(roles || []).some(r => GP_ADJUST_ROLES.includes(r))) throw new ApiError('The overall GP is adjusted by the Sales and Commercial Director or the MD.', 403);
   if (revision.status === 'Draft') throw new ApiError('This revision needs recalculating first (its inputs changed).', 400);
   if (!(revision.boqTotal > 0)) throw new ApiError('Price the BOQ lines before setting a target.', 400);
+  // eslint-disable-next-line global-require
+  await require('./gpAdjustmentService').assertNoLiveRequest(revision);
   let target;
   if (body.reset === true) target = {};
-  else if (Number(body.netExclVat) > 0) target = { targetMode: 'net', targetNetExclVat: Number(body.netExclVat) };
-  else if (Number(body.gpPct) > 0 && Number(body.gpPct) < 1) target = { targetMode: 'gp', targetGpPct: Number(body.gpPct) };
+  else if (Number(body.netExclVat) > 0) target = { targetMode: 'net', targetNetExclVat: Number(body.netExclVat), gpRule: 1 };
+  else if (Number(body.gpPct) > 0 && Number(body.gpPct) < 1) target = { targetMode: 'gp', targetGpPct: Number(body.gpPct), gpRule: 1 };
   else throw new ApiError('Send netExclVat (above 0), gpPct (between 0 and 1) or reset: true.', 400);
 
   const lines = plainList(revision.boqLines);
-  const { levers, record } = solveTarget({ levers: pricingLeversOf(revision.pricing || {}), lines, category, target });
-  const repriced = withLineSelling(lines, levers);
-  const vatPct = revision.pricing?.vatPct;
-  const { pricing, scopeTotals } = priceRevisionLines({ lines: repriced, boqTotal: revision.boqTotal, kWp: revision.pricing?.designKwp ?? null, vatPct, levers, discountAuthorityPct: revision.pricingConfigApplied?.discountAuthorityPct ?? null, extraScopes: revision.extraScopes, category, engineeringMode: revision.engineeringMode });
+  let levers = pricingLeversOf(revision.pricing || {});
+  let record;
+  if (byCategory) ({ levers, record } = solveTarget({ levers, lines, category, target }));
+  else {
+    if (stored.standardProfitPct !== undefined) levers = { ...levers, profitPct: stored.standardProfitPct };
+    record = {};
+  }
+  const result = repriceStored(revision, { lines, levers, record }, { roles, userId, userName });
+  const { pricing } = revision;
   // A role with Sales limits may price up from the floor, not below it.
-  if (widestLevel(PROJECT_TAB_MATRIX.pricing, roles) === 'limited' && isBelowGpFloor(pricing.grossProfitPct, record.gpFloorPct)) {
+  if (byCategory && widestLevel(PROJECT_TAB_MATRIX.pricing, roles) === 'limited' && isBelowGpFloor(pricing.grossProfitPct, record.gpFloorPct)) {
     throw new ApiError(`That gives a gross profit below ${Math.round(record.gpFloorPct * 100)}% - ask the S&C Director or the MD.`, 403);
   }
-
-  const before = revision.toObject();
-  const { targetMode, targetNetExclVat, targetGpPct, ...applied } = before.pricingConfigApplied?.levers || {};
-  revision.boqLines = repriced;
-  revision.pricing = pricing;
-  if (scopeTotals) revision.scopeTotals = scopeTotals;
-  revision.pricingConfigApplied = { ...before.pricingConfigApplied, source: 'revision', levers: { ...applied, profitPct: levers.profitPct, ...record } };
-  if (revision.omBuild?.yearlyPrice && pricing.netExclVat > 0) revision.omBuild = { ...before.omBuild, shareOfInstallation: Math.round((before.omBuild.yearlyPrice / pricing.netExclVat) * 10000) / 10000 };
-  revision.mdRequired = computeMdRequired(pricing.netExclVat);
-  revision.markModified('boqLines');
-  revision.markModified('pricingConfigApplied');
-  revision.approvalBasis = fingerprints(revision);
-  let resets = [];
-  if (Math.abs((before.pricing?.netExclVat ?? 0) - (pricing.netExclVat ?? 0)) > 0.005) {
-    const after = revision.approvalBasis;
-    resets = invalidateForChanges(revision, { technical: after.technical, customer: after.customer, commercial: null }, after, { userId, userName, role: (roles || [])[0] || null });
+  if (hasTarget(record) && needsGpApproval(pricing.grossProfitPct)) {
+    if (!(roles || []).includes('md')) throw new ApiError(`That gives a gross profit below ${GP_DIRECT_MIN * 100}%, which the Managing Director approves first. Request it under Overall GP adjustment.`, 403);
+    record.gpApproval = { gpPct: pricing.grossProfitPct, cost: pricing.cogs, by: userId, byName: userName, at: new Date() };
+    revision.pricingConfigApplied.levers = { ...revision.pricingConfigApplied.levers, gpApproval: record.gpApproval };
+    revision.markModified('pricingConfigApplied');
+    revision.releaseStatus = computeReleaseStatus(revision);
   }
-  revision.releaseStatus = computeReleaseStatus(revision);
   await revision.save();
-  await recordResets(revision, resets);
-  await syncProjectRollups(revision);
-  await recordHistory(revision.project._id, [{ field: 'targetNetPrice', from: before.pricing?.netExclVat ?? null, to: pricing.netExclVat }], { userId, userName });
-  revision.$locals.recalcSummary = { ...recalcSummary(before, revision.toObject()), approvalsReset: resets.map(r => r.stage), workflowStatus: workflowStatus(revision) };
+  await afterReprice(revision, result);
+  await recordHistory(revision.project._id, [{ field: 'targetNetPrice', from: result.before.pricing?.netExclVat ?? null, to: pricing.netExclVat }], { userId, userName });
+  return revision;
+}
+
+// ------------------------------------------------------------------ Overall GP adjustment (29 Dec 2026)
+
+const GP_ADJUST_ROLES = ['commercial_director', 'md'];
+
+/** A current, calculated, un-issued revision the new pricing actions may change. */
+async function repriceableRevision(revisionId, { session = null } = {}) {
+  const revision = await CommercialRevision.findById(revisionId).populate({ path: 'project', select: 'projectCode name category outcome dealNumber country region area selectedOptionKey' }).session(session);
+  if (!revision) throw new ApiError('Deal Engine revision not found.', 404);
+  if (!revision.isCurrent) throw new ApiError('This revision has been superseded and is read-only.', 400);
+  if (revision.project?.outcome === 'Won') throw new ApiError(`Deal ${revision.project.dealNumber || ''} is Won - this revision is locked. Create a new revision for any further change.`, 400);
+  if (revision.status === 'Draft' || revision.approvalWorkflow !== 3) throw new ApiError('Recalculate this revision first.', 400);
+  // eslint-disable-next-line global-require
+  const CommercialProposal = require('../../models/commercial/commercialProposalModel');
+  if (await CommercialProposal.exists({ revision: revision._id }).session(session)) {
+    throw new ApiError(`Revision ${revision.revisionNumber} was already issued to the client - it never changes. Create a new revision first.`, 400);
+  }
+  return revision;
+}
+
+/**
+ * Works out the base price at `gpPct` without changing the revision. Costs are untouched: every
+ * Included line gets the same markup on its own net cost. Throws when the target can not be reached.
+ */
+async function gpTargetFor(revision, gpPct, { gpApproval = null } = {}) {
+  await categoryRegistry.load();
+  const target = Number(gpPct);
+  if (!(target > 0 && target < 1)) throw new ApiError('The target GP must be between 0% and 100%.', 400);
+  const { cogs, netExclVat, vatPct, profitPct } = revision.pricing || {};
+  if (!(cogs > 0) || !(netExclVat > 0)) throw new ApiError('Price the BOQ lines before adjusting the GP.', 400);
+  const category = pricedCategory(revision);
+  const stored = revision.pricingConfigApplied?.levers || {};
+  const lines = plainList(revision.boqLines);
+  const { levers, record } = solveTarget({
+    levers: pricingLeversOf(revision.pricing), lines, category, byCategory: targetApplies(category, revision.engineeringMode),
+    target: { targetMode: 'gp', targetGpPct: target, gpRule: 1, roundUp: true, ...(gpApproval ? { gpApproval } : {}), standardProfitPct: hasTarget(stored) ? stored.standardProfitPct : profitPct },
+  });
+  const adjusted = boqService.priceBoq({ boqTotal: revision.boqTotal, kWp: null, vatPct, levers, lines });
+  const round2 = v => Math.round((v + Number.EPSILON) * 100) / 100;
+  return {
+    lines, levers, record,
+    figures: {
+      totalCost: round2(cogs), currentPrice: round2(netExclVat), currentGpPct: (netExclVat - cogs) / netExclVat,
+      targetGpPct: target, adjustedPrice: round2(adjusted.netExclVat), adjustedGpPct: adjusted.grossProfitPct,
+      priceDifference: round2(round2(adjusted.netExclVat) - round2(netExclVat)), vatPct, adjustedPriceInclVat: round2(adjusted.grossInclVat),
+      needsApproval: needsGpApproval(target),
+    },
+  };
+}
+
+/**
+ * Applies a GP target to a loaded revision inside the caller's transaction. Whether it MAY be applied
+ * (role, 35% rule, approval) is decided by the caller, gpAdjustmentService.js. Returns what
+ * `afterReprice` needs once the transaction has committed.
+ */
+async function setGpTarget(revision, gpPct, { gpApproval = null, session = null, ...actor } = {}) {
+  const { lines, levers, record, figures } = await gpTargetFor(revision, gpPct, { gpApproval });
+  const result = repriceStored(revision, { lines, levers, record }, actor);
+  await revision.save({ session });
+  return { ...result, figures };
+}
+
+// ------------------------------------------------------------------ Included / Optional / Excluded (29 Dec 2026)
+
+/**
+ * Classifies one BOQ line. The choice is kept with the line's other edits (or its typed line), so it
+ * survives every recalculation; the stored costs do not change, only what counts in the base price.
+ */
+async function setLineClassification(revisionId, component, body = {}, { roles = [], userId = null, userName = null } = {}) {
+  await categoryRegistry.load();
+  const { classification } = body;
+  if (!CLASSIFICATIONS.includes(classification)) throw new ApiError('Classification must be included, optional or excluded.', 400);
+  await editableRevisionFor(revisionId, roles);
+  const revision = await repriceableRevision(revisionId);
+  const scopeOf = l => l.scopeKey || 'main';
+  const lines = plainList(revision.boqLines);
+  const line = lines.find(l => l.component === component && (!body.scopeKey || scopeOf(l) === body.scopeKey));
+  if (!line) throw new ApiError(`BOQ line "${component}" not found on this revision.`, 404);
+  const from = classificationOf(line);
+  if (from === classification) return revision;
+  if (classification !== 'included') assertMayLeaveBase(line, lines);
+
+  const stored = classification === 'included' ? undefined : classification;
+  line.classification = stored;
+  if (line.source === 'manual') {
+    revision.manualLines = plainList(revision.manualLines).map(m => (String(m._id) === line.manualLineId ? { ...m, classification: stored, updatedBy: userId, updatedAt: new Date() } : m));
+  } else {
+    const edits = plainList(revision.lineEdits);
+    const same = e => !e.om && e.component === component && (e.scopeKey || 'main') === scopeOf(line);
+    const { classification: previous, ...entry } = edits.find(same) || { component, scopeKey: scopeOf(line) };
+    revision.lineEdits = [...edits.filter(e => !same(e)), { ...entry, ...(stored ? { classification: stored } : {}), by: userId, byName: userName, at: new Date() }];
+    revision.markModified('lineEdits');
+  }
+
+  // A contingency is a % of the lines it covers, so it follows what is included now.
+  const rules = revision.engineSettingsApplied?.contingency || [];
+  const current = scopeEngine.applyContingency(lines.map(l => {
+    const rule = rules.find(r => r.component === l.component && r.scopeKey === scopeOf(l));
+    return rule ? { ...l, contingency: rule } : l;
+  })).map(({ contingency, ...l }) => l);
+  const levered = withLineLevers(current, { priorLines: current, legacy: { categoryAdditionPct: revision.pricing?.categoryAdditionPct, discountPct: revision.pricing?.discountPct }, defaultCategoryAdditionPct: revision.pricing?.categoryAdditionPct ?? 0 });
+
+  const category = pricedCategory(revision);
+  const byCategory = targetApplies(category, revision.engineeringMode);
+  const target = revision.pricingConfigApplied?.levers || {};
+  let levers = pricingLeversOf(revision.pricing || {});
+  let record = null;
+  if ((byCategory && target.gpFloorPct !== undefined) || hasTarget(target)) ({ levers, record } = solveTarget({ levers, lines: levered, category, target, byCategory }));
+  const result = repriceStored(revision, { lines: levered, levers, record, scopeChanged: true }, { roles, userId, userName });
+  await revision.save();
+  await afterReprice(revision, result);
+  await auditService.record({
+    user: { _id: userId, name: userName }, role: (roles || [])[0] || null, module: 'COMMERCIAL', entity: 'CommercialRevision', entityId: revision._id,
+    entityLabel: `${revision.project.dealNumber || revision.project.projectCode} Rev ${revision.revisionNumber}`, action: 'boq-line-classified',
+    before: { component, classification: from, netExclVat: result.before.pricing?.netExclVat ?? null, cogs: result.before.pricing?.cogs ?? null },
+    after: { component, classification, netExclVat: revision.pricing.netExclVat, cogs: revision.pricing.cogs },
+  });
+  await recordHistory(revision.project._id, [{ field: historyField(component, 'classification'), from, to: classification }], { userId, userName });
   return revision;
 }
 
@@ -1789,7 +1988,7 @@ module.exports = {
   setOmSection,
   setOptionIncludeInProposal,
   applyPricingConfig, addManualLine, updateManualLine, removeManualLine, setItemPick,
-  assertMayEditLines, lineChecker, addProjectLines, copyManualLine, reorderManualLines, editGeneratedLine, restoreAllLines, setScope, removeScope, setWarningReason, setTargetPrice, priceRevisionLines, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling,
+  assertMayEditLines, lineChecker, addProjectLines, copyManualLine, reorderManualLines, editGeneratedLine, restoreAllLines, setScope, removeScope, setWarningReason, setTargetPrice, GP_ADJUST_ROLES, repriceableRevision, gpTargetFor, setGpTarget, afterReprice, setLineClassification, recordHistory, priceRevisionLines, refreshPrices, namedMissingItems, setLinePricing, withLineLevers, withLineSelling,
   createRevision, recomputeCurrentRevision, invalidateCurrentRevision, resetSignedStages, computeAndSave, setBoqLineVendor, carryForwardVendors, carriedOverrides, recalcSummary, selectBoqLineSupplier, calculateDeal,
   // Options (DE-CR-OPT-01, 14 Dec 2026)
   addOption, addOptionFromTemplate, templateInput, renameRevisionOption, setOptionRecommended, removeRevisionOption, recomputeOption, editableOptionRevision,

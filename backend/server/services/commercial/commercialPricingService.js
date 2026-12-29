@@ -53,6 +53,8 @@
 // and are snapshotted onto each revision when it is created.
 'use strict';
 
+const { inBase } = require('../../utils/commercial/boqLineRules');
+
 /** Section 3.3 default levers - the seed for the Finance configuration record, NOT applied directly. */
 const BRIEF_DEFAULT_LEVERS = Object.freeze({
   overheadPct: 0.1,
@@ -219,7 +221,8 @@ function priceCommercialRevision({
   let listCogs = cogs;
   let supplierDiscountAmt = 0;
   if (Array.isArray(lines) && lines.length) {
-    const priced = priceLines(lines, { ...levers, categoryAdditionPct, discountPct, supplierDiscountPct });
+    // Optional and excluded lines are never part of the base price, COGS or GP.
+    const priced = priceLines(lines.filter(inBase), { ...levers, categoryAdditionPct, discountPct, supplierDiscountPct });
     categoryAdditionAmt = priced.reduce((s, l) => s + l.categoryAdditionAmt, 0);
     discountAmt = priced.reduce((s, l) => s + l.discountAmt, 0);
     // COGS is the sum of the lines' NET costs (post supplier discount) - never the list total, even

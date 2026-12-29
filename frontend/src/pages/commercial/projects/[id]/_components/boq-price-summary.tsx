@@ -3,6 +3,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import { CategoryDetail, CommercialPricing, CommercialProject, CommercialRevision, BoqLine } from "@/types/commercial";
 import { unitPriceRows } from "../../../_shared/unitPrices";
+import { OfferTotalsSummary } from "./boq-classification";
 
 const pct = (v: number | null | undefined) => (typeof v === "number" && Number.isFinite(v) ? `${Math.round(v * 1000) / 10}%` : "-");
 
@@ -64,6 +65,7 @@ export default function BoqPriceSummary({ pricing, lines, currency, project, rev
           </div>
         ))}
       </div>
+      {revision?.offerTotals && <OfferTotalsSummary totals={revision.offerTotals} currency={currency} />}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 const ApiError = require('../../utils/apiError');
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
-const { unpricedLines } = require('../../utils/commercial/boqLineRules');
+const { unpricedLines, classificationOf, inBase } = require('../../utils/commercial/boqLineRules');
 const { priceLines, pricingLeversOf, markupMultiplier, grossProfitOf, withGrossProfit } = require('./commercialPricingService');
 
 // Deal Engine BOQ "Pricing" tab (2 Dec 2026) - the MD ONLY. The full pricing breakdown of a revision:
@@ -40,13 +40,20 @@ async function pricingBreakdown(revisionId, { roles }) {
   const priced = priceLines(lines, levers);
 
   const out = lines.map((l, i) => {
-    const p = priced[i];
+    const kind = classificationOf(l);
+    const excluded = kind === 'excluded';
+    // An optional line keeps the standard markup, not an adjusted one: its stored selling figures are the truth.
+    const p = kind === 'optional' && typeof l.lineSellingTotal === 'number'
+      ? { ...priced[i], lineSellingTotal: l.lineSellingTotal, markupAmt: l.lineSellingTotal - priced[i].finalLineTotal, belowCost: !!l.belowCost }
+      : priced[i];
     const costed = typeof l.total === 'number' && Number.isFinite(l.total);
     const cmp = l.supplierComparison || null;
-    const gp = costed ? grossProfitOf({ netExclVat: p.lineSellingTotal, cogs: p.cost }) : { grossProfit: null, grossProfitPct: null };
+    const sells = costed && !excluded;
+    const gp = sells ? grossProfitOf({ netExclVat: p.lineSellingTotal, cogs: p.cost }) : { grossProfit: null, grossProfitPct: null };
     return {
       lineNo: l.lineNo ?? null,
       component: l.component,
+      classification: kind,
       description: l.description || '',
       unit: l.unit,
       qty: l.qty ?? null,
@@ -65,20 +72,24 @@ async function pricingBreakdown(revisionId, { roles }) {
       listCost: costed ? r2(p.listCost) : null,
       supplierDiscountPct: p.supplierDiscountPct ?? 0,
       supplierDiscountAmt: costed ? r2(p.supplierDiscountAmt) : null,
-      markupAmt: costed ? r2(p.markupAmt) : null,
+      markupAmt: sells ? r2(p.markupAmt) : null,
       categoryAdditionPct: p.categoryAdditionPct,
       categoryAdditionAmt: costed ? r2(p.categoryAdditionAmt) : null,
       discountPct: p.discountPct,
       discountAmt: costed ? r2(p.discountAmt) : null,
       finalLineTotal: costed ? r2(p.finalLineTotal) : null,
-      sellingTotal: costed ? r2(p.lineSellingTotal) : null,
-      grossProfit: costed ? r2(gp.grossProfit) : null,
-      grossProfitPct: costed ? gp.grossProfitPct : null,
-      belowCost: costed ? p.belowCost : false,
+      sellingTotal: sells ? r2(p.lineSellingTotal) : null,
+      grossProfit: sells ? r2(gp.grossProfit) : null,
+      grossProfitPct: sells ? gp.grossProfitPct : null,
+      belowCost: sells ? p.belowCost : false,
     };
   });
 
-  const sum = key => r2(out.reduce((s, l) => s + (l[key] || 0), 0));
+  const sumOf = (list, key) => r2(list.reduce((s, l) => s + (l[key] || 0), 0));
+  // The totals reconcile to revision.pricing: included lines only. The others are shown beside them.
+  const sum = key => sumOf(out.filter(inBase), key);
+  const optional = out.filter(l => l.classification === 'optional');
+  const excluded = out.filter(l => l.classification === 'excluded');
   return {
     revision: { id: String(revision._id), revisionNumber: revision.revisionNumber, status: revision.status, calculatedAt: revision.updatedAt || revision.createdAt },
     lines: out,
@@ -94,6 +105,8 @@ async function pricingBreakdown(revisionId, { roles }) {
       grossProfit: sum('grossProfit'),
       // F-03: the same rule as approval and release - a 0 cost without a reason counts too.
       unpricedLines: unpricedLines(lines).map(l => l.component),
+      ...(optional.length ? { optional: { lines: optional.length, lineCost: sumOf(optional, 'lineCost'), sellingTotal: sumOf(optional, 'sellingTotal'), grossProfit: sumOf(optional, 'grossProfit') } } : {}),
+      ...(excluded.length ? { excluded: { lines: excluded.length, lineCost: sumOf(excluded, 'lineCost') } } : {}),
     },
     // The project summary (Config v13 order): COGS, GP, sales bonus, engineering incentive, overhead,
     // contingency, EBITDA, net, VAT, final, per kWp - as stored on the revision, GP and EBITDA under

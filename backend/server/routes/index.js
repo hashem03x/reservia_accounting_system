@@ -193,6 +193,7 @@ const mountRoutes = app => {
   app.use('/api/v1/hr', require('./hr/hrRoute'));
   app.use('/api/v1/commercial/projects', require('./commercial/projectRoute'));
   app.use('/api/v1/commercial/revisions', require('./commercial/revisionRoute'));
+  app.use('/api/v1/commercial/gp-adjustments', require('./commercial/gpAdjustmentRoute'));
   // Developer Note Rev 01, Part A: O&M contracts (standalone, added to a Won project, or from an O&M lead).
   app.use('/api/v1/commercial/om-contracts', require('./commercial/omContractRoute'));
   app.use('/api/v1/commercial/approvals', require('./commercial/approvalRoute'));

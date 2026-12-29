@@ -1,6 +1,8 @@
 'use strict';
 
 const ApiError = require('../apiError');
+const { classificationOf } = require('./boqLineRules');
+const { offerTotals } = require('./offerTotals');
 const { priceCommercialRevision, isBelowGpFloor } = require('../../services/commercial/commercialPricingService');
 
 // Reservia Deal Engine - Changes Required Rev 02 (19 Nov 2026), R1-R4 + R12-R13: the ONE place the
@@ -564,6 +566,10 @@ function redactRevisionFields(out, roles) {
   // 2026 stored it net of the sales bonus and incentive) - commercialPricingService.js#withGrossProfit.
   // eslint-disable-next-line global-require
   if (out.pricing) out.pricing = require('../../services/commercial/commercialPricingService').withGrossProfit(out.pricing);
+  // Base, optional and combined totals: selling figures, for the roles that see the BOQ selling prices.
+  if (canSeePricing(roles) && canView(widestLevel(PROJECT_TAB_MATRIX.pricing, roles)) && canView(widestLevel(PROJECT_TAB_MATRIX.boqSelling, roles)) && (out.boqLines || []).some(l => classificationOf(l) !== 'included')) {
+    out.offerTotals = offerTotals(out);
+  }
   // Pricing confidentiality: a non-pricing role gets the revision with NO money anywhere - the
   // pricing stack (incl. sales bonus = commission), levers, policy override, deal value checks,
   // the engineering result's prices/costs, the price inputs, the BOQ's prices and supplier sources.

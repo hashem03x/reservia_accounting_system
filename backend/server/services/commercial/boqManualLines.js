@@ -4,6 +4,7 @@ const ApiError = require('../../utils/apiError');
 const priceBook = require('./priceBookLookup');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
 const { linePriceFields } = require('./supplierPricing');
+const { CLASSIFICATIONS } = require('../../utils/commercial/boqLineRules');
 const { DC_BREAKER_COMPONENT } = require('./onGridEngine');
 
 // Deal Engine (1 Dec 2026, requirement 6) - BOQ lines added directly on the BOQ tab, and a Price Book item
@@ -26,7 +27,7 @@ const BOQ_UNITS = ['pc', 'set', 'm', 'm²', 'm³', 'L', 'kg', 'kWp', 'day', 'per
 const WHOLE_UNITS = ['pc', 'pcs', 'set'];
 const VAT_BASES = ['excl', 'incl', 'not_stated'];
 // What a manual line carries onto its BOQ line besides quantity and price.
-const DETAIL_KEYS = ['section', 'customerDescription', 'internalNote', 'brandModel', 'zeroCostReason', 'showToCustomer', 'byClient', 'templateCode', 'rateKey', 'vatBasis', 'typedUnitCost', 'supplierNameTyped', 'ownWork', 'quoteDate', 'quoteValidUntil', 'quoteFile', 'sortOrder'];
+const DETAIL_KEYS = ['section', 'customerDescription', 'internalNote', 'brandModel', 'zeroCostReason', 'showToCustomer', 'byClient', 'classification', 'templateCode', 'rateKey', 'vatBasis', 'typedUnitCost', 'supplierNameTyped', 'ownWork', 'quoteDate', 'quoteValidUntil', 'quoteFile', 'sortOrder'];
 // Engine lines whose item is picked on the BOQ tab (no sizing rule - the engineer chooses the item and qty).
 const PICKABLE_COMPONENTS = [DC_BREAKER_COMPONENT];
 const round2 = n => Math.round(n * 100) / 100;
@@ -189,6 +190,10 @@ async function validateManualLine(input, { existing = null, revisionLines = [], 
   }
   if (merged.showToCustomer !== undefined && merged.showToCustomer !== null) out.showToCustomer = flag(merged.showToCustomer);
   out.byClient = flag(merged.byClient) || undefined;
+  const classification = merged.classification || 'included';
+  if (!CLASSIFICATIONS.includes(classification)) throw new ApiError('Classification must be included, optional or excluded.', 400);
+  if (out.byClient && classification !== 'included') throw new ApiError('A line left to the client cannot also be optional or excluded.', 400);
+  out.classification = classification === 'included' ? undefined : classification;
 
   const sections = category ? categoryRegistry.sectionsFor(category) : [];
   const section = text(merged.section, 'Section', 30);

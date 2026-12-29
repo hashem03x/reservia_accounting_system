@@ -8,6 +8,11 @@
 //   marked "by client"    the client does it: zero cost, printed as an exclusion (LI-42 / WI-42)
 //   blank cost            "Price needed": allowed while drafting, blocks approval and release (F-03)
 //   cost of 0             allowed only with a typed reason, else it blocks like a blank cost (F-03)
+//
+// 29 Dec 2026 - every line is Included (also when nothing is stored), Optional or Excluded:
+//   included   part of the base offer: its cost, price and GP count
+//   optional   priced and printed on its own; never in the base price, cost or GP
+//   excluded   not offered: printed under the exclusions, counts nowhere and never blocks anything
 
 const STATUS = Object.freeze({
   NOT_SUPPLIED: 'not_supplied',
@@ -17,13 +22,26 @@ const STATUS = Object.freeze({
   ZERO_WITH_REASON: 'zero_with_reason',
   OUTDATED: 'outdated',
   PRICED: 'priced',
+  EXCLUDED: 'excluded',
 });
+
+const CLASSIFICATIONS = Object.freeze(['included', 'optional', 'excluded']);
+const classificationOf = line => (line && (line.classification === 'optional' || line.classification === 'excluded') ? line.classification : 'included');
+/** Counts in the base offer: totals, COGS, GP, VAT, payback, budget and purchase requests. */
+const inBase = line => !!line && classificationOf(line) === 'included';
+const isOptional = line => classificationOf(line) === 'optional';
+const isExcluded = line => classificationOf(line) === 'excluded';
 
 const isNumber = v => typeof v === 'number' && Number.isFinite(v);
 const hasText = v => typeof v === 'string' && v.trim() !== '';
 
-/** A line the deal really supplies: a quantity above 0 and not left to the client. */
-const isSupplied = line => !!line && isNumber(line.qty) && line.qty > 0 && line.byClient !== true;
+const hasSupply = line => !!line && isNumber(line.qty) && line.qty > 0 && line.byClient !== true;
+/** A line the base offer really supplies: Included, a quantity above 0 and not left to the client. */
+const isSupplied = line => hasSupply(line) && inBase(line);
+/** A line the customer may add at its own price. */
+const isOffered = line => hasSupply(line) && isOptional(line);
+/** A line whose price a customer can see, in the base or as an option: its supplier and quote must be valid. */
+const isQuoted = line => isSupplied(line) || isOffered(line);
 
 /** True when the line's price has passed its validity (a typed quote date, or the Price Book's own flag). */
 function isOutdated(line, now = new Date()) {
@@ -33,6 +51,7 @@ function isOutdated(line, now = new Date()) {
 
 function lineStatus(line, now = new Date()) {
   if (!line) return STATUS.NOT_SUPPLIED;
+  if (isExcluded(line)) return STATUS.EXCLUDED;
   if (line.byClient === true) return STATUS.BY_CLIENT;
   if (line.qty === 0) return STATUS.NOT_SUPPLIED;
   // A blank quantity is an engine placeholder nobody completed: not "zero", still to be priced.
@@ -72,4 +91,8 @@ function customerText(line) {
   return String(line.description || line.component || '').trim();
 }
 
-module.exports = { STATUS, lineStatus, unpricedLines, isFullyPriced, isSupplied, isOutdated, customerLines, customerText };
+/** Optional lines a customer copy prices separately, and excluded lines it names under the exclusions. */
+const optionalLines = lines => (lines || []).filter(l => isOffered(l) && l.showToCustomer !== false);
+const excludedLines = lines => (lines || []).filter(l => isExcluded(l) && l.qty !== 0 && l.showToCustomer !== false);
+
+module.exports = { CLASSIFICATIONS, classificationOf, inBase, isOptional, isExcluded, isOffered, isQuoted, optionalLines, excludedLines, STATUS, lineStatus, unpricedLines, isFullyPriced, isSupplied, isOutdated, customerLines, customerText };

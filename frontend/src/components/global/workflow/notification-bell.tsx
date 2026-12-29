@@ -4,6 +4,7 @@ import { Popover, ScrollArea } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { navIcons } from "@/components/icons";
 import ErrorAlert from "@/components/ui/error-alert";
+import paths from "@/utils/constants/paths";
 import LoadingSection from "@/components/ui/sections/loading";
 import { AppNotification } from "@/types/workflow";
 import { timeSince, workflowDocumentPath } from "./workflow-labels";
@@ -22,6 +23,8 @@ export default function NotificationBell({ onNavigate }: { onNavigate?: () => vo
     setOpened(false);
     onNavigate?.();
     if (n.entity === "WorkflowInstance") navigate(workflowDocumentPath(n.entityId));
+    // A GP request notification carries the project id.
+    if (n.entity === "CommercialGpRequest") navigate(`/${paths.commercial}/${paths.commercialProjects}/${n.entityId}?tab=approvals`);
   }
 
   return (

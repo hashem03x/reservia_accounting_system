@@ -13,6 +13,7 @@ import EmptySection from "@/components/ui/sections/empty";
 import { CommercialPricing, CommercialProject, CommercialRevision, CommercialRole } from "@/types/commercial";
 import { projectTabAccess, canEditFully } from "../../../_shared/dealEnginePermissions";
 import { categoryLabel } from "../../../_shared/categoryLabel";
+import { OfferTotalsSummary } from "./boq-classification";
 
 type Proposal = {
   _id: string;
@@ -208,6 +209,12 @@ export default function ProposalTab({ project, revision }: { project: Commercial
               ))}
             </Table.Tbody>
           </Table>
+        )}
+        {revision?.offerTotals && (
+          <div className="mb-3" data-testid="proposal-offer-totals">
+            <OfferTotalsSummary totals={revision.offerTotals} currency={project.currency} />
+            <p className="mt-1 text-xs text-gray-500">{translate("The customer copy lists optional items with their price and excluded items by name. Lines hidden from the customer are not listed or totalled there.", "تعرض نسخة العميل البنود الاختيارية بأسعارها والبنود المستبعدة بأسمائها. البنود المخفية عن العميل لا تُدرج ولا تُجمع فيها.")}</p>
+          </div>
         )}
         <p className="text-sm text-gray-600">
           {translate(

@@ -44,5 +44,5 @@ export default function CommercialLayout() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [translate, role]
   );
-  return <AppShell sections={sections} subtitle={translate("Deal Engine", "محرك الصفقات")} scope="deal-engine" roleLabel={systemRoleLabel("COMMERCIAL", role, translate)} navTestId="deal-engine-nav" />;
+  return <AppShell sections={sections} subtitle={translate("Deal Engine", "محرك الصفقات")} scope="deal-engine" roleLabel={systemRoleLabel("COMMERCIAL", role, translate)} navTestId="deal-engine-nav" showNotifications />;
 }

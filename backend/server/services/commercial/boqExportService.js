@@ -9,9 +9,10 @@ const pctText = v => (v == null || !Number.isFinite(v) ? '-' : `${Math.round(v *
 const CommercialRevision = require('../../models/commercial/commercialRevisionModel');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
-const { STATUS, lineStatus, unpricedLines } = require('../../utils/commercial/boqLineRules');
+const { STATUS, lineStatus, unpricedLines, classificationOf, inBase, optionalLines, excludedLines } = require('../../utils/commercial/boqLineRules');
 const proposalScopes = require('./proposalScopes');
-const { scopeRows } = require('./proposalPdf');
+const { scopeRows, offerText, qtyText } = require('./proposalPdf');
+const { offerTotals } = require('../../utils/commercial/offerTotals');
 const { PROJECT_TAB_MATRIX, widestLevel, canView, canSeePricing, canSeeCosts, scrubMoneyText } = require('../../utils/commercial/dealEnginePermissions');
 
 // Deal Engine - export one revision's BOQ (Excel or CSV). Built from the STORED revision in MongoDB
@@ -77,6 +78,7 @@ const SPEC_ATTRS = [
 
 // DE-CR-CAT-01 Rev 03: the BOQ section, price status and line texts of the internal export.
 const DETAIL_COLUMNS = [
+  { key: 'classification', header: 'Classification', width: 14 },
   { key: 'section', header: 'Section', width: 28 },
   { key: 'status', header: 'Status', width: 18, cost: true },
   { key: 'customerDescription', header: 'Customer Description', width: 36 },
@@ -88,8 +90,9 @@ const DETAIL_COLUMNS = [
 ];
 const STATUS_LABEL = {
   [STATUS.NOT_SUPPLIED]: 'Not supplied', [STATUS.BY_CLIENT]: 'By client', [STATUS.PRICE_NEEDED]: 'Price needed', [STATUS.ZERO_NEEDS_REASON]: 'Zero cost: reason needed',
-  [STATUS.ZERO_WITH_REASON]: 'Zero cost (reason given)', [STATUS.OUTDATED]: 'Price outdated', [STATUS.PRICED]: 'Priced',
+  [STATUS.ZERO_WITH_REASON]: 'Zero cost (reason given)', [STATUS.OUTDATED]: 'Price outdated', [STATUS.PRICED]: 'Priced', [STATUS.EXCLUDED]: 'Excluded',
 };
+const CLASS_LABEL = { included: 'Included', optional: 'Optional', excluded: 'Excluded' };
 const isUnpriced = line => unpricedLines([line]).length > 0;
 
 function detailOf(line, project, costs) {
@@ -97,6 +100,7 @@ function detailOf(line, project, costs) {
   const section = line.section ? categoryRegistry.sectionsFor(group?.category).find(s => s.key === line.section)?.en || line.section : '';
   const text = v => (costs ? v || '' : scrubMoneyText(v || ''));
   return {
+    classification: CLASS_LABEL[classificationOf(line)],
     section,
     customerDescription: text(line.customerDescription),
     brandModel: line.brandModel || '',
@@ -197,6 +201,30 @@ async function loadExport(revisionId, roles) {
   return { revision, project: p, rows, columns, costs, pricing, currency, fileBase };
 }
 
+const sumOf = (rows, key) => rows.reduce((s, r) => s + (r[key] || 0), 0);
+const rowsOf = (rows, kind) => rows.filter(r => r.classification === CLASS_LABEL[kind]);
+
+/**
+ * The total rows under the BOQ, by column key. The first is the base offer (included lines); optional
+ * and excluded lines, when there are any, are totalled apart. Selling roles also get all options together.
+ */
+function totalRows({ revision, rows, pricing }) {
+  const base = rowsOf(rows, 'included');
+  const optional = rowsOf(rows, 'optional');
+  const excluded = rowsOf(rows, 'excluded');
+  const net = revision.pricing?.netExclVat;
+  const selling = pricing && net != null;
+  const sums = list => ({ total: sumOf(list, 'total'), finalLineTotal: sumOf(list, 'finalLineTotal') });
+  const out = [{ label: 'BOQ TOTAL', ...sums(base), total: revision.boqTotal ?? sumOf(base, 'total'), ...(selling ? { lineSellingTotal: net, lineAfterCategoryAddition: sumOf(base, 'lineAfterCategoryAddition') } : {}) }];
+  if (optional.length) {
+    const offer = offerTotals(revision);
+    out.push({ label: 'OPTIONAL TOTAL', ...sums(optional), ...(selling ? { lineSellingTotal: offer.optional.netExclVat, lineAfterCategoryAddition: sumOf(optional, 'lineAfterCategoryAddition') } : {}) });
+    if (selling) out.push({ label: 'TOTAL WITH ALL OPTIONS', lineSellingTotal: offer.withAllOptions.netExclVat });
+  }
+  if (excluded.length) out.push({ label: 'EXCLUDED (in no total)', ...sums(excluded) });
+  return out;
+}
+
 /** Category subtotals in the order the categories first appear. */
 function subtotals(rows) {
   const map = new Map();
@@ -241,7 +269,13 @@ async function customerExport(revisionId, roles) {
     const er = g.result;
     const eng = g.template === 'pv' ? { structure: g.input.structureType, moduleBrand: er.module?.brand, inverterBrand: er.inverter?.brand, inverterModel: er.inverter?.model, inverterKw: er.inverter?.ratedKw, moduleW: er.module?.pmaxW } : null;
     const supplied = g.template === 'pv' ? scopeRows(g.lines, eng).map(([item, description, qty]) => [name, item, description, qty]) : proposalScopes.sectionRows(g).map(([section, text]) => [name, section, text, '']);
-    return [...supplied, ...proposalScopes.byClientTexts(g.lines).map(text => [name, 'By the client (not included)', text, ''])];
+    const offered = (label, list, qty) => list.map(l => [name, label, offerText(l, g.template === 'pv', { structure: g.input.structureType }), qty(l)]);
+    return [
+      ...supplied,
+      ...proposalScopes.byClientTexts(g.lines).map(text => [name, 'By the client (not included)', text, '']),
+      ...offered('Optional (priced separately)', optionalLines(g.lines), l => qtyText(l.qty, l.unit)),
+      ...offered('Excluded (not offered)', excludedLines(g.lines), () => ''),
+    ];
   });
   const fileBase = `Scope_${project.projectCode || 'project'}_Rev${revision.revisionNumber}`.replace(/[^A-Za-z0-9_.-]+/g, '-');
   const title = `Scope of supply - ${project.projectCode || ''} ${project.name || ''}`;
@@ -298,27 +332,16 @@ async function buildXlsx(revisionId, { roles, user, customer = false } = {}) {
   const last = 4 + rows.length;
   ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: last, column: columns.length } };
   if (costs) {
-    const totalCol = columns.findIndex(c => c.key === 'total') + 1;
-    const tr = ws.getRow(last + 1);
-    tr.getCell(1).value = 'BOQ TOTAL';
-    tr.getCell(totalCol).value = revision.boqTotal ?? rows.reduce((s, r) => s + (r.total || 0), 0);
-    tr.getCell(totalCol).numFmt = '#,##0.00';
-    const fltCol = columns.findIndex(c => c.key === 'finalLineTotal') + 1;
-    if (fltCol > 0) {
-      tr.getCell(fltCol).value = rows.reduce((s, r) => s + (r.finalLineTotal || 0), 0);
-      tr.getCell(fltCol).numFmt = '#,##0.00';
-    }
-    const sellingCol = columns.findIndex(c => c.key === 'lineSellingTotal') + 1;
-    if (sellingCol > 0 && revision.pricing && revision.pricing.netExclVat != null) {
-      tr.getCell(sellingCol).value = revision.pricing.netExclVat;
-      tr.getCell(sellingCol).numFmt = '#,##0.00';
-      const caCol = columns.findIndex(c => c.key === 'lineAfterCategoryAddition') + 1;
-      if (caCol > 0) {
-        tr.getCell(caCol).value = rows.reduce((s, r) => s + (r.lineAfterCategoryAddition || 0), 0);
-        tr.getCell(caCol).numFmt = '#,##0.00';
-      }
-    }
-    tr.eachCell(c => { c.font = { bold: true }; c.fill = SOFT_FILL; });
+    totalRows({ revision, rows, pricing }).forEach((t, n) => {
+      const tr = ws.getRow(last + 1 + n);
+      tr.getCell(1).value = t.label;
+      columns.forEach((c, j) => {
+        if (t[c.key] == null) return;
+        tr.getCell(j + 1).value = t[c.key];
+        tr.getCell(j + 1).numFmt = '#,##0.00';
+      });
+      tr.eachCell(c => { c.font = { bold: true }; c.fill = SOFT_FILL; });
+    });
   }
 
   // Summary sheet: deal/revision information, category subtotals, pricing (if visible).
@@ -331,16 +354,36 @@ async function buildXlsx(revisionId, { roles, user, customer = false } = {}) {
     r.getCell(1).font = { bold: true };
   }
   ss.addRow([]);
+  const included = rowsOf(rows, 'included');
+  const categoryRows = list => {
+    for (const s of subtotals(list)) {
+      const r = costs ? ss.addRow([s.category, s.total, s.lines, s.unpriced || '']) : ss.addRow([s.category, s.lines]);
+      if (costs) r.getCell(2).numFmt = '#,##0.00';
+    }
+  };
   const h = ss.addRow(['Category', costs ? `Subtotal (${currency})` : 'Lines', costs ? 'Lines' : '', costs ? 'Unpriced lines' : '']);
   h.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = HEAD_FILL; });
-  for (const s of subtotals(rows)) {
-    const r = costs ? ss.addRow([s.category, s.total, s.lines, s.unpriced || '']) : ss.addRow([s.category, s.lines]);
-    if (costs) r.getCell(2).numFmt = '#,##0.00';
-  }
+  categoryRows(included);
   if (costs) {
-    const t = ss.addRow(['BOQ TOTAL (direct cost)', revision.boqTotal ?? null, rows.length]);
+    const t = ss.addRow(['BOQ TOTAL (direct cost)', revision.boqTotal ?? null, included.length]);
     t.getCell(2).numFmt = '#,##0.00';
     t.eachCell(c => { c.font = { bold: true }; c.fill = SOFT_FILL; });
+  }
+  for (const [title, kind] of [['Optional, priced separately', 'optional'], ['Excluded, in no total', 'excluded']]) {
+    const list = rowsOf(rows, kind);
+    if (!list.length) continue;
+    ss.addRow([]);
+    ss.addRow([title]).font = { bold: true };
+    categoryRows(list);
+  }
+  if (columns.some(c => c.selling) && revision.pricing?.netExclVat != null && included.length !== rows.length) {
+    const offer = offerTotals(revision);
+    ss.addRow([]);
+    ss.addRow(['Offer totals', `Excl. VAT (${currency})`, 'VAT', 'Incl. VAT']).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = HEAD_FILL; });
+    for (const [label, t] of [['Base offer', offer.base], ['Optional items', offer.optional], ['With all optional items', offer.withAllOptions]]) {
+      const r = ss.addRow([label, t.netExclVat, t.vatAmt, t.grossInclVat]);
+      for (const i of [2, 3, 4]) r.getCell(i).numFmt = '#,##0.00';
+    }
   }
   if (pricing && revision.pricing) {
     const p = withGrossProfit(revision.pricing);
@@ -390,19 +433,11 @@ async function buildCsv(revisionId, { roles, customer = false } = {}) {
   const lines = [columns.map(c => csvField(c.header)).join(',')];
   for (const r of rows) lines.push(columns.map(c => csvField(r[c.key])).join(','));
   if (costs) {
-    const totalIdx = columns.findIndex(c => c.key === 'total');
-    const t = columns.map(() => '');
-    t[0] = 'BOQ TOTAL';
-    t[totalIdx] = csvField(revision.boqTotal ?? rows.reduce((s, r) => s + (r.total || 0), 0));
-    const fltIdx = columns.findIndex(c => c.key === 'finalLineTotal');
-    if (fltIdx >= 0) t[fltIdx] = csvField(rows.reduce((s, r) => s + (r.finalLineTotal || 0), 0));
-    const sellingIdx = columns.findIndex(c => c.key === 'lineSellingTotal');
-    if (sellingIdx >= 0 && revision.pricing && revision.pricing.netExclVat != null) {
-      t[sellingIdx] = csvField(revision.pricing.netExclVat);
-      const caIdx = columns.findIndex(c => c.key === 'lineAfterCategoryAddition');
-      if (caIdx >= 0) t[caIdx] = csvField(rows.reduce((s, r) => s + (r.lineAfterCategoryAddition || 0), 0));
+    for (const total of totalRows(data)) {
+      const t = columns.map(c => (total[c.key] == null ? '' : csvField(total[c.key])));
+      t[0] = csvField(total.label);
+      lines.push(t.join(','));
     }
-    lines.push(t.join(','));
   }
   // UTF-8 with a BOM (Excel opens Arabic text and EGP amounts correctly) and CRLF row endings.
   return csvFile(lines, data.fileBase);

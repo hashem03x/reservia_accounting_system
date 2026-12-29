@@ -9,7 +9,7 @@ import SectionCard from "@/components/ui/section-card";
 import { BoqLine, CommercialProject, CommercialRevision, CommercialRole, EngineeringWarning } from "@/types/commercial";
 import { canEdit, canSeeCosts, projectTabAccess } from "../../../_shared/dealEnginePermissions";
 import { ENGINEERING_STATUS, engineeringStatusOf } from "../../../_shared/engineeringStatus";
-import { lineStatus } from "../../../_shared/boqLineStatus";
+import { classificationOf, isIncluded, lineStatus } from "../../../_shared/boqLineStatus";
 import { findCategory } from "../../../_shared/categories";
 
 const has = (lines: BoqLine[], code: string, words: RegExp) => lines.some((l) => Number(l.qty) > 0 && !l.byClient && (l.templateCode === code || words.test(l.component)));
@@ -28,13 +28,13 @@ export default function ApprovalFacts({ project, revision, onChanged }: { projec
   const status = engineeringStatusOf(project, revision);
   const lines = revision.boqLines || [];
   const manual = lines.filter((l) => l.source === "manual");
-  const costOf = (list: BoqLine[]) => list.reduce((t, l) => t + (l.netTotal ?? l.total ?? 0), 0);
+  const costOf = (list: BoqLine[]) => list.filter(isIncluded).reduce((t, l) => t + (l.netTotal ?? l.total ?? 0), 0);
   const total = costOf(lines);
   // Only typed prices have a quote: Price Book, client and own-work lines do not.
   // 5.2: only a line above the limit is flagged. Without the line total that can not be said, so no row (and no hint of the amount).
   const limit = project.state?.quoteFileAboveEgp;
   const flagsQuotes = manual.length > 0 && (limit === undefined || costs);
-  const noQuote = manual.filter((l) => Number(l.qty) > 0 && !l.materialItemKey && !l.byClient && !l.ownWork && !l.quoteFile && (limit === undefined || Number(l.total) > limit));
+  const noQuote = manual.filter((l) => Number(l.qty) > 0 && !l.materialItemKey && !l.byClient && !l.ownWork && classificationOf(l) !== "excluded" && !l.quoteFile && (limit === undefined || Number(l.total) > limit));
   const statuses = costs ? lines.map((l) => ({ l, s: lineStatus(l) })) : [];
   const outdated = statuses.filter((x) => x.s === "outdated").map((x) => x.l.component);
   const unpriced = statuses.filter((x) => x.s === "price_needed" || x.s === "zero_needs_reason").map((x) => x.l.component);

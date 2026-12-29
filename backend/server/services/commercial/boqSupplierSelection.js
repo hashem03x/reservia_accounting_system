@@ -1,7 +1,7 @@
 'use strict';
 
 const { offerPriceInfo, linePriceFields } = require('./supplierPricing');
-const { isSupplied, isFullyPriced, unpricedLines } = require('../../utils/commercial/boqLineRules');
+const { isQuoted, isFullyPriced, unpricedLines } = require('../../utils/commercial/boqLineRules');
 
 // Reservia Deal Engine - supplier selection on BOQ lines (pure; no database access).
 //
@@ -164,7 +164,7 @@ function supplierSummary(lines) {
 /** C20-style blockers from supplier selection: invalid manual choices (one reason per line). */
 function selectionBlockers(lines) {
   return (lines || [])
-    .filter(l => isSupplied(l) && l.supplierComparison && l.supplierComparison.status === 'selection-invalid')
+    .filter(l => isQuoted(l) && l.supplierComparison && l.supplierComparison.status === 'selection-invalid')
     .map(l => `${l.component} (${l.description}): the manually selected supplier is no longer valid - ${l.supplierComparison.selection?.invalidReason || 'choose another supplier or reset to Best Price'}`);
 }
 

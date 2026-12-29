@@ -7,7 +7,8 @@ import errorMessage from "@/utils/helpers/error-message";
 import { notifySuccess } from "@/utils/helpers/notifiers";
 import SectionCard from "@/components/ui/section-card";
 import { ExecutiveReviewPanel, OptionTierPanel } from "./option-set-approval";
-import { ApprovalWorkflowStage, ApprovalWorkflowView, CommercialProject, CommercialRevision } from "@/types/commercial";
+import { ApprovalWorkflowStage, ApprovalWorkflowViewWithGp, CommercialProject, CommercialRevision } from "@/types/commercial";
+import GpRequestPanel from "./gp-request-panel";
 import ApprovalFacts from "./approval-facts";
 
 const STATUS_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red", Pending: "gray", "Requires Reapproval": "orange" };
@@ -25,7 +26,7 @@ const ACTION_COLOR: Record<string, string> = { Approved: "teal", Rejected: "red"
 export default function ApprovalsTab({ revision, onChanged, project }: { revision: CommercialRevision; onChanged: () => void; project?: CommercialProject }) {
   const { translate, language } = useLanguage();
   const privateRequest = usePrivateRequest();
-  const [view, setView] = useState<ApprovalWorkflowView | null>(null);
+  const [view, setView] = useState<ApprovalWorkflowViewWithGp | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -34,7 +35,7 @@ export default function ApprovalsTab({ revision, onChanged, project }: { revisio
   async function load() {
     try {
       const res = await privateRequest({ url: `commercial/approvals/${revision._id}/workflow`, language });
-      setView(res.data as ApprovalWorkflowView);
+      setView(res.data as ApprovalWorkflowViewWithGp);
       setLoadError(null);
     } catch (e) {
       setLoadError(errorMessage(e));
@@ -115,6 +116,15 @@ export default function ApprovalsTab({ revision, onChanged, project }: { revisio
 
       <OptionTierPanel tier={view.optionTier} />
       {project && <ApprovalFacts project={project} revision={revision} onChanged={onChanged} />}
+      <GpRequestPanel
+        requests={view.gpRequests}
+        currency={project?.currency || "EGP"}
+        onDecided={() => {
+          load();
+          onChanged();
+        }}
+        onRefused={load}
+      />
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         {view.stages.map((s) => (

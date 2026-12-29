@@ -238,14 +238,16 @@ async function deleteProject(id, { user, roles, reason, confirm }) {
     const approvals = await db.collection('commercialapprovals').find({ $or: [{ project: p._id }, { revision: { $in: revisionIds } }] }, { session }).toArray();
     const proposals = await db.collection('commercialproposals').find({ project: p._id }, { session }).toArray();
     const documents = await db.collection('attachments').find({ ownerType: 'CommercialProject', owner: p._id }, { projection: { originalName: 1, contentType: 1, size: 1, sha256: 1, category: 1, createdAt: 1, uploadedBy: 1 }, session }).toArray();
-    let snapshot = { project: p, revisions, approvals, proposals, documents };
+    const gpRequests = await db.collection('commercialgprequests').find({ project: p._id }, { session }).toArray();
+    let snapshot = { project: p, revisions, approvals, gpRequests, proposals, documents };
     if (Buffer.byteLength(JSON.stringify(snapshot)) > 12 * 1024 * 1024) {
       // Keep within a document's size limit: full project, approvals, proposals; revision headers only.
-      snapshot = { project: p, revisions: revisions.map(r => ({ _id: r._id, revisionNumber: r.revisionNumber, status: r.status, releaseStatus: r.releaseStatus, pricing: r.pricing, createdAt: r.createdAt })), approvals, proposals, documents, truncated: true };
+      snapshot = { project: p, revisions: revisions.map(r => ({ _id: r._id, revisionNumber: r.revisionNumber, status: r.status, releaseStatus: r.releaseStatus, pricing: r.pricing, createdAt: r.createdAt })), approvals, gpRequests, proposals, documents, truncated: true };
     }
     await logAction({ action: 'delete', project: p, user, reason: why, deps, snapshot, session });
 
     await db.collection('commercialapprovals').deleteMany({ $or: [{ project: p._id }, { revision: { $in: revisionIds } }] }, { session });
+    await db.collection('commercialgprequests').deleteMany({ project: p._id }, { session });
     await db.collection('commercialproposals').deleteMany({ project: p._id }, { session });
     await db.collection('commercialrevisions').deleteMany({ project: p._id }, { session });
     await db.collection('commercialprojects').deleteOne({ _id: p._id }, { session });

@@ -6,12 +6,13 @@ const CommercialProject = require('../../models/commercial/commercialProjectMode
 const { ensureDealIdentifiers, proposalNumberFor } = require('./dealNumberService');
 const pricingConfigService = require('./pricingConfigService');
 const { proposalSettings, engineSettings, paymentTermsFor } = require('./dealEngineSettings');
-const { renderProposalPdf } = require('./proposalPdf');
+const { renderProposalPdf, offerText, qtyText } = require('./proposalPdf');
 const attachments = require('../files/attachmentService');
 const supplierPricing = require('./supplierPricing');
 const MaterialItem = require('../../models/commercial/materialItemModel');
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
-const { STATUS } = require('../../utils/commercial/boqLineRules');
+const { STATUS, inBase, optionalLines, excludedLines } = require('../../utils/commercial/boqLineRules');
+const { offerTotals } = require('../../utils/commercial/offerTotals');
 const { unpricedRevisionLines, releaseBlockingLines } = require('./approvalService');
 const scopes = require('./proposalScopes');
 
@@ -90,7 +91,7 @@ const EQUIPMENT_LINES = {
  * An option's own warrantyHeadline (if set) still wins; with no line at all the general short form is used.
  */
 function optionWarranty(option, settings, engineering = {}) {
-  const lines = (option.boqLines || []).filter(l => l && l.qty !== 0 && !l.byClient);
+  const lines = (option.boqLines || []).filter(l => l && l.qty !== 0 && !l.byClient && inBase(l));
   const byEq = settings.warrantyByEquipment || {};
   const brands = { modules: engineering.moduleBrand || null, inverter: engineering.inverterBrand || null };
   const items = [];
@@ -174,6 +175,19 @@ function systemWords(project, revision) {
 }
 
 /**
+ * The optional and excluded lines of one option as the customer reads them; undefined when every
+ * line is included, so such a proposal carries no new data. Hidden lines are neither listed nor totalled.
+ */
+function offerOf(option, pricing, { pv, eng }) {
+  const lines = withoutSupplierOffers(option.boqLines);
+  const text = l => offerText(l, pv && (!l.scopeKey || l.scopeKey === 'main'), eng);
+  const items = optionalLines(lines).map(l => ({ description: text(l), qty: qtyText(l.qty, l.unit), price: l.lineSellingTotal ?? null }));
+  const excluded = [...new Set(excludedLines(lines).map(text))];
+  if (!items.length && !excluded.length) return undefined;
+  return { items, excluded, ...(items.length ? { totals: offerTotals({ pricing, boqLines: lines.filter(l => l.showToCustomer !== false) }) } : {}) };
+}
+
+/**
  * Deal Engine Change Request DE-CR-OPT-01 (14 Dec 2026), Part 1 section 6: one option's worth of
  * everything the proposal PDF prints - the exact same fields buildProposalData always computed from
  * `revision` directly, now computed from one OPTION (same field names: pricing/boqLines/
@@ -189,10 +203,13 @@ function buildOptionData({ project, option: whole, words, settings, items = new 
   const p = option.pricing ? require('./commercialPricingService').withGrossProfit(option.pricing) : {};
   const er = option.engineeringResult || {};
   const ei = option.engineeringInput || {};
+  const all = option.boqLines || [];
+  // Equipment wording comes from the included lines only.
+  const lines = all.filter(inBase);
+  const notIncluded = rx => all.some(l => rx.test(l.component)) && !lines.some(l => rx.test(l.component));
   // eslint-disable-next-line global-require
   const capacity = require('./revisionOptions').optionCapacity(option);
   const designKwp = capacity.designKwp;
-  const lines = option.boqLines || [];
   const moduleLine = lines.find(l => /^PV Modules/i.test(l.component));
   const batteryLine = lines.find(l => /batter/i.test(l.component));
   const smallMax = settings.paymentTerms.smallDealMaxNetEgp;
@@ -218,6 +235,9 @@ function buildOptionData({ project, option: whole, words, settings, items = new 
       acFeederRuns: er.acCable && er.acCable.sizingVersion ? er.acCable.parallelRuns ?? null : null,
       acFeederCable: er.acCable && er.acCable.sizingVersion ? er.acCable.cableSize ?? null : null,
       batteryKwh: capacity.batteryKwh,
+      ...(notIncluded(/inverter/i) ? { inverterKw: null, inverterModel: null, inverterBrand: null } : {}),
+      ...(notIncluded(/^Mounting Structure/i) ? { structure: null } : {}),
+      ...(notIncluded(/^AC Cable$/i) ? { acFeeder: null, acFeederRuns: null, acFeederCable: null } : {}),
     },
     boqLines: withoutSupplierOffers(whole.boqLines),
     // Developer Note Rev 01, P1 + client retest 18 Dec 2026: the warranty of THIS option - per equipment
@@ -231,8 +251,14 @@ function buildOptionData({ project, option: whole, words, settings, items = new 
     // Client retest 18 Dec 2026: the category's terms (C&I 70/20/10), unless the option overrides them.
     paymentTerms: option.paymentTermsOverride || paymentTermsFor(settings, option.category || project.category),
   };
-  if (pv && groups.length === 1) return data;
-  return withScopes(data, { option: whole, project, groups, settings, items });
+  const { structure, acFeeder, acFeederRuns, acFeederCable } = data.engineering;
+  const offer = offerOf(whole, p, { pv, eng: { structure, acFeeder, acFeederRuns, acFeederCable } });
+  if (offer) data.offer = offer;
+  // A scope offered only as optional or excluded lines is not part of the scope of supply.
+  const supplied = groups.filter(g => g.key === 'main' || !g.lines.length || g.lines.some(inBase));
+  const shown = supplied.length ? supplied : groups;
+  if (pv && shown.length === 1) return data;
+  return withScopes(data, { option: whole, project, groups: shown, settings, items });
 }
 
 /** Adds the non-PV scopes of a lighting / water heating / combined option (section 7). */
@@ -383,7 +409,7 @@ function buildProposalData({ project, revision, proposalNumber, issueDate, setti
   };
   // M4: a single-option proposal prints the O&M section from the top-level data.
   if (primary.omOffer) data.omOffer = primary.omOffer;
-  for (const k of ['scopes', 'om', 'scopeTexts', 'pv', 'pvTotals', 'pvLines']) if (primary[k] !== undefined) data[k] = primary[k];
+  for (const k of ['scopes', 'om', 'scopeTexts', 'pv', 'pvTotals', 'pvLines', 'offer']) if (primary[k] !== undefined) data[k] = primary[k];
   // B-15: one option priced without completed engineering makes the whole document a budget offer.
   if (rawOptions.some(o => scopes.isBudgetOffer(o, project))) {
     data.budgetOffer = scopes.scopeTexts(settings.scopes).budgetOffer;

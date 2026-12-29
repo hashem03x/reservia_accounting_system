@@ -7,7 +7,8 @@ const { roleLabel, canSeePricing } = require('../../utils/commercial/dealEngineP
 const { fingerprints, changedParts } = require('../../utils/commercial/approvalFingerprint');
 const auditService = require('../system/auditService');
 const { getOptions } = require('./revisionOptions');
-const { unpricedLines, isSupplied } = require('../../utils/commercial/boqLineRules');
+const { unpricedLines, isQuoted, inBase } = require('../../utils/commercial/boqLineRules');
+const { gpApprovalProblem } = require('../../utils/commercial/gpRule');
 
 // Reservia Deal Engine - the approval workflow. Everything is enforced HERE (server side, from the
 // authenticated user's own Commercial roles) - the Approvals tab only reflects it.
@@ -248,8 +249,20 @@ function unpricedRevisionLines(revision, options = getOptions(revision)) {
 /** T-04: in basic mode a typed line also needs who does it - a supplier, a Price Book item or own work. */
 function missingSupplierLines(revision) {
   return optionsOf(revision).filter(o => o.engineeringMode === 'basic').flatMap(o => (o.boqLines || [])
-    .filter(l => l.source === 'manual' && isSupplied(l) && !l.materialItemKey && !l.ownWork && !l.supplierNameTyped && !l.supplierName && !l.supplierCode)
+    .filter(l => l.source === 'manual' && isQuoted(l) && !l.materialItemKey && !l.ownWork && !l.supplierNameTyped && !l.supplierName && !l.supplierCode)
     .map(l => ({ component: l.component, message: `"${l.component}" has no supplier` })));
+}
+
+/** Every priced line was made optional or excluded: there is nothing to sell at the base price. */
+function noBaseOffer(option) {
+  const lines = option.boqLines || [];
+  return lines.some(l => !inBase(l)) && !lines.some(l => inBase(l) && l.total > 0);
+}
+
+/** Options priced below the GP that needs the MD's own approval first, without a valid one. */
+function gpApprovalProblems(revision) {
+  const opts = optionsOf(revision);
+  return opts.map(o => ({ key: o.key, problem: gpApprovalProblem(o) })).filter(x => x.problem).map(x => (opts.length > 1 ? `Option ${x.key}: ${x.problem}` : x.problem));
 }
 
 /** Why an approval can not be given yet (text), or null. */
@@ -260,6 +273,8 @@ function approvalBlockedByLines(revision) {
   const why = [];
   if (lines.length) why.push(`${lines.map(l => l.message).join('; ')}. Price ${lines.length > 1 ? 'these lines' : 'this line'}, set the quantity to 0, or give the reason for a true 0.`);
   if (unsupplied.length) why.push(`${unsupplied.map(l => l.message).join('; ')}. Choose the supplier, or mark it as own work.`);
+  if (optionsOf(revision).some(noBaseOffer)) why.push('No priced line is Included, so there is no base offer. Include at least one priced line.');
+  why.push(...gpApprovalProblems(revision));
   return why.length ? why.join(' ') : null;
 }
 
@@ -273,7 +288,7 @@ function releaseBlockingLines(revision) {
 
 function computeReleaseStatus(revision) {
   if (revision.status === 'Draft') return 'NOT RELEASED';
-  if (releaseBlockingLines(revision).length) return 'NOT RELEASED';
+  if (releaseBlockingLines(revision).length || gpApprovalProblems(revision).length) return 'NOT RELEASED';
   if (isV3(revision)) {
     const s1 = revision.stage1?.status === 'Approved';
     const s2 = revision.stage2?.status === 'Approved';
@@ -671,6 +686,8 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
   });
   const revisions = await CommercialRevision.find({ project: revision.project }).select('revisionNumber createdAt isCurrent').sort({ revisionNumber: 1 }).lean();
   const records = await CommercialApproval.find({ revision: { $in: revisions.map(r => r._id) } }).sort({ createdAt: 1 }).lean();
+  // eslint-disable-next-line global-require
+  const gpRequests = await require('./gpAdjustmentService').listGpRequests(revision._id, { userId, roles });
   const timeline = [
     ...revisions.map(r => ({ at: r.createdAt, kind: 'revision', revisionNumber: r.revisionNumber, text: `Revision ${r.revisionNumber} created${r.isCurrent ? ' (current)' : ''}` })),
     ...records.map(a => ({
@@ -693,6 +710,7 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
     finalApproval: revision.finalApproval?.approvedAt ? { approvedAt: revision.finalApproval.approvedAt, byName: revision.finalApproval.byName, byRole: roleLabel(revision.finalApproval.byRole), revisionNumber: revision.finalApproval.revisionNumber, calculatedAt: revision.finalApproval.calculatedAt } : null,
     stages,
     timeline,
+    gpRequests,
   };
 }
 
@@ -705,6 +723,8 @@ async function getWorkflowView(revisionId, { userId, roles = [] }) {
  * once the stage is approved, returned, reset by a recalculation (Draft) or the deal is closed.
  * The approval workflow itself is unchanged. No price, cost, gross profit, supplier or commission
  * figure is returned to anyone (the MD-only reasons say why the MD must sign, as the Approvals tab does).
+ *
+ * The MD also gets the pending overall GP requests (kind 'gp', with their GP and prices).
  *
  * @returns {Promise<Array>} newest first
  */
@@ -756,6 +776,8 @@ async function listApprovalTasks({ userId, roles = [] }) {
       });
     }
   }
+  // eslint-disable-next-line global-require
+  tasks.push(...await require('./gpAdjustmentService').listGpTasks({ userId, roles, projects }));
   return tasks.sort((a, b) => (b.submittedAt ? new Date(b.submittedAt).getTime() : 0) - (a.submittedAt ? new Date(a.submittedAt).getTime() : 0));
 }
 

@@ -5,7 +5,8 @@ import useDataHandler from "@/hooks/useDataHandler";
 import { formatAmount } from "@/utils/helpers/format-amount";
 import errorMessage from "@/utils/helpers/error-message";
 import { DataTable, DataTableContainer, dataTableHeadClassName } from "@/components/ui/data-table";
-import { CommercialProject, CommercialRevision } from "@/types/commercial";
+import { CommercialProject, CommercialRevision, LineClassification } from "@/types/commercial";
+import { ClassificationBadge } from "./boq-classification";
 import PricingSummary, { SummaryPricing } from "./pricing-summary";
 import { ScopeSubtotals, SectionShares, TargetPriceControl } from "./pricing-extras";
 import useFormOptions from "../../../_shared/useFormOptions";
@@ -29,10 +30,11 @@ type Line = {
   markupAmt: number | null;
   categoryAdditionPct: number; categoryAdditionAmt: number | null; discountPct: number; discountAmt: number | null;
   finalLineTotal: number | null; sellingTotal: number | null; grossProfit: number | null; grossProfitPct: number | null; belowCost: boolean;
+  classification?: LineClassification;
 };
 type Breakdown = {
   lines: Line[];
-  totals: { lineCost: number; listCost: number; supplierDiscountAmt: number; markupAmt: number; categoryAdditionAmt: number; discountAmt: number; finalLineTotal: number; sellingTotal: number; grossProfit: number; unpricedLines: string[] };
+  totals: { lineCost: number; listCost: number; supplierDiscountAmt: number; markupAmt: number; categoryAdditionAmt: number; discountAmt: number; finalLineTotal: number; sellingTotal: number; grossProfit: number; unpricedLines: string[]; optional?: { lines: number; lineCost: number; sellingTotal: number; grossProfit: number }; excluded?: { lines: number; lineCost: number } };
   project: SummaryPricing & { markupMultiplier?: number | null };
 };
 
@@ -101,10 +103,11 @@ export default function PricingTab({ project, revision, onChanged }: { project: 
               const own = revision.boqLines[i]?.component === l.component ? revision.boqLines[i] : null;
               const typed = own?.ownWork ? translate("Reservia own work", "أعمال ريزرفيا الذاتية") : own?.supplierNameTyped;
               return (
-              <Table.Tr key={`${l.component}-${i}`} data-testid={`pricing-line-${l.component}`}>
+              <Table.Tr key={`${l.component}-${i}`} data-testid={`pricing-line-${l.component}`} className={(l.classification || "included") === "included" ? undefined : "bg-gray-50 text-gray-500 dark:bg-white/5"}>
                 <Table.Td className="max-w-[260px]">
                   <div className="font-medium">{l.component}</div>
                   <div className="truncate text-xs text-gray-500" title={l.description}>{l.description}</div>
+                  <ClassificationBadge kind={l.classification || "included"} />
                 </Table.Td>
                 <Table.Td className="text-right tabular-nums">
                   {l.qty ?? "-"} {l.unit}
@@ -172,6 +175,21 @@ export default function PricingTab({ project, revision, onChanged }: { project: 
           </Table.Tbody>
         </DataTable>
       </DataTableContainer>
+      {(data.totals.optional || data.totals.excluded) && (
+        <div className="text-sm text-gray-600" data-testid="pricing-tab-not-included">
+          <p>{translate("The total row counts included lines only.", "صف الإجمالي يشمل البنود المشمولة فقط.")}</p>
+          {data.totals.optional && (
+            <p>
+              {translate("Optional lines", "البنود الاختيارية")} ({data.totals.optional.lines}): {translate("cost", "التكلفة")} {money(data.totals.optional.lineCost)}, {translate("selling", "سعر البيع")} {money(data.totals.optional.sellingTotal)}, {translate("gross profit", "إجمالي الربح")} {money(data.totals.optional.grossProfit)}
+            </p>
+          )}
+          {data.totals.excluded && (
+            <p>
+              {translate("Excluded lines", "البنود المستبعدة")} ({data.totals.excluded.lines}): {translate("cost", "التكلفة")} {money(data.totals.excluded.lineCost)}
+            </p>
+          )}
+        </div>
+      )}
 
       <ScopeSubtotals revision={revision} currency={project.currency} categories={categories} />
       <SectionShares project={project} revision={revision} categories={categories} />

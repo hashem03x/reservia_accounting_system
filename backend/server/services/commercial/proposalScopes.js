@@ -6,7 +6,7 @@
 // Quantities come only from supplied BOQ lines (boqLineRules) and figures only from a calculation.
 
 const categoryRegistry = require('../../utils/commercial/categoryRegistry');
-const { customerLines, customerText, isSupplied } = require('../../utils/commercial/boqLineRules');
+const { customerLines, optionalLines, inBase, customerText, isSupplied } = require('../../utils/commercial/boqLineRules');
 
 // Editable wording: a stored `proposal.scopes` block is merged over these.
 const SCOPE_TEXTS = Object.freeze({
@@ -249,7 +249,7 @@ function exclusionsOf(group, texts) {
   const t = texts[group.template] || texts.generic;
   const list = byClientTexts(group.lines).map(x => `${x} (by the client)`);
   list.push(...t.exclusions);
-  if (group.template === 'water_heating' && !customerLines(group.lines).some(l => /scale treatment|water treatment|softener/i.test(l.component || ''))) list.push(t.waterTreatmentExclusion);
+  if (group.template === 'water_heating' && ![...customerLines(group.lines), ...optionalLines(group.lines)].some(l => /scale treatment|water treatment|softener/i.test(l.component || ''))) list.push(t.waterTreatmentExclusion);
   return list;
 }
 
@@ -284,7 +284,7 @@ function totalsOf(group, groups, option) {
   const p = option.pricing || {};
   if (stored) return { netExclVat: stored.netExclVat, vatAmt: stored.vatAmt, grossInclVat: stored.grossInclVat };
   if (groups.length === 1) return { netExclVat: p.netExclVat ?? null, vatAmt: p.vatAmt ?? null, grossInclVat: p.grossInclVat ?? null };
-  const net = round2(group.lines.reduce((s, l) => s + (l.lineSellingTotal || 0), 0));
+  const net = round2(group.lines.filter(inBase).reduce((s, l) => s + (l.lineSellingTotal || 0), 0));
   const vat = round2(net * (p.vatPct || 0));
   return { netExclVat: net, vatAmt: vat, grossInclVat: round2(net + vat) };
 }
