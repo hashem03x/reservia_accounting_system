@@ -8,6 +8,8 @@ import { useLanguage } from "@/context/LanguageContext";
 
 export type GlRef = { account: string | null; category: string | null; legacy?: string };
 type AccountOpt = { id: string; code: string; name: string; nameAr?: string | null; type: string; isActive: boolean };
+/** Every account of the chart; `error` says why an adjustment may not go to it (null = it may). */
+type AdjustmentAccountOpt = AccountOpt & { error: string | null };
 type CategoryOpt = { id: string; name: string; nameAr?: string | null; isActive: boolean };
 export type GlRow = {
   key: string; label: string; group: string; kind: "expense" | "liability";
@@ -18,7 +20,7 @@ export type GlRow = {
 export type GlMapping = {
   month: string; global?: boolean; savedAt?: string | null; savedBy?: string | null; groups: { id: string; label: string }[]; mapping: GlRow[]; legacy: boolean; canEdit: boolean;
   conversion: { key: string; from: string; resolved: boolean; notes: string[] }[];
-  options: { accounts: AccountOpt[]; categories: CategoryOpt[]; eligibleTypes: Record<string, string[]> };
+  options: { accounts: AccountOpt[]; categories: CategoryOpt[]; eligibleTypes: Record<string, string[]>; adjustmentAccounts: AdjustmentAccountOpt[] };
 };
 
 /** Loads the global mapping + options (one mapping for every payroll month); `reload` after a save. */
@@ -33,7 +35,9 @@ export function useGlMapping(enabled = true) {
     setError("");
     try {
       const res = await privateRequest({ url: "hr/erp/mapping", language });
-      setData(res.data as GlMapping);
+      const d = res.data as GlMapping;
+      // A server not updated yet sends no adjustmentAccounts: only the default can be used then.
+      setData({ ...d, options: { ...d.options, adjustmentAccounts: d.options.adjustmentAccounts || [] } });
     } catch (e) {
       setError((e as Error).message || "Could not load the Chart of Accounts.");
     } finally {
@@ -60,8 +64,8 @@ export function categoryText(row?: GlRow) {
   return row.category.missing ? "(category no longer exists)" : row.category.name;
 }
 
-/** The accounts an adjustment may go to: the active ones its lines can be mapped to (the server checks again). */
-export const adjustmentAccounts = (data: GlMapping) => data.options.accounts.filter((a) => a.isActive && (data.options.eligibleTypes.expense || []).includes(a.type));
+/** The accounts an adjustment may go to, as the server judged them (it checks again on save and posting). */
+export const adjustmentAccounts = (data: GlMapping) => data.options.adjustmentAccounts.filter((a) => !a.error);
 
 /** The mapped account an adjustment uses when none is chosen: additions follow Allowances, deductions Salaries. */
 export function defaultAdjustmentAccount(data: GlMapping, type?: string) {
@@ -71,7 +75,7 @@ export function defaultAdjustmentAccount(data: GlMapping, type?: string) {
 }
 
 export function chosenAccountText(data: GlMapping, id: string) {
-  const a = data.options.accounts.find((x) => x.id === id);
+  const a = data.options.adjustmentAccounts.find((x) => x.id === id);
   return a ? `${a.code} - ${a.name}${a.isActive ? "" : " (inactive)"}` : "(account no longer exists)";
 }
 export const chosenAccountOk = (data: GlMapping, id: string) => adjustmentAccounts(data).some((a) => a.id === id);

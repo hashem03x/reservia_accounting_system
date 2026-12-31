@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Select } from "@mantine/core";
+import { useMemo, useState } from "react";
+import { ComboboxParsedItem, OptionsFilter, Select } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { fmt, HrState, mLabel, useHr } from "./hr-context";
 import { Inp, Sel, useFormVals } from "./ui";
@@ -8,34 +8,66 @@ import { adjustmentAccounts, chosenAccountText, defaultAdjustmentAccount, useGlM
 type Gl = ReturnType<typeof useGlMapping>;
 type Adjustment = HrState["adjustments"][number];
 
+// The dropdown's groups by account type, in this order.
+const ACCOUNT_GROUPS = [
+  ["expense", "Expenses", "المصروفات"],
+  ["cogs", "Cost of sales", "تكلفة المبيعات"],
+  ["asset", "Assets", "الأصول"],
+  ["liability", "Liabilities", "الخصوم"],
+  ["equity", "Equity", "حقوق الملكية"],
+  ["revenue", "Revenue", "الإيرادات"],
+] as const;
+
 /** The account an adjustment is posted to. "" = the default: the account mapped on HR > ERP link. */
 export function AdjustmentAccountSelect({ gl, value, onChange, label, type, testId }: { gl: Gl; value: string; onChange: (v: string) => void; label: string; type?: string; testId: string }) {
   const { translate, language } = useLanguage();
   const { data, error } = gl;
-  const mapped = data && defaultAdjustmentAccount(data, type);
-  const accounts = data ? adjustmentAccounts(data) : [];
-  const options = [
-    { value: "", label: mapped ? `${mapped} (${translate("default", "افتراضي")})` : translate("Default payroll account", "حساب الرواتب الافتراضي") },
-    ...accounts.map((a) => ({ value: a.id, label: `${a.code} - ${language === "ar-EG" && a.nameAr ? a.nameAr : a.name}` })),
-  ];
-  // An account that can no longer be chosen still shows on the adjustment that has it.
-  if (data && value && !accounts.some((a) => a.id === value)) options.push({ value, label: chosenAccountText(data, value) });
-  const shown = options.find((o) => o.value === value)?.label;
+  // Built once per mapping load: a select is rendered on every employee row and the chart is long.
+  const { options, filter, shown } = useMemo(() => {
+    const mapped = data && defaultAdjustmentAccount(data, type);
+    const accounts = data ? adjustmentAccounts(data) : [];
+    const first = { value: "", label: mapped ? `${mapped} (${translate("default", "افتراضي")})` : translate("Default payroll account", "حساب الرواتب الافتراضي") };
+    const groups = ACCOUNT_GROUPS.map(([t, en, ar]) => ({
+      group: translate(en, ar),
+      items: accounts.filter((a) => a.type === t).map((a) => ({ value: a.id, label: `${a.code} - ${language === "ar-EG" && a.nameAr ? a.nameAr : a.name}` })),
+    })).filter((g) => g.items.length);
+    // An account that can no longer be chosen still shows on the adjustment that has it.
+    const stored = data && value && !accounts.some((a) => a.id === value) ? [{ value, label: chosenAccountText(data, value) }] : [];
+    // Search finds an account by its code and either of its names, whichever one is shown.
+    const names = new Map(accounts.map((a) => [a.id, `${a.code} - ${a.name}\n${a.code} - ${a.nameAr || ""}`.toLowerCase()]));
+    const filter: OptionsFilter = ({ options, search }) => {
+      const q = search.trim().toLowerCase();
+      const hit = (o: { value: string; label: string }) => o.label.toLowerCase().includes(q) || !!names.get(o.value)?.includes(q);
+      return options.flatMap<ComboboxParsedItem>((o) => {
+        if (!("group" in o)) return hit(o) ? [o] : [];
+        const items = o.items.filter(hit);
+        return items.length ? [{ group: o.group, items }] : [];
+      });
+    };
+    const shown = [first, ...stored, ...groups.flatMap((g) => g.items)].find((o) => o.value === value)?.label;
+    return { options: [first, ...groups, ...stored], filter, shown };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- translate only changes with language
+  }, [data, language, type, value]);
   return (
     <Select
       size="xs"
       w={210}
+      maw="100%"
       aria-label={label}
       title={error || shown}
       data={options}
+      filter={filter}
       value={value}
       onChange={(v) => onChange(v || "")}
+      // Typing replaces the shown account, so it searches at once.
+      onFocus={(e) => e.currentTarget.select()}
+      onClick={(e) => e.currentTarget.select()}
       allowDeselect={false}
       searchable
       disabled={!data}
       error={!!error}
       nothingFoundMessage={translate("No matching account", "لا يوجد حساب مطابق")}
-      comboboxProps={{ width: 320, position: "bottom-end" }}
+      comboboxProps={{ width: "calc(min(320px, 100vw - 16px))", position: "bottom-end" }}
       data-testid={testId}
     />
   );

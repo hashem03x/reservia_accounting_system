@@ -136,9 +136,9 @@ test('edit: the account stays unless it is changed; it can go back to the defaul
   await assert.rejects(svc.updateAdjustment(id, { amount: 1 }, ctx), /closed/);
 });
 
-test('an account that is missing, inactive or of another type is refused, and so is a role without the right', async () => {
+test('an account that is missing, inactive or a mapped payable is refused, and so is a role without the right', async () => {
   const { a, adjust, ctx } = await openMonth();
-  const bad = [['not-an-id', /does not exist/], [String(new mongoose.Types.ObjectId()), /does not exist/], [{ $ne: null }, /does not exist/], [a['40000009'], /inactive/], [a['31000015'], /liability/], [a['11000002'], /asset/]];
+  const bad = [['not-an-id', /does not exist/], [String(new mongoose.Types.ObjectId()), /does not exist/], [{ $ne: null }, /does not exist/], [a['40000009'], /inactive/], [a['31000015'], /liability/]];
   for (const [account, message] of bad) await assert.rejects(adjust({ account }), e => e.statusCode === 400 && message.test(e.message), String(account));
   const doc = await adjust({});
   await assert.rejects(svc.updateAdjustment(String(doc._id), { account: a['31000015'] }, ctx), /liability/);
@@ -181,4 +181,127 @@ test('history: a closed month without accounts gives the same journal and keeps 
   await M.HrAdjustment.deleteMany({});
   const j = await pay.journal(month, ctx);
   assert.deepEqual(j.lines.filter(l => l.accountId).map(l => [l.accountId, l.credit]), [[a['50000002'], 90]]);
+});
+
+/** One account of each type that was refused before, the liability one not used by the mapping. */
+async function otherAccounts() {
+  const made = await ChartOfAccount.create([
+    { code: '11000050', name: 'Employee Advances', type: 'asset' }, { code: '31000050', name: 'Employee Loans Held', type: 'liability' },
+    { code: '20000050', name: 'Retained Earnings', type: 'equity' }, { code: '60000050', name: 'Other Income', type: 'revenue' },
+  ]);
+  return made.map(x => String(x._id));
+}
+const nothingPosted = async () => {
+  assert.equal(await JournalEntry.countDocuments({}), 0);
+  assert.equal(await Expense.countDocuments({}), 0);
+};
+
+test('asset, liability, equity and revenue accounts: saved, reread, posted on that account without a category; posting twice adds nothing', async () => {
+  const { a, adjust, post, month, ctx, e1, e2, allowCategory, salCategory } = await openMonth();
+  const [asset, liability, equity, revenue] = await otherAccounts();
+  const specs = [
+    [{ amount: 11.11 }, e1, asset], [{ type: 'add', amount: 22.22 }, e1, liability], [{ amount: 33.33 }, e2, equity], [{ type: 'add', amount: 44.44 }, e2, revenue],
+    [{ amount: 55 }, e1, a['50000002']], [{ type: 'add', amount: 66 }, e1, a['40000001']],
+  ];
+  const docs = [];
+  for (const [body, who] of specs) docs.push(await adjust(body, who));
+  const plainRows = (await pay.payRows(month)).rows;
+  const plain = await pay.journal(month, ctx);
+  await M.HrAdjustment.deleteMany({});
+  for (const [body, who, account] of specs) {
+    const doc = await adjust({ ...body, account }, who);
+    assert.equal(String((await M.HrAdjustment.findById(doc._id).lean()).account), account);
+  }
+  assert.deepEqual((await pay.payRows(month)).rows.map(({ adjAccounts, ...r }) => r), plainRows, 'payroll figures are the same');
+  const j = await pay.journal(month, ctx);
+  for (const id of [asset, liability, equity, revenue]) assert.equal(j.lines.find(l => l.accountId === id).category, '');
+  assert.equal(j.lines.find(l => l.accountId === a['50000002']).category, 'Salaries and wages');
+
+  const erp = await post();
+  assert.equal(erp.ok, true, erp.error);
+  const lines = await entryLines();
+  const one = (account, debit, credit, category) => assert.deepEqual(on(lines, account), [{ account, debit, credit, category }]);
+  one(asset, 0, 11.11, undefined);
+  one(liability, 22.22, 0, undefined);
+  one(equity, 0, 33.33, undefined);
+  one(revenue, 44.44, 0, undefined);
+  one(a['50000002'], 0, 55, salCategory);
+  one(a['40000001'], 66, 0, allowCategory);
+  const owed = await Expense.collection.find({ payrollMonth: month }).toArray();
+  for (const x of owed) assert.equal(x.amount, r2(-plain.lines.filter(l => l.key === x.payrollKey).reduce((t, l) => t + l.debit - l.credit, 0)), x.payrollKey);
+  assert.ok(owed.length);
+
+  await assert.rejects(post(), e => e.statusCode === 409);
+  assert.equal(await JournalEntry.countDocuments({}), 1);
+  assert.equal(await Expense.countDocuments({}), owed.length);
+});
+
+test('a parent by parentAccount is refused at save and at posting; a group label is not a parent', async () => {
+  const { a, adjust, post } = await openMonth();
+  const [asset, liability] = await otherAccounts();
+  await ChartOfAccount.create({ code: '11000051', name: 'Advance of Mona', type: 'asset', parentAccount: asset, isActive: false });
+  await assert.rejects(adjust({ account: asset }), e => e.statusCode === 400 && /11000050 Employee Advances is a parent account/.test(e.message));
+  await ChartOfAccount.create({ code: '11000052', name: 'Grouped', type: 'asset', parentGroupNameEn: 'Employee Loans Held' });
+  await adjust({ account: liability });
+  await adjust({ account: a['50000002'] });
+  await ChartOfAccount.create({ code: '50000003', name: 'Site Labour', type: 'cogs', parentAccount: a['50000002'] });
+  const failed = await post();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /50000002 Labour Wages is a parent account.*Nothing was posted/);
+  assert.doesNotMatch(failed.error, /Employee Loans Held/);
+  await nothingPosted();
+});
+
+test('the mapped payroll liabilities are refused at save, and at posting when mapped afterwards', async () => {
+  const { a, adjust, post, month, ctx } = await openMonth();
+  for (const code of ['31000013', '31000016', '31000019', '31000015']) {
+    await assert.rejects(adjust({ account: a[code] }), e => e.statusCode === 400 && e.message.includes(code) && /liability account on HR > ERP link/.test(e.message), code);
+  }
+  const [, liability] = await otherAccounts();
+  await adjust({ account: liability });
+  await core.saveSettings({ gl: { taxPay: { account: liability } } }, month, { ...ctx, role: 'finance' });
+  const failed = await post();
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /31000050 Employee Loans Held is the "Income tax payable".*Nothing was posted/);
+  await nothingPosted();
+});
+
+test('customer and vendor control accounts are refused', async () => {
+  const { adjust } = await openMonth();
+  const codes = require('../../utils/accountingConstants').AutomaticJournalAccountCodes;
+  for (const [key, type, party] of [['accountsReceivableProjects', 'asset', 'customer'], ['customerAdvancesPayable', 'liability', 'customer'], ['suppliers', 'liability', 'vendor'], ['advanceToSuppliers', 'asset', 'vendor']]) {
+    const acc = await ChartOfAccount.create({ code: codes[key], name: key, type });
+    await assert.rejects(adjust({ account: String(acc._id) }), e => e.statusCode === 400 && e.message.includes(codes[key]) && e.message.includes(`${party} control account`), key);
+  }
+  assert.equal(await M.HrAdjustment.countDocuments({}), 0);
+});
+
+test('options: every account in code order with its reason; the mapping options are unchanged', async () => {
+  const { a, ctx, month } = await openMonth();
+  await otherAccounts();
+  const { options } = await pay.erpMapping(month, ctx);
+  const list = options.adjustmentAccounts;
+  const codes = list.map(x => x.code);
+  assert.deepEqual(codes, [...codes].sort());
+  assert.equal(list.length, await ChartOfAccount.countDocuments({}));
+  assert.deepEqual(Object.keys(list[0]).sort(), ['code', 'error', 'id', 'isActive', 'name', 'nameAr', 'type']);
+  const error = code => list.find(x => x.code === code).error;
+  for (const code of ['11000002', '11000050', '31000050', '20000050', '60000050', '40000003', '50000002']) assert.equal(error(code), null, code);
+  assert.match(error('40000009'), /inactive/);
+  assert.match(error('31000015'), /Net salaries payable/);
+  assert.equal(list.find(x => x.id === a['40000009']).isActive, false);
+  assert.ok(options.accounts.every(x => ['expense', 'cogs', 'liability'].includes(x.type) && !('error' in x)));
+});
+
+test('an inactive expense category blocks the posting only when a line will carry it', async () => {
+  const { a, month, allowCategory } = await openMonth();
+  const [asset] = await otherAccounts();
+  const ACC = require('../../services/accounting/hrPayrollAccountingService');
+  const { gl } = await require('../../services/hr/hrGlMapping').getGlobalGl();
+  await ExpenseCategory.updateOne({ _id: allowCategory }, { $set: { isActive: false } });
+  const send = accountId => ACC.postHrPayrollJournal(month, { lines: [{ key: 'allow', accountId, debit: 500, credit: 0 }, { key: 'net', debit: 0, credit: 500 }] }, { gl, postDate: '2026-12-31' });
+  await assert.rejects(send(a['40000001']), /Allowances.*inactive.*Nothing was posted/);
+  await nothingPosted();
+  await send(asset);
+  assert.deepEqual(on(await entryLines(), asset), [{ account: asset, debit: 500, credit: 0, category: undefined }]);
 });

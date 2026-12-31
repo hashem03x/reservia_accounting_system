@@ -65,11 +65,14 @@ function findPayrollEntry(month, { session } = {}) {
 /** Checks every mapping the journal uses against the live records; throws one clear error listing them all. */
 async function assertMappingUsable(payload, gl, session) {
   // eslint-disable-next-line global-require
-  const { describeGl, describeAdjustmentAccounts } = require('../hr/hrGlMapping');
+  const { describeGl, describeAdjustmentAccounts, carriesCategory } = require('../hr/hrGlMapping');
+  const chosen = await describeAdjustmentAccounts(payload.lines.filter(l => l.accountId).map(l => l.accountId), { session, gl });
   const mapping = new Map((await describeGl(gl, { session })).map(d => [d.key, d]));
   const used = [...new Set(payload.lines.map(l => l.key))];
   // A key whose every line carries its own account (chosen on the adjustment) needs no mapped account.
   const needsAccount = new Set(payload.lines.filter(l => !l.accountId).map(l => l.key));
+  // The mapped category is checked only where a line will carry it.
+  const needsCategory = new Set(payload.lines.filter(l => !l.accountId || carriesCategory(chosen.get(String(l.accountId)).account)).map(l => l.key));
   const failures = [];
   const oldText = [];
   for (const key of used) {
@@ -80,7 +83,7 @@ async function assertMappingUsable(payload, gl, session) {
       if (!needsAccount.has(key)) { /* nothing posts through this mapping's account */ }
       else if (d.legacy && !d.account) oldText.push(`${key} "${d.legacy}"`);
       else if (d.accountError) failures.push(`${key} (${d.label}): ${d.accountError}`);
-      if (d.categoryError) failures.push(`${key} (${d.label}): ${d.categoryError}`);
+      if (needsCategory.has(key) && d.categoryError) failures.push(`${key} (${d.label}): ${d.categoryError}`);
     }
   }
   if (oldText.length) failures.unshift(`Still the old text mapping, select the Chart of Accounts account for: ${oldText.join(', ')}.`);
@@ -88,12 +91,11 @@ async function assertMappingUsable(payload, gl, session) {
     throw new ApiError(`ERP account mapping incomplete - ${failures.join(' ')} Fix it on HR > ERP link. Nothing was posted.`, 400);
   }
   // Never replaced by the mapped account: an adjustment account that can not be used stops the posting.
-  const chosen = await describeAdjustmentAccounts(payload.lines.filter(l => l.accountId).map(l => l.accountId), { session });
   const refused = [...chosen.values()].map(x => x.error).filter(Boolean);
   if (refused.length) {
-    throw new ApiError(`${refused.join(' ')} Activate it again, or send the month back to HR and choose another account for the adjustment. Nothing was posted.`, 400);
+    throw new ApiError(`${refused.join(' ')} Make the account usable again, or choose another one for the adjustment (approved month: send it back to HR; closed month: the MD reopens it). Nothing was posted.`, 400);
   }
-  return mapping;
+  return { mapping, chosen };
 }
 
 /** Liability amounts per key from a journal payload (lines carry their mapping key). */
@@ -222,15 +224,18 @@ async function postHrPayrollJournal(month, payload, { session, gl, postDate, use
   const date = postDate instanceof Date ? postDate : parsePostDate(postDate);
 
   const run = async activeSession => {
-    const mapping = await assertMappingUsable(payload, gl, activeSession);
+    const { mapping, chosen } = await assertMappingUsable(payload, gl, activeSession);
+    // eslint-disable-next-line global-require
+    const { carriesCategory } = require('../hr/hrGlMapping');
     const lines = payload.lines.map(line => {
       const d = mapping.get(line.key);
+      const category = !line.accountId || carriesCategory(chosen.get(String(line.accountId)).account) ? d.category : null;
       return {
         account: new mongoose.Types.ObjectId(line.accountId || d.account.id),
         debit: line.debit || 0,
         credit: line.credit || 0,
         description: line.memo || undefined,
-        ...(d.category ? { expenseCategory: new mongoose.Types.ObjectId(d.category.id) } : {}),
+        ...(category ? { expenseCategory: new mongoose.Types.ObjectId(category.id) } : {}),
       };
     });
 

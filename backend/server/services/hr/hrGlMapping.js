@@ -5,6 +5,7 @@ const ChartOfAccount = require('../../models/accounting/chartOfAccountModel');
 const ExpenseCategory = require('../../models/expense/expenseCategoryModel');
 const ApiError = require('../../utils/apiError');
 const { ACCOUNT_CODE_COLLATION, ACCOUNT_CODE_SORT } = require('../../utils/accountCodeSort');
+const { requiredPartyTypeOf } = require('../accounting/journalLinePartyService');
 
 // HR payroll -> ERP account mapping (HR > ERP link). Each mapping key is a payroll journal line
 // group (payrollEngine.js#erpJournal) and holds REAL database references, never text:
@@ -259,25 +260,51 @@ async function saveGlobalGl(patch, { user, byName } = {}) {
   return { before: cur.gl, after: gl };
 }
 
+/* ---------- the account chosen on a payroll adjustment ---------- */
+
+/** Mapping keys payroll tracks as payable expenses: an adjustment can not post on their accounts. */
+const PAYABLE_KEYS = ['insPay', 'taxPay', 'martyrsPay', 'net'];
+
+/** A line on a chosen account is analysed under the Expense Category only when that account is an expense. */
+const carriesCategory = account => ELIGIBLE_TYPES.expense.includes(account?.type);
+
+/**
+ * The one rule (options, save and posting): why an account can not be used on an adjustment, or null.
+ * `parents`: ids that some account names as its parentAccount (the parentGroupNameEn label is only a classification).
+ */
+function adjustmentAccountError(a, parents, gl) {
+  const name = `Account ${a.code} ${a.name}`;
+  if (a.isActive === false) return `${name} is inactive.`;
+  if (parents.has(String(a._id))) return `${name} is a parent account: choose one of its sub-accounts.`;
+  const party = requiredPartyTypeOf(a);
+  if (party) return `${name} is a ${party} control account: it needs a ${party} sub-account, which an adjustment does not have.`;
+  const key = PAYABLE_KEYS.find(k => gl[k].account === String(a._id));
+  if (key) return `${name} is the "${specOf(key).label}" liability account on HR > ERP link: payroll tracks it as a payable expense.`;
+  return null;
+}
+
+/** The ids used as a parentAccount (an inactive child counts). */
+async function parentIds({ session } = {}) {
+  const ids = await ChartOfAccount.distinct('parentAccount', { parentAccount: { $ne: null } }).session(session || null);
+  return new Set(ids.map(String));
+}
+
 /** The live records of the accounts chosen on adjustments: Map id -> { account, error }. */
-async function describeAdjustmentAccounts(ids, { session } = {}) {
+async function describeAdjustmentAccounts(ids, { session, gl } = {}) {
   const wanted = [...new Set(ids.map(String))];
-  const found = wanted.length ? await ChartOfAccount.find({ _id: { $in: wanted.filter(id => mongoose.Types.ObjectId.isValid(id)) } }).session(session || null).lean() : [];
+  if (!wanted.length) return new Map();
+  const found = await ChartOfAccount.find({ _id: { $in: wanted.filter(id => mongoose.Types.ObjectId.isValid(id)) } }).session(session || null).lean();
+  const parents = await parentIds({ session });
+  const mapped = normalizeGl(gl || (await getGlobalGl({ session })).gl);
   const byId = new Map(found.map(a => [String(a._id), a]));
   return new Map(wanted.map(id => {
     const a = byId.get(id);
-    let error = null;
-    if (!a) error = 'The account chosen for an adjustment does not exist in the Chart of Accounts.';
-    else if (a.isActive === false) error = `Account ${a.code} ${a.name}, chosen for an adjustment, is inactive.`;
-    else if (!ELIGIBLE_TYPES.expense.includes(a.type)) error = `Account ${a.code} ${a.name} is a ${a.type} account; an adjustment needs ${ELIGIBLE_TYPES.expense.join(' or ')}.`;
+    const error = a ? adjustmentAccountError(a, parents, mapped) : 'The account chosen for an adjustment does not exist in the Chart of Accounts.';
     return [id, { account: accountView(a), error }];
   }));
 }
 
-/**
- * The account chosen for a payroll adjustment, checked: the same types the adjustment lines are mapped
- * to on HR > ERP link. Liability accounts stay out - their lines become payable expenses.
- */
+/** The account chosen for a payroll adjustment, checked (any account type, adjustmentAccountError). */
 async function assertAdjustmentAccount(value) {
   const id = idStr(value);
   const { error } = (await describeAdjustmentAccounts([id])).get(id);
@@ -285,15 +312,22 @@ async function assertAdjustmentAccount(value) {
   return id;
 }
 
-/** Dropdown options for HR > ERP link: eligible accounts (by kind) and expense categories. */
+/**
+ * Dropdown options: eligible mapping accounts (by kind) and expense categories for HR > ERP link, and
+ * every account for the adjustment form (error null = it can be chosen).
+ */
 async function mappingOptions() {
-  const [accounts, categories] = await Promise.all([
-    ChartOfAccount.find({ type: { $in: [...ELIGIBLE_TYPES.expense, ...ELIGIBLE_TYPES.liability] } }, { code: 1, name: 1, nameAr: 1, type: 1, isActive: 1 })
-      .sort(ACCOUNT_CODE_SORT).collation(ACCOUNT_CODE_COLLATION).lean(),
+  const [all, categories, parents, { gl }] = await Promise.all([
+    ChartOfAccount.find({}, { code: 1, name: 1, nameAr: 1, type: 1, isActive: 1 }).sort(ACCOUNT_CODE_SORT).collation(ACCOUNT_CODE_COLLATION).lean(),
     ExpenseCategory.find({}, { name: 1, nameAr: 1, isActive: 1 }).sort({ name: 1 }).lean(),
+    parentIds(),
+    getGlobalGl(),
   ]);
+  const view = a => ({ ...accountView(a), nameAr: a.nameAr || null });
+  const mappingTypes = [...ELIGIBLE_TYPES.expense, ...ELIGIBLE_TYPES.liability];
   return {
-    accounts: accounts.map(a => ({ ...accountView(a), nameAr: a.nameAr || null })),
+    accounts: all.filter(a => mappingTypes.includes(a.type)).map(view),
+    adjustmentAccounts: all.map(a => ({ ...view(a), error: adjustmentAccountError(a, parents, gl) })),
     categories: categories.map(categoryView),
     eligibleTypes: ELIGIBLE_TYPES,
   };
@@ -301,6 +335,6 @@ async function mappingOptions() {
 
 module.exports = {
   GL_SPEC, GL_GROUPS, GL_KEYS, ELIGIBLE_TYPES, DEFAULT_GL,
-  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions, describeAdjustmentAccounts, assertAdjustmentAccount,
+  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions, describeAdjustmentAccounts, assertAdjustmentAccount, carriesCategory,
   GLOBAL_KEY, getGlobalGl, saveGlobalGl, latestSettingsGl,
 };

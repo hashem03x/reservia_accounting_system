@@ -147,6 +147,7 @@
 
 /* Payroll table row actions: adjustment account, Adjust, Payslip */
 .hr-app .payacts { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+@media (max-width: 600px) { .hr-app .payacts { flex-wrap: wrap; } }
 
 /* Tables = components/ui/data-table (container, header tint, row hover) */
 .hr-app .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }

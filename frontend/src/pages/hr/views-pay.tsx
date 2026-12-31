@@ -481,6 +481,7 @@ export function Erp() {
   // Each line names its mapping key; the account shown is the real Chart of Accounts record mapped
   // on "Account mapping" below (mirrors payrollEngine.js#erpJournal line for line).
   const rowOf = (key: string) => gl.data?.mapping.find((m) => m.key === key);
+  const isExpenseAccount = (id: string) => ["expense", "cogs"].includes(gl.data?.options.adjustmentAccounts.find((a) => a.id === id)?.type || "");
   const lines: { key: string; accountId?: string; memo: string; debit: number; credit: number }[] = [];
   const add = (key: string, debit: number, credit: number, memo: string) => (Math.round(debit) || Math.round(credit)) && lines.push({ key, debit, credit, memo });
   add("sal", sum(rows, (r) => r.basic), 0, "Basic salaries");
@@ -573,7 +574,8 @@ export function Erp() {
                   ) : (
                     <td className={rowOf(l.key)?.account && !rowOf(l.key)?.accountError ? undefined : "glmap-bad"}>{gl.loading && !gl.data ? "..." : accountText(rowOf(l.key))}</td>
                   )}
-                  <td className="sub">{categoryText(rowOf(l.key))}</td>
+                  {/* A chosen account that is not an expense carries no expense category (as the server posts it). */}
+                  <td className="sub">{l.accountId && !isExpenseAccount(l.accountId) ? "" : categoryText(rowOf(l.key))}</td>
                   <td className="sub">{l.memo}</td>
                   <td className="num">{l.debit ? fmt(l.debit) : ""}</td>
                   <td className="num">{l.credit ? fmt(l.credit) : ""}</td>
