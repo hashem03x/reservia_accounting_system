@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, daysIn, fmt, insWord, minus, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
-import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, Sel, TaxBreakdownTable, Top, useFormVals, useModal } from "./ui";
+import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, TaxBreakdownTable, Top, useFormVals, useModal } from "./ui";
 import { GlMappingPanel } from "./gl-mapping";
-import { accountText, categoryText, useGlMapping } from "./gl-mapping-data";
+import { accountText, categoryText, chosenAccountOk, chosenAccountText, useGlMapping } from "./gl-mapping-data";
+import { AdjustmentAccountSelect, PayAdjustments } from "./adjustments";
 
 // Reservia HR Portal - Payroll (approval flow, register, payslip drawer with targets and
 // adjustments), ERP link and Reports: the reference prototype's vPay, payDrawer, vErp and vReports.
@@ -16,6 +17,10 @@ export function Payroll() {
   const [note, setNote] = useState("");
   const [override, setOverride] = useState(false);
   const [closePostDate, setClosePostDate] = useState("");
+  // The account the next adjustment of an employee goes to; none = the mapped (default) account.
+  const [adjAccount, setAdjAccount] = useState<Record<string, string>>({});
+  const canAdjust = !!state?.canSeePay && state.payroll.status === "draft" && canEdit(state.role);
+  const gl = useGlMapping(canAdjust);
   const STEPS: [string, string][] = [
     ["draft", translate("1. HR prepares", "1. التحضير من الموارد البشرية")],
     ["review", translate("2. Review", "2. المراجعة")],
@@ -227,9 +232,19 @@ export function Payroll() {
                   <b>{fmt(r.net)}</b>
                 </td>
                 <td onClick={(e) => e.stopPropagation()}>
-                  <button className="btn sm" onClick={() => openPdf(`payroll/${month}/payslips/${r.id}.pdf`)}>
-                    {translate("Payslip", "إيصال الراتب")}
-                  </button>
+                  <div className="payacts">
+                    {canAdjust && (
+                      <>
+                        <AdjustmentAccountSelect gl={gl} value={adjAccount[r.id] || ""} onChange={(v) => setAdjAccount((o) => ({ ...o, [r.id]: v }))} label={translate(`Adjustment account for ${r.name}`, `حساب التعديل لـ ${r.name}`)} testId={`pay-adj-account-${r.code}`} />
+                        <button className="btn sm" data-testid={`pay-adjust-${r.code}`} onClick={() => open({ type: "pay", id: r.id, account: adjAccount[r.id] || "" })}>
+                          {translate("Adjust", "تعديل")}
+                        </button>
+                      </>
+                    )}
+                    <button className="btn sm" onClick={() => openPdf(`payroll/${month}/payslips/${r.id}.pdf`)}>
+                      {translate("Payslip", "إيصال الراتب")}
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -272,14 +287,13 @@ function emailSummary(results: { status: string; name?: string; error?: string }
   return `${sent} payslip${sent === 1 ? "" : "s"} emailed${failed.length ? `; failed: ${failed.map((f) => `${f.name} (${f.error})`).join(", ")}` : ""}`;
 }
 
-export function PayDrawer({ id }: { id: string }) {
+export function PayDrawer({ id, account }: { id: string; account?: string }) {
   const { state, month, call, toast, openPdf } = useHr();
   const { close } = useModal();
   const { translate } = useLanguage();
   const r = state?.payroll.rows.find((x) => x.id === id);
   const [pct, setPct] = useState<string>(r?.tgt == null ? "" : String(r.tgt));
   useEffect(() => setPct(r?.tgt == null ? "" : String(r?.tgt)), [r?.tgt]);
-  const adj = useFormVals({ label: "", type: "add", amount: "", taxable: true });
   if (!state || !r) return null;
   const c = state.cfg;
   const open = state.payroll.status === "draft" && canEdit(state.role);
@@ -429,35 +443,7 @@ export function PayDrawer({ id }: { id: string }) {
           </div>
         </div>
       )}
-      {open && (
-        <div className="sect">
-          <h4>Adjustments for {mLabel(month)}</h4>
-          {ad.map((a) => (
-            <div className="row2" key={a._id}>
-              <span>
-                {a.type === "add" ? "+" : "-"}
-                {fmt(a.amount)} {a.label}
-              </span>
-              <button className="btn sm" onClick={() => call("DELETE", `adjustments/${a._id}`)}>
-                Remove
-              </button>
-            </div>
-          ))}
-          <div className="fg">
-            <Inp label="Description" k="label" f={adj} placeholder="Bonus, advance, penalty" />
-            <Sel label="Type" k="type" f={adj} opts={[["add", "Addition"], ["ded", "Deduction"]]} />
-            <Inp label="Amount (EGP)" k="amount" f={adj} type="number" />
-            <label className="chk">
-              <input type="checkbox" checked={!!adj.v.taxable} onChange={(ev) => adj.set("taxable", ev.target.checked)} /> Taxable
-            </label>
-          </div>
-          <div>
-            <button className="btn" data-testid="pay-adj-add" onClick={() => call("POST", "adjustments", { empId: id, month, ...adj.v }).then(() => adj.setV({ label: "", type: "add", amount: "", taxable: true }))}>
-              Add adjustment
-            </button>
-          </div>
-        </div>
-      )}
+      {open && <PayAdjustments empId={id} list={ad} account={account} />}
       <div className="row2">
         <button className="btn primary" onClick={() => openPdf(`payroll/${month}/payslips/${id}.pdf`)}>
           Print payslip
@@ -495,10 +481,19 @@ export function Erp() {
   // Each line names its mapping key; the account shown is the real Chart of Accounts record mapped
   // on "Account mapping" below (mirrors payrollEngine.js#erpJournal line for line).
   const rowOf = (key: string) => gl.data?.mapping.find((m) => m.key === key);
-  const lines: { key: string; memo: string; debit: number; credit: number }[] = [];
+  const lines: { key: string; accountId?: string; memo: string; debit: number; credit: number }[] = [];
   const add = (key: string, debit: number, credit: number, memo: string) => (Math.round(debit) || Math.round(credit)) && lines.push({ key, debit, credit, memo });
   add("sal", sum(rows, (r) => r.basic), 0, "Basic salaries");
-  add("allow", sum(rows, (r) => r.transport + r.incentive + r.other + r.comm + r.addTx + r.addNo), 0, "Allowances, incentives, commission, adjustments");
+  // Adjustments with their own account get one line per account, as payrollEngine.js#erpJournal splits them.
+  const addWithAdjustments = (key: string, type: "add" | "ded", total: number, memo: string, chosenMemo: string) => {
+    const chosen: Record<string, number> = {};
+    rows.forEach((r) => (r.adjAccounts || []).filter((x) => x.type === type).forEach((x) => (chosen[x.account] = r2((chosen[x.account] || 0) + x.amount))));
+    const rest = r2(total - Object.values(chosen).reduce((a, v) => a + v, 0));
+    const line = (v: number, text: string, accountId?: string) => lines.push({ key, accountId, memo: text, debit: type === "add" ? v : 0, credit: type === "ded" ? v : 0 });
+    if (Object.keys(chosen).length ? rest : Math.round(rest)) line(rest, memo);
+    Object.entries(chosen).forEach(([accountId, v]) => line(v, chosenMemo, accountId));
+  };
+  addWithAdjustments("allow", "add", sum(rows, (r) => r.transport + r.incentive + r.other + r.comm + r.addTx + r.addNo), "Allowances, incentives, commission, adjustments", "Manual payroll adjustments (additions), chosen account");
   add("ot", sum(rows, (r) => r.otPay), 0, "Overtime");
   add("site", sum(rows, (r) => r.site), 0, "Site and travel allowances");
   add("reimb", sum(rows, (r) => r.reimb), 0, "Travel reimbursements");
@@ -506,7 +501,7 @@ export function Erp() {
   // HR Portal D9: itemized, mirrors payrollEngine.js#erpJournal exactly.
   add("sal", 0, sum(rows, (r) => r.absDed), "Absence deduction");
   add("sal", 0, sum(rows, (r) => r.lateDed), "Late arrival deduction");
-  add("sal", 0, sum(rows, (r) => r.ded), "Manual payroll adjustments (deductions)");
+  addWithAdjustments("sal", "ded", sum(rows, (r) => r.ded), "Manual payroll adjustments (deductions)", "Manual payroll adjustments (deductions), chosen account");
   add("insPay", 0, sum(rows, (r) => r.insEmp + r.insEr + (r.insOwner || 0)), "Social insurance payable");
   // HR Portal D6: mirrors payrollEngine.js#erpJournal exactly - without this line the preview
   // below would not balance once a Martyrs Fund rate is set (net is already net of the levy).
@@ -573,7 +568,11 @@ export function Erp() {
             <tbody>
               {lines.map((l, i) => (
                 <tr key={i}>
-                  <td className={rowOf(l.key)?.account && !rowOf(l.key)?.accountError ? undefined : "glmap-bad"}>{gl.loading && !gl.data ? "..." : accountText(rowOf(l.key))}</td>
+                  {l.accountId ? (
+                    <td className={gl.data && !chosenAccountOk(gl.data, l.accountId) ? "glmap-bad" : undefined}>{gl.data ? chosenAccountText(gl.data, l.accountId) : "..."}</td>
+                  ) : (
+                    <td className={rowOf(l.key)?.account && !rowOf(l.key)?.accountError ? undefined : "glmap-bad"}>{gl.loading && !gl.data ? "..." : accountText(rowOf(l.key))}</td>
+                  )}
                   <td className="sub">{categoryText(rowOf(l.key))}</td>
                   <td className="sub">{l.memo}</td>
                   <td className="num">{l.debit ? fmt(l.debit) : ""}</td>

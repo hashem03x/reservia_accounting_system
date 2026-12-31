@@ -58,7 +58,7 @@ router.get('/sheets/:ft', c.formPdf);
 
 router.put('/targets/:empId/:month', c.setTarget);
 router.post('/adjustments', c.addAdjustment);
-router.delete('/adjustments/:id', c.deleteAdjustment);
+router.route('/adjustments/:id').patch(c.updateAdjustment).delete(c.deleteAdjustment);
 
 router.post('/records/:kind', c.saveRecord);
 router.route('/records/:kind/:id').patch(c.saveRecord).delete(c.deleteRecord);

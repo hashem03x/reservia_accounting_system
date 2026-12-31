@@ -750,14 +750,40 @@ async function setTarget(employeeId, month, pct, ctx) {
   await audit(ctx, 'targets', `${employeeId}:${month}`, 'set', before ? { pct: before.pct } : null, { pct });
 }
 
+/** Checked fields of an adjustment. On an edit, whatever the request leaves out stays as `before` has it. */
+async function adjustmentFields(body, before = null) {
+  const src = before ? { label: before.label, type: before.type, amount: before.amount, taxable: before.taxable, ...body } : body;
+  const out = { label: str(src.label, 120), type: src.type === 'ded' ? 'ded' : 'add', amount: num(src.amount, 'Amount', { min: 0.01, max: 10000000, optional: false }), taxable: src.taxable !== false };
+  if (!out.label) throw new ApiError('Add a description.', 400);
+  // Empty = the mapped account (HR > ERP link). An unchanged account is kept even if it was disabled since: posting reports that.
+  const kept = before?.account ? String(before.account) : null;
+  const asked = src.account === undefined ? kept : src.account || null;
+  const account = asked && asked !== kept ? await require('./hrGlMapping').assertAdjustmentAccount(asked) : asked; // eslint-disable-line global-require
+  if (account) {
+    if (Math.abs(out.amount * 100 - Math.round(out.amount * 100)) > 1e-6) throw new ApiError('The amount can have two decimals at most.', 400);
+    out.account = account;
+  }
+  return out;
+}
+
 async function addAdjustment(employeeId, month, body, ctx) {
   assertRole(ctx, EDIT_ROLES, 'add adjustments');
   assertMonth(month);
   await C.assertMonthOpen(month);
-  const a = { employee: oid(employeeId), month, label: str(body.label, 120), type: body.type === 'ded' ? 'ded' : 'add', amount: num(body.amount, 'Amount', { min: 0.01, max: 10000000, optional: false }), taxable: body.taxable !== false, createdBy: ctx.user?._id };
-  if (!a.label) throw new ApiError('Add a description.', 400);
+  const a = { employee: oid(employeeId), month, ...(await adjustmentFields(body)), createdBy: ctx.user?._id };
   const doc = await M.HrAdjustment.create(a);
   await audit(ctx, 'adjustments', doc._id, 'create', null, a);
+  return doc.toObject();
+}
+
+async function updateAdjustment(id, body, ctx) {
+  assertRole(ctx, EDIT_ROLES, 'change adjustments');
+  const doc = await found(M.HrAdjustment, id, 'Adjustment');
+  await C.assertMonthOpen(doc.month);
+  const before = plain(doc);
+  doc.set({ account: undefined, ...(await adjustmentFields(body, before)), updatedBy: ctx.user?._id });
+  await doc.save();
+  await audit(ctx, 'adjustments', doc._id, 'update', before, plain(doc));
   return doc.toObject();
 }
 
@@ -1149,6 +1175,6 @@ async function employeeDocumentFiles(ctx) {
 module.exports = {
   listRecordFiles, uploadRecordFiles, attendanceMonthFiles, fileForDownload, deleteRecordFile, replaceRecordFile, removeRecordFiles, employeeDocumentFiles, FILE_KINDS,
   createEmployee, updateEmployee, deleteEmployee, saveDocument, saveExit, saveDay, saveTimesheetDays, fillBlanks, bulkMarkPresent, approveTimesheet, reopenTimesheet,
-  saveVisit, deleteVisit, saveExpense, uploadExpenseReceipt, decideExpense, deleteExpense, saveForm, decideForm, deleteForm, setTarget, addAdjustment, deleteAdjustment,
+  saveVisit, deleteVisit, saveExpense, uploadExpenseReceipt, decideExpense, deleteExpense, saveForm, decideForm, deleteForm, setTarget, addAdjustment, updateAdjustment, deleteAdjustment,
   saveSimple, deleteSimple, hireCandidate, loadExampleTeam, removeExampleTeam, oid,
 };

@@ -190,7 +190,9 @@ const targetSchema = new Schema(
 targetSchema.index({ employee: 1, month: 1 }, { unique: true });
 
 const adjustmentSchema = new Schema(
-  { employee: { ...ref('HrEmployee'), required: true }, month: { type: String, required: true }, label: String, type: { type: String, enum: ['add', 'ded'] }, amount: Number, taxable: { type: Boolean, default: true }, ...audit },
+  { employee: { ...ref('HrEmployee'), required: true }, month: { type: String, required: true }, label: String, type: { type: String, enum: ['add', 'ded'] }, amount: Number, taxable: { type: Boolean, default: true },
+    // The Chart of Accounts account chosen for this adjustment. Not stored = the HR > ERP link mapping decides.
+    account: ref('ChartOfAccount'), ...audit },
   opts
 );
 

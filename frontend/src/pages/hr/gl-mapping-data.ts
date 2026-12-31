@@ -22,11 +22,11 @@ export type GlMapping = {
 };
 
 /** Loads the global mapping + options (one mapping for every payroll month); `reload` after a save. */
-export function useGlMapping() {
+export function useGlMapping(enabled = true) {
   const privateRequest = usePrivateRequest();
   const { language } = useLanguage();
   const [data, setData] = useState<GlMapping | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState("");
   const reload = useCallback(async () => {
     setLoading(true);
@@ -42,8 +42,8 @@ export function useGlMapping() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language]);
   useEffect(() => {
-    reload();
-  }, [reload]);
+    if (enabled) reload();
+  }, [reload, enabled]);
   return { data, loading, error, reload };
 }
 
@@ -60,3 +60,18 @@ export function categoryText(row?: GlRow) {
   return row.category.missing ? "(category no longer exists)" : row.category.name;
 }
 
+/** The accounts an adjustment may go to: the active ones its lines can be mapped to (the server checks again). */
+export const adjustmentAccounts = (data: GlMapping) => data.options.accounts.filter((a) => a.isActive && (data.options.eligibleTypes.expense || []).includes(a.type));
+
+/** The mapped account an adjustment uses when none is chosen: additions follow Allowances, deductions Salaries. */
+export function defaultAdjustmentAccount(data: GlMapping, type?: string) {
+  const text = (key: string) => accountText(data.mapping.find((m) => m.key === key));
+  if (type) return text(type === "ded" ? "sal" : "allow");
+  return text("sal") === text("allow") ? text("sal") : null;
+}
+
+export function chosenAccountText(data: GlMapping, id: string) {
+  const a = data.options.accounts.find((x) => x.id === id);
+  return a ? `${a.code} - ${a.name}${a.isActive ? "" : " (inactive)"}` : "(account no longer exists)";
+}
+export const chosenAccountOk = (data: GlMapping, id: string) => adjustmentAccounts(data).some((a) => a.id === id);

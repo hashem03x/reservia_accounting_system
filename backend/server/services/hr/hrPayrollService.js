@@ -151,7 +151,7 @@ async function state(month, ctx, { withHistory = false } = {}) {
     expenses: raw.expenses.filter(x => isVisible(x.employee)),
     forms: raw.forms.filter(f => isVisible(f.employee)),
     targets: seePay ? raw.targets.map(t => ({ empId: String(t.employee), pct: t.pct })) : [],
-    adjustments: seePay ? raw.adjustments.map(a => ({ _id: String(a._id), empId: String(a.employee), label: a.label, type: a.type, amount: a.amount, taxable: a.taxable })) : [],
+    adjustments: seePay ? raw.adjustments.map(a => ({ _id: String(a._id), empId: String(a.employee), label: a.label, type: a.type, amount: a.amount, taxable: a.taxable, account: a.account ? String(a.account) : null })) : [],
     trainings: full || ctx.role === 'finance' ? raw.trainings : [],
     assets,
     performance,
@@ -343,9 +343,11 @@ async function journal(month, ctx) {
   // Each line's mapping (database references) shown as the real records: "code name" and the
   // Expense Category name - or what is wrong with it, never a raw id.
   const byKey = new Map((await GL.describeGl(eng.cfg.gl)).map(d => [d.key, d]));
+  const chosen = await GL.describeAdjustmentAccounts(j.lines.filter(l => l.accountId).map(l => l.accountId));
   j.lines = j.lines.map(l => {
     const d = byKey.get(l.key);
-    const account = d?.account && !d.account.missing ? `${d.account.code} ${d.account.name}` : `(unmapped${d?.legacy ? `: "${d.legacy}"` : ''})`;
+    const own = l.accountId && chosen.get(l.accountId).account;
+    const account = l.accountId ? (own ? `${own.code} ${own.name}` : '(the chosen account no longer exists)') : d?.account && !d.account.missing ? `${d.account.code} ${d.account.name}` : `(unmapped${d?.legacy ? `: "${d.legacy}"` : ''})`;
     return { ...l, account, category: d?.category && !d.category.missing ? d.category.name : '' };
   });
   return j;

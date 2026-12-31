@@ -37,6 +37,8 @@ export type PayRow = {
   // Optional: rows frozen before payroll 2026-12 do not have them.
   taxAnnualizedDays?: number; taxAnnualizedDaysDetail?: TaxDetail;
   payDays?: number; partMonth?: boolean; siteAllow?: number; sitePd?: number; siteTaxed?: number;
+  // Adjustments posted to a chosen account instead of the mapped one (absent when there are none).
+  adjAccounts?: { account: string; type: "add" | "ded"; amount: number }[];
   insStatus?: InsStatus; insNotDue?: "" | "joined" | "start"; insWageSource?: "dated" | "override" | "rule"; insNote?: string;
 };
 export type InsStatus = "due" | "owner" | "notInsured" | "review" | "notDue" | "misconfigured";
@@ -99,7 +101,7 @@ export type HrState = {
   lists: { DEPTS: string[]; EMP_STATUS: string[]; EMP_TYPE: string[]; PAY_METHODS: string[]; DOCS: { k: string; n: string; s: string; exp?: number }[]; STAGES: string[]; PURPOSES: string[]; VISIT_STATUS: string[]; ASSET_TYPES: string[]; EXPENSE_TYPES: string[]; CERT_KINDS: string[]; LEAVE_TYPES: string[]; OT_KINDS: string[] };
   employees: Employee[]; inMonth: string[];
   time: Record<string, { t: Counts; otHours: number; otD: number; otN: number; otR: number; otH: number; days: DayRec[]; approval: { at: string; byName: string } | null; lastReopen: { at: string; byName: string; reason: string } | null }>;
-  visits: Visit[]; expenses: Expense[]; forms: Form[]; targets: { empId: string; pct: number }[]; adjustments: { _id: string; empId: string; label: string; type: string; amount: number; taxable: boolean }[];
+  visits: Visit[]; expenses: Expense[]; forms: Form[]; targets: { empId: string; pct: number }[]; adjustments: { _id: string; empId: string; label: string; type: string; amount: number; taxable: boolean; account?: string | null }[];
   trainings: Training[]; assets: Asset[]; performance: Review[]; candidates: Candidate[];
   leave: { empId: string; ent: number; used: number; cas: number; sick: number; unp: number; pend: number; left: number }[];
   docStatus: Record<string, { score: number; docs: Record<string, string> }>;

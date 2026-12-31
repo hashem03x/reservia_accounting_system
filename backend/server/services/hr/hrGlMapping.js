@@ -259,6 +259,32 @@ async function saveGlobalGl(patch, { user, byName } = {}) {
   return { before: cur.gl, after: gl };
 }
 
+/** The live records of the accounts chosen on adjustments: Map id -> { account, error }. */
+async function describeAdjustmentAccounts(ids, { session } = {}) {
+  const wanted = [...new Set(ids.map(String))];
+  const found = wanted.length ? await ChartOfAccount.find({ _id: { $in: wanted.filter(id => mongoose.Types.ObjectId.isValid(id)) } }).session(session || null).lean() : [];
+  const byId = new Map(found.map(a => [String(a._id), a]));
+  return new Map(wanted.map(id => {
+    const a = byId.get(id);
+    let error = null;
+    if (!a) error = 'The account chosen for an adjustment does not exist in the Chart of Accounts.';
+    else if (a.isActive === false) error = `Account ${a.code} ${a.name}, chosen for an adjustment, is inactive.`;
+    else if (!ELIGIBLE_TYPES.expense.includes(a.type)) error = `Account ${a.code} ${a.name} is a ${a.type} account; an adjustment needs ${ELIGIBLE_TYPES.expense.join(' or ')}.`;
+    return [id, { account: accountView(a), error }];
+  }));
+}
+
+/**
+ * The account chosen for a payroll adjustment, checked: the same types the adjustment lines are mapped
+ * to on HR > ERP link. Liability accounts stay out - their lines become payable expenses.
+ */
+async function assertAdjustmentAccount(value) {
+  const id = idStr(value);
+  const { error } = (await describeAdjustmentAccounts([id])).get(id);
+  if (error) throw new ApiError(error, 400);
+  return id;
+}
+
 /** Dropdown options for HR > ERP link: eligible accounts (by kind) and expense categories. */
 async function mappingOptions() {
   const [accounts, categories] = await Promise.all([
@@ -275,6 +301,6 @@ async function mappingOptions() {
 
 module.exports = {
   GL_SPEC, GL_GROUPS, GL_KEYS, ELIGIBLE_TYPES, DEFAULT_GL,
-  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions,
+  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions, describeAdjustmentAccounts, assertAdjustmentAccount,
   GLOBAL_KEY, getGlobalGl, saveGlobalGl, latestSettingsGl,
 };

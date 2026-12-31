@@ -588,8 +588,10 @@ function createEngine(data) {
     let addTx = 0;
     let addNo = 0;
     let ded = 0;
+    const adjAccounts = []; // adjustments with their own account: only the ERP journal reads them
     adjs.forEach(a => {
       const x = +a.amount || 0;
+      if (a.account) adjAccounts.push({ account: String(a.account), type: a.type === 'add' ? 'add' : 'ded', amount: x });
       if (a.type === 'add') {
         if (a.taxable) addTx += x;
         else addNo += x;
@@ -663,7 +665,7 @@ function createEngine(data) {
       basic: basic * f, transport: tr * f, incentive: inc * f, other: oth * f, comm, commBase: +e.commission || 0, tgt: tgtOf(e.id, m),
       absDed, unpaidDays, lateDed, hr, otD: t.otD, otN: t.otN, otF: t.otF, otS: t.otS, otR: t.otR, otH: t.otH, otPay, site, reimb,
       payDays, partMonth, siteAllow, sitePd, siteTaxed,
-      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerInsRate : null, insStatus, insNotDue, insWageSource, insNote: insStatus === 'notInsured' ? String(e.insNote).trim() : '', martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, taxAnnualizedDays, net, earn,
+      nVisits: vs.length, nExp: ex.length, addTx, addNo, ded, ...(adjAccounts.length ? { adjAccounts } : {}), insCategory, insBase, insEmp, insEr, insOwner, ownerInsRate: owner ? ownerInsRate : null, insStatus, insNotDue, insWageSource, insNote: insStatus === 'notInsured' ? String(e.insNote).trim() : '', martyrsBase, martyrsAmt, tax, taxProrated, taxFullMonthEquivalent, taxAnnualizedDays, net, earn,
       // Traceability (HR Payroll Overhaul, 6 Dec 2026, requirement 4): `taxTrace` explains the figure
       // actually charged (`tax`); the two `*Detail` objects expose the SAME bracket cascade for the
       // methods that are not applied, so they can always be inspected side by side.
@@ -765,8 +767,25 @@ function createEngine(data) {
     const add = (key, dr, cr, memo) => {
       if (Math.round(dr) || Math.round(cr)) J.push({ co, period: m, key, account: g[key], debit: r2(dr), credit: r2(cr), memo });
     };
+    // Adjustments with their own account leave the mapped line and get one line per account. The lines
+    // add up to the same total, so net salaries payable never depends on the accounts chosen.
+    const addWithAdjustments = (key, type, total, memo, chosenMemo) => {
+      const side = v => (type === 'add' ? [v, 0] : [0, v]);
+      const chosen = new Map();
+      rows.forEach(r => (r.adjAccounts || []).filter(x => x.type === type).forEach(x => chosen.set(x.account, r2((chosen.get(x.account) || 0) + x.amount))));
+      if (!chosen.size) {
+        add(key, ...side(total), memo);
+        return;
+      }
+      const line = (v, text, accountId) => {
+        const [debit, credit] = side(v);
+        if (v) J.push({ co, period: m, key, account: g[key], ...(accountId ? { accountId } : {}), debit, credit, memo: text });
+      };
+      line(r2(total - [...chosen.values()].reduce((a, v) => a + v, 0)), memo);
+      chosen.forEach((v, accountId) => line(v, chosenMemo, accountId));
+    };
     add('sal', sum(rows, 'basic'), 0, 'Basic salaries');
-    add('allow', sum(rows, 'transport') + sum(rows, 'incentive') + sum(rows, 'other') + sum(rows, 'comm') + sum(rows, 'addTx') + sum(rows, 'addNo'), 0, 'Allowances, incentives, commission, adjustments');
+    addWithAdjustments('allow', 'add', sum(rows, 'transport') + sum(rows, 'incentive') + sum(rows, 'other') + sum(rows, 'comm') + sum(rows, 'addTx') + sum(rows, 'addNo'), 'Allowances, incentives, commission, adjustments', 'Manual payroll adjustments (additions), chosen account');
     add('ot', sum(rows, 'otPay'), 0, 'Overtime');
     add('site', sum(rows, 'site'), 0, 'Site and travel allowances');
     add('reimb', sum(rows, 'reimb'), 0, 'Travel reimbursements');
@@ -775,7 +794,7 @@ function createEngine(data) {
     // expense) so a manual adjustment is never merged into, or mistaken for, absence/lateness.
     add('sal', 0, sum(rows, 'absDed'), 'Absence deduction');
     add('sal', 0, sum(rows, 'lateDed'), 'Late arrival deduction');
-    add('sal', 0, sum(rows, 'ded'), 'Manual payroll adjustments (deductions)');
+    addWithAdjustments('sal', 'ded', sum(rows, 'ded'), 'Manual payroll adjustments (deductions)', 'Manual payroll adjustments (deductions), chosen account');
     // Owner insurance (HR.pdf) is withheld from the owner's pay and owed to NOSI like the employee share.
     add('insPay', 0, sum(rows, 'insEmp') + sum(rows, 'insEr') + sum(rows, 'insOwner'), 'Social insurance payable');
     // HR Portal D6: only ever a nonzero line once Finance sets a rate - keeps the journal balanced

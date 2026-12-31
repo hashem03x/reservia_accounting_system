@@ -180,6 +180,7 @@ exports.decideForm = asyncHandler(async (req, res) => ok(res, 'Form decided', aw
 exports.deleteForm = asyncHandler(async (req, res) => ok(res, 'Form deleted', await svc.deleteForm(req.params.id, ctx(req))));
 exports.setTarget = asyncHandler(async (req, res) => ok(res, 'Target saved', await svc.setTarget(req.params.empId, req.params.month, req.body?.pct, ctx(req))));
 exports.addAdjustment = asyncHandler(async (req, res) => ok(res, 'Adjustment added', await svc.addAdjustment(req.body?.empId, req.body?.month, req.body || {}, ctx(req)), 201));
+exports.updateAdjustment = asyncHandler(async (req, res) => ok(res, 'Adjustment saved', await svc.updateAdjustment(req.params.id, req.body || {}, ctx(req))));
 exports.deleteAdjustment = asyncHandler(async (req, res) => ok(res, 'Adjustment removed', await svc.deleteAdjustment(req.params.id, ctx(req))));
 exports.saveRecord = asyncHandler(async (req, res) => ok(res, 'Saved', await svc.saveSimple(req.params.kind, req.params.id, req.body || {}, ctx(req))));
 exports.deleteRecord = asyncHandler(async (req, res) => ok(res, 'Deleted', await svc.deleteSimple(req.params.kind, req.params.id, ctx(req))));

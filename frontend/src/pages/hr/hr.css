@@ -145,6 +145,9 @@
 .hr-app .fcard b { font-size: 15px; font-weight: 600; }
 .hr-app .fcard .row2 { margin-top: auto; padding-top: 8px; }
 
+/* Payroll table row actions: adjustment account, Adjust, Payslip */
+.hr-app .payacts { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+
 /* Tables = components/ui/data-table (container, header tint, row hover) */
 .hr-app .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .hr-app table { border-collapse: collapse; width: 100%; min-width: 640px; }
