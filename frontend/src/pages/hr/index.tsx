@@ -236,7 +236,7 @@ function ModalHost({ modal }: { modal: ModalSpec }) {
     case "exp":
       return <ExpenseModal key={k} id={modal.id} empId={modal.empId} />;
     case "pay":
-      return <PayDrawer key={k} id={modal.id as string} account={modal.account as string | undefined} />;
+      return <PayDrawer key={k} id={modal.id as string} account={modal.account as string | undefined} accountKey={modal.accountKey} />;
     case "frm":
       return <FormModal key={k} id={modal.id} ft={modal.ft} empId={modal.empId} />;
     case "trn":

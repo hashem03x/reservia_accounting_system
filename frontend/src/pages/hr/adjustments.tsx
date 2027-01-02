@@ -3,7 +3,7 @@ import { ComboboxParsedItem, OptionsFilter, Select } from "@mantine/core";
 import { useLanguage } from "@/context/LanguageContext";
 import { fmt, HrState, mLabel, useHr } from "./hr-context";
 import { Inp, Sel, useFormVals } from "./ui";
-import { adjustmentAccounts, chosenAccountText, defaultAdjustmentAccount, useGlMapping } from "./gl-mapping-data";
+import { adjustmentAccounts, choiceText, decodeChoice, defaultAdjustmentAccount, encodeChoice, useGlMapping } from "./gl-mapping-data";
 
 type Gl = ReturnType<typeof useGlMapping>;
 type Adjustment = HrState["adjustments"][number];
@@ -18,7 +18,7 @@ const ACCOUNT_GROUPS = [
   ["revenue", "Revenue", "الإيرادات"],
 ] as const;
 
-/** The account an adjustment is posted to. "" = the default: the account mapped on HR > ERP link. */
+/** The account an adjustment is posted to, as encodeChoice() writes it. "" = the default: the account mapped on HR > ERP link. */
 export function AdjustmentAccountSelect({ gl, value, onChange, label, type, testId }: { gl: Gl; value: string; onChange: (v: string) => void; label: string; type?: string; testId: string }) {
   const { translate, language } = useLanguage();
   const { data, error } = gl;
@@ -27,14 +27,26 @@ export function AdjustmentAccountSelect({ gl, value, onChange, label, type, test
     const mapped = data && defaultAdjustmentAccount(data, type);
     const accounts = data ? adjustmentAccounts(data) : [];
     const first = { value: "", label: mapped ? `${mapped} (${translate("default", "افتراضي")})` : translate("Default payroll account", "حساب الرواتب الافتراضي") };
-    const groups = ACCOUNT_GROUPS.map(([t, en, ar]) => ({
+    // The payroll's own accounts, one per classification of the mapping on HR > ERP link. The classification comes first: the closed box is narrow.
+    const payroll = (data && !data.legacy ? data.mapping : []).flatMap((m) => {
+      const a = m.account;
+      if (!a || a.missing || m.accountError) return [];
+      const nameAr = data?.options.adjustmentAccounts.find((x) => x.id === a.id)?.nameAr;
+      return [{ value: encodeChoice(a.id, m.key), label: `${m.label}: ${a.code} - ${language === "ar-EG" && nameAr ? nameAr : a.name}`, names: `${a.code} - ${a.name}\n${a.code} - ${nameAr || ""}` }];
+    });
+    const types = ACCOUNT_GROUPS.map(([t, en, ar]) => ({
       group: translate(en, ar),
       items: accounts.filter((a) => a.type === t).map((a) => ({ value: a.id, label: `${a.code} - ${language === "ar-EG" && a.nameAr ? a.nameAr : a.name}` })),
     })).filter((g) => g.items.length);
+    const groups = [...(payroll.length ? [{ group: translate("Payroll accounts", "حسابات الرواتب"), items: payroll.map(({ value, label }) => ({ value, label })) }] : []), ...types];
     // An account that can no longer be chosen still shows on the adjustment that has it.
-    const stored = data && value && !accounts.some((a) => a.id === value) ? [{ value, label: chosenAccountText(data, value) }] : [];
+    const { account, accountKey } = decodeChoice(value);
+    const stored = data && value && !groups.some((g) => g.items.some((o) => o.value === value)) ? [{ value, label: choiceText(data, account, accountKey) }] : [];
     // Search finds an account by its code and either of its names, whichever one is shown.
-    const names = new Map(accounts.map((a) => [a.id, `${a.code} - ${a.name}\n${a.code} - ${a.nameAr || ""}`.toLowerCase()]));
+    const names = new Map([
+      ...accounts.map((a) => [a.id, `${a.code} - ${a.name}\n${a.code} - ${a.nameAr || ""}`.toLowerCase()] as const),
+      ...payroll.map((o) => [o.value, o.names.toLowerCase()] as const),
+    ]);
     const filter: OptionsFilter = ({ options, search }) => {
       const q = search.trim().toLowerCase();
       const hit = (o: { value: string; label: string }) => o.label.toLowerCase().includes(q) || !!names.get(o.value)?.includes(q);
@@ -74,11 +86,12 @@ export function AdjustmentAccountSelect({ gl, value, onChange, label, type, test
 }
 
 /** Adjustments of one employee in an open month: list, add, edit, remove. */
-export function PayAdjustments({ empId, list, account = "" }: { empId: string; list: Adjustment[]; account?: string }) {
+export function PayAdjustments({ empId, list, account = "", accountKey }: { empId: string; list: Adjustment[]; account?: string; accountKey?: string | null }) {
   const { month, call } = useHr();
   const { translate } = useLanguage();
   const gl = useGlMapping();
-  const blank = { label: "", type: "add", amount: "", taxable: true, account };
+  // The form's `account` is the select's value; it is split into account + accountKey when sent.
+  const blank = { label: "", type: "add", amount: "", taxable: true, account: encodeChoice(account, accountKey) };
   const adj = useFormVals(blank);
   const [editing, setEditing] = useState<string | null>(null);
   const reset = () => {
@@ -86,12 +99,12 @@ export function PayAdjustments({ empId, list, account = "" }: { empId: string; l
     adj.setV(blank);
   };
   const save = () =>
-    call(editing ? "PATCH" : "POST", editing ? `adjustments/${editing}` : "adjustments", { ...(editing ? {} : { empId, month }), ...adj.v })
+    call(editing ? "PATCH" : "POST", editing ? `adjustments/${editing}` : "adjustments", { ...(editing ? {} : { empId, month }), ...adj.v, ...decodeChoice(String(adj.v.account || "")) })
       .then(reset)
       .catch(() => undefined); // shown by call()
   const edit = (a: Adjustment) => {
     setEditing(a._id);
-    adj.setV({ label: a.label, type: a.type, amount: a.amount, taxable: a.taxable, account: a.account || "" });
+    adj.setV({ label: a.label, type: a.type, amount: a.amount, taxable: a.taxable, account: encodeChoice(a.account || "", a.accountKey) });
   };
   return (
     <div className="sect" data-testid="pay-adjustments">
@@ -103,7 +116,7 @@ export function PayAdjustments({ empId, list, account = "" }: { empId: string; l
           <span>
             {a.type === "add" ? "+" : "-"}
             {fmt(a.amount)} {a.label}
-            {gl.data && <span className="sub"> · {a.account ? chosenAccountText(gl.data, a.account) : `${defaultAdjustmentAccount(gl.data, a.type)} (${translate("default", "افتراضي")})`}</span>}
+            {gl.data && <span className="sub"> · {a.account ? choiceText(gl.data, a.account, a.accountKey) : `${defaultAdjustmentAccount(gl.data, a.type)} (${translate("default", "افتراضي")})`}</span>}
           </span>
           <button className="btn sm" onClick={() => edit(a)}>
             {translate("Edit", "تحرير")}

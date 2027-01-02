@@ -591,7 +591,7 @@ function createEngine(data) {
     const adjAccounts = []; // adjustments with their own account: only the ERP journal reads them
     adjs.forEach(a => {
       const x = +a.amount || 0;
-      if (a.account) adjAccounts.push({ account: String(a.account), type: a.type === 'add' ? 'add' : 'ded', amount: x });
+      if (a.account) adjAccounts.push({ account: String(a.account), ...(a.accountKey ? { accountKey: a.accountKey } : {}), type: a.type === 'add' ? 'add' : 'ded', amount: x });
       if (a.type === 'add') {
         if (a.taxable) addTx += x;
         else addNo += x;
@@ -767,22 +767,26 @@ function createEngine(data) {
     const add = (key, dr, cr, memo) => {
       if (Math.round(dr) || Math.round(cr)) J.push({ co, period: m, key, account: g[key], debit: r2(dr), credit: r2(cr), memo });
     };
-    // Adjustments with their own account leave the mapped line and get one line per account. The lines
-    // add up to the same total, so net salaries payable never depends on the accounts chosen.
+    // Adjustments with their own account leave the mapped line and get one line per account and mapping
+    // key. The lines add up to the same total, so the net salaries payable line never depends on the
+    // accounts chosen (a chosen payable account moves what is owed on it: hrPayrollAccountingService.js).
     const addWithAdjustments = (key, type, total, memo, chosenMemo) => {
       const side = v => (type === 'add' ? [v, 0] : [0, v]);
       const chosen = new Map();
-      rows.forEach(r => (r.adjAccounts || []).filter(x => x.type === type).forEach(x => chosen.set(x.account, r2((chosen.get(x.account) || 0) + x.amount))));
+      rows.forEach(r => (r.adjAccounts || []).filter(x => x.type === type).forEach(({ account, accountKey, amount }) => {
+        const id = `${account}|${accountKey || ''}`;
+        chosen.set(id, { accountId: account, accountKey, v: r2((chosen.get(id)?.v || 0) + amount) });
+      }));
       if (!chosen.size) {
         add(key, ...side(total), memo);
         return;
       }
-      const line = (v, text, accountId) => {
+      const line = (v, text, accountId, accountKey) => {
         const [debit, credit] = side(v);
-        if (v) J.push({ co, period: m, key, account: g[key], ...(accountId ? { accountId } : {}), debit, credit, memo: text });
+        if (v) J.push({ co, period: m, key, account: g[key], ...(accountId ? { accountId } : {}), ...(accountKey ? { accountKey } : {}), debit, credit, memo: text });
       };
-      line(r2(total - [...chosen.values()].reduce((a, v) => a + v, 0)), memo);
-      chosen.forEach((v, accountId) => line(v, chosenMemo, accountId));
+      line(r2(total - [...chosen.values()].reduce((a, x) => a + x.v, 0)), memo);
+      chosen.forEach(x => line(x.v, chosenMemo, x.accountId, x.accountKey));
     };
     add('sal', sum(rows, 'basic'), 0, 'Basic salaries');
     addWithAdjustments('allow', 'add', sum(rows, 'transport') + sum(rows, 'incentive') + sum(rows, 'other') + sum(rows, 'comm') + sum(rows, 'addTx') + sum(rows, 'addNo'), 'Allowances, incentives, commission, adjustments', 'Manual payroll adjustments (additions), chosen account');

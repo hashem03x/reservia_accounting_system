@@ -759,9 +759,14 @@ async function adjustmentFields(body, before = null) {
   const kept = before?.account ? String(before.account) : null;
   const asked = src.account === undefined ? kept : src.account || null;
   const account = asked && asked !== kept ? await require('./hrGlMapping').assertAdjustmentAccount(asked) : asked; // eslint-disable-line global-require
+  // The mapping key the account was chosen under. Left out, it stays only with an unchanged account.
+  const keptKey = before?.accountKey || null;
+  const accountKey = body.accountKey === undefined ? (asked === kept ? keptKey : null) : body.accountKey || null;
+  if (accountKey && !(asked === kept && accountKey === keptKey)) await require('./hrGlMapping').assertAdjustmentAccountKey(accountKey, account); // eslint-disable-line global-require
   if (account) {
     if (Math.abs(out.amount * 100 - Math.round(out.amount * 100)) > 1e-6) throw new ApiError('The amount can have two decimals at most.', 400);
     out.account = account;
+    if (accountKey) out.accountKey = accountKey;
   }
   return out;
 }
@@ -781,7 +786,7 @@ async function updateAdjustment(id, body, ctx) {
   const doc = await found(M.HrAdjustment, id, 'Adjustment');
   await C.assertMonthOpen(doc.month);
   const before = plain(doc);
-  doc.set({ account: undefined, ...(await adjustmentFields(body, before)), updatedBy: ctx.user?._id });
+  doc.set({ account: undefined, accountKey: undefined, ...(await adjustmentFields(body, before)), updatedBy: ctx.user?._id });
   await doc.save();
   await audit(ctx, 'adjustments', doc._id, 'update', before, plain(doc));
   return doc.toObject();

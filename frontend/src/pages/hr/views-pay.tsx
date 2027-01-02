@@ -3,7 +3,7 @@ import { useLanguage } from "@/context/LanguageContext";
 import { canEdit, daysIn, fmt, insWord, minus, mLabel, PayRow, r1, r2, sum, useHr } from "./hr-context";
 import { Drawer, Empty, Inp, Kpi, MonthBar, Panel, Pill, TaxBreakdownTable, Top, useFormVals, useModal } from "./ui";
 import { GlMappingPanel } from "./gl-mapping";
-import { accountText, categoryText, chosenAccountOk, chosenAccountText, useGlMapping } from "./gl-mapping-data";
+import { accountText, categoryText, chosenAccountOk, chosenAccountText, decodeChoice, encodeChoice, useGlMapping } from "./gl-mapping-data";
 import { AdjustmentAccountSelect, PayAdjustments } from "./adjustments";
 
 // Reservia HR Portal - Payroll (approval flow, register, payslip drawer with targets and
@@ -236,7 +236,7 @@ export function Payroll() {
                     {canAdjust && (
                       <>
                         <AdjustmentAccountSelect gl={gl} value={adjAccount[r.id] || ""} onChange={(v) => setAdjAccount((o) => ({ ...o, [r.id]: v }))} label={translate(`Adjustment account for ${r.name}`, `حساب التعديل لـ ${r.name}`)} testId={`pay-adj-account-${r.code}`} />
-                        <button className="btn sm" data-testid={`pay-adjust-${r.code}`} onClick={() => open({ type: "pay", id: r.id, account: adjAccount[r.id] || "" })}>
+                        <button className="btn sm" data-testid={`pay-adjust-${r.code}`} onClick={() => open({ type: "pay", id: r.id, ...decodeChoice(adjAccount[r.id] || "") })}>
                           {translate("Adjust", "تعديل")}
                         </button>
                       </>
@@ -287,7 +287,7 @@ function emailSummary(results: { status: string; name?: string; error?: string }
   return `${sent} payslip${sent === 1 ? "" : "s"} emailed${failed.length ? `; failed: ${failed.map((f) => `${f.name} (${f.error})`).join(", ")}` : ""}`;
 }
 
-export function PayDrawer({ id, account }: { id: string; account?: string }) {
+export function PayDrawer({ id, account, accountKey }: { id: string; account?: string; accountKey?: string | null }) {
   const { state, month, call, toast, openPdf } = useHr();
   const { close } = useModal();
   const { translate } = useLanguage();
@@ -443,7 +443,7 @@ export function PayDrawer({ id, account }: { id: string; account?: string }) {
           </div>
         </div>
       )}
-      {open && <PayAdjustments empId={id} list={ad} account={account} />}
+      {open && <PayAdjustments empId={id} list={ad} account={account} accountKey={accountKey} />}
       <div className="row2">
         <button className="btn primary" onClick={() => openPdf(`payroll/${month}/payslips/${id}.pdf`)}>
           Print payslip
@@ -482,17 +482,24 @@ export function Erp() {
   // on "Account mapping" below (mirrors payrollEngine.js#erpJournal line for line).
   const rowOf = (key: string) => gl.data?.mapping.find((m) => m.key === key);
   const isExpenseAccount = (id: string) => ["expense", "cogs"].includes(gl.data?.options.adjustmentAccounts.find((a) => a.id === id)?.type || "");
-  const lines: { key: string; accountId?: string; memo: string; debit: number; credit: number }[] = [];
+  const lines: { key: string; accountId?: string; accountKey?: string | null; memo: string; debit: number; credit: number }[] = [];
   const add = (key: string, debit: number, credit: number, memo: string) => (Math.round(debit) || Math.round(credit)) && lines.push({ key, debit, credit, memo });
   add("sal", sum(rows, (r) => r.basic), 0, "Basic salaries");
-  // Adjustments with their own account get one line per account, as payrollEngine.js#erpJournal splits them.
+  // Adjustments with their own account get one line per account and classification, as payrollEngine.js#erpJournal splits them.
   const addWithAdjustments = (key: string, type: "add" | "ded", total: number, memo: string, chosenMemo: string) => {
     const chosen: Record<string, number> = {};
-    rows.forEach((r) => (r.adjAccounts || []).filter((x) => x.type === type).forEach((x) => (chosen[x.account] = r2((chosen[x.account] || 0) + x.amount))));
+    rows.forEach((r) => (r.adjAccounts || []).filter((x) => x.type === type).forEach((x) => {
+      const choice = encodeChoice(x.account, x.accountKey);
+      chosen[choice] = r2((chosen[choice] || 0) + x.amount);
+    }));
     const rest = r2(total - Object.values(chosen).reduce((a, v) => a + v, 0));
-    const line = (v: number, text: string, accountId?: string) => lines.push({ key, accountId, memo: text, debit: type === "add" ? v : 0, credit: type === "ded" ? v : 0 });
+    const line = (v: number, text: string, accountId?: string, accountKey?: string | null) => lines.push({ key, accountId, accountKey, memo: text, debit: type === "add" ? v : 0, credit: type === "ded" ? v : 0 });
     if (Object.keys(chosen).length ? rest : Math.round(rest)) line(rest, memo);
-    Object.entries(chosen).forEach(([accountId, v]) => line(v, chosenMemo, accountId));
+    Object.entries(chosen).forEach(([choice, v]) => {
+      const { account, accountKey } = decodeChoice(choice);
+      const label = accountKey && rowOf(accountKey)?.label;
+      line(v, label ? `${chosenMemo}: ${label}` : chosenMemo, account, accountKey);
+    });
   };
   addWithAdjustments("allow", "add", sum(rows, (r) => r.transport + r.incentive + r.other + r.comm + r.addTx + r.addNo), "Allowances, incentives, commission, adjustments", "Manual payroll adjustments (additions), chosen account");
   add("ot", sum(rows, (r) => r.otPay), 0, "Overtime");
@@ -575,7 +582,7 @@ export function Erp() {
                     <td className={rowOf(l.key)?.account && !rowOf(l.key)?.accountError ? undefined : "glmap-bad"}>{gl.loading && !gl.data ? "..." : accountText(rowOf(l.key))}</td>
                   )}
                   {/* A chosen account that is not an expense carries no expense category (as the server posts it). */}
-                  <td className="sub">{l.accountId && !isExpenseAccount(l.accountId) ? "" : categoryText(rowOf(l.key))}</td>
+                  <td className="sub">{l.accountId && !isExpenseAccount(l.accountId) ? "" : categoryText(rowOf(l.accountKey || l.key))}</td>
                   <td className="sub">{l.memo}</td>
                   <td className="num">{l.debit ? fmt(l.debit) : ""}</td>
                   <td className="num">{l.credit ? fmt(l.credit) : ""}</td>

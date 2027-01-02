@@ -151,7 +151,7 @@ async function state(month, ctx, { withHistory = false } = {}) {
     expenses: raw.expenses.filter(x => isVisible(x.employee)),
     forms: raw.forms.filter(f => isVisible(f.employee)),
     targets: seePay ? raw.targets.map(t => ({ empId: String(t.employee), pct: t.pct })) : [],
-    adjustments: seePay ? raw.adjustments.map(a => ({ _id: String(a._id), empId: String(a.employee), label: a.label, type: a.type, amount: a.amount, taxable: a.taxable, account: a.account ? String(a.account) : null })) : [],
+    adjustments: seePay ? raw.adjustments.map(a => ({ _id: String(a._id), empId: String(a.employee), label: a.label, type: a.type, amount: a.amount, taxable: a.taxable, account: a.account ? String(a.account) : null, accountKey: a.accountKey || null })) : [],
     trainings: full || ctx.role === 'finance' ? raw.trainings : [],
     assets,
     performance,
@@ -349,7 +349,9 @@ async function journal(month, ctx) {
     const own = l.accountId && chosen.get(l.accountId).account;
     const account = l.accountId ? (own ? `${own.code} ${own.name}` : '(the chosen account no longer exists)') : d?.account && !d.account.missing ? `${d.account.code} ${d.account.name}` : `(unmapped${d?.legacy ? `: "${d.legacy}"` : ''})`;
     const analysed = !l.accountId || GL.carriesCategory(own);
-    return { ...l, account, category: analysed && d?.category && !d.category.missing ? d.category.name : '' };
+    // A chosen account's line is analysed under the category of the key it was chosen under, when it has one.
+    const category = analysed ? (byKey.get(l.accountKey) || d)?.category : null;
+    return { ...l, account, category: category && !category.missing ? category.name : '' };
   });
   return j;
 }

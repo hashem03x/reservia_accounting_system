@@ -262,24 +262,20 @@ async function saveGlobalGl(patch, { user, byName } = {}) {
 
 /* ---------- the account chosen on a payroll adjustment ---------- */
 
-/** Mapping keys payroll tracks as payable expenses: an adjustment can not post on their accounts. */
-const PAYABLE_KEYS = ['insPay', 'taxPay', 'martyrsPay', 'net'];
-
 /** A line on a chosen account is analysed under the Expense Category only when that account is an expense. */
 const carriesCategory = account => ELIGIBLE_TYPES.expense.includes(account?.type);
 
 /**
  * The one rule (options, save and posting): why an account can not be used on an adjustment, or null.
  * `parents`: ids that some account names as its parentAccount (the parentGroupNameEn label is only a classification).
+ * An account the HR > ERP link mapping `gl` uses may be a parent: payroll already posts on it.
  */
 function adjustmentAccountError(a, parents, gl) {
   const name = `Account ${a.code} ${a.name}`;
   if (a.isActive === false) return `${name} is inactive.`;
-  if (parents.has(String(a._id))) return `${name} is a parent account: choose one of its sub-accounts.`;
+  if (parents.has(String(a._id)) && !GL_KEYS.some(k => gl[k].account === String(a._id))) return `${name} is a parent account: choose one of its sub-accounts.`;
   const party = requiredPartyTypeOf(a);
   if (party) return `${name} is a ${party} control account: it needs a ${party} sub-account, which an adjustment does not have.`;
-  const key = PAYABLE_KEYS.find(k => gl[k].account === String(a._id));
-  if (key) return `${name} is the "${specOf(key).label}" liability account on HR > ERP link: payroll tracks it as a payable expense.`;
   return null;
 }
 
@@ -312,6 +308,13 @@ async function assertAdjustmentAccount(value) {
   return id;
 }
 
+/** The mapping key an adjustment's account was chosen under: a key whose mapped account is that account. */
+async function assertAdjustmentAccountKey(key, account) {
+  if (!account) throw new ApiError('A payroll classification needs its account: choose the account as well.', 400);
+  if (!GL_KEYS.includes(key)) throw new ApiError('Unknown payroll classification.', 400);
+  if ((await getGlobalGl()).gl[key].account !== String(account)) throw new ApiError(`The account chosen is not the one mapped to "${specOf(key).label}" on HR > ERP link.`, 400);
+}
+
 /**
  * Dropdown options: eligible mapping accounts (by kind) and expense categories for HR > ERP link, and
  * every account for the adjustment form (error null = it can be chosen).
@@ -335,6 +338,6 @@ async function mappingOptions() {
 
 module.exports = {
   GL_SPEC, GL_GROUPS, GL_KEYS, ELIGIBLE_TYPES, DEFAULT_GL,
-  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions, describeAdjustmentAccounts, assertAdjustmentAccount, carriesCategory,
+  normalizeGl, isLegacyGl, parseLegacy, convertLegacyGl, describeGl, validateGlPatch, mappingOptions, describeAdjustmentAccounts, assertAdjustmentAccount, assertAdjustmentAccountKey, carriesCategory,
   GLOBAL_KEY, getGlobalGl, saveGlobalGl, latestSettingsGl,
 };

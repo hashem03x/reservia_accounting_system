@@ -79,3 +79,17 @@ export function chosenAccountText(data: GlMapping, id: string) {
   return a ? `${a.code} - ${a.name}${a.isActive ? "" : " (inactive)"}` : "(account no longer exists)";
 }
 export const chosenAccountOk = (data: GlMapping, id: string) => adjustmentAccounts(data).some((a) => a.id === id);
+
+// A select holds one string: the account id, plus the mapping key it was chosen under when there is one
+// (several keys may share an account).
+export const encodeChoice = (account: string, accountKey?: string | null) => (account && accountKey ? `${account}:${accountKey}` : account);
+export const decodeChoice = (value: string) => {
+  const [account, accountKey] = value.split(":");
+  return { account, accountKey: accountKey || null };
+};
+
+/** A stored account, with its payroll classification when a mapping key is stored with it. */
+export function choiceText(data: GlMapping, id: string, accountKey?: string | null) {
+  const row = data.mapping.find((m) => m.key === accountKey);
+  return `${chosenAccountText(data, id)}${row ? ` (${row.label})` : ""}`;
+}

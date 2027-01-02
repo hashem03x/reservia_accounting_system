@@ -23,10 +23,11 @@ const { postAutomaticJournalEntry, deterministicSourceId } = require('./accounti
 //
 // 2 Dec 2026 (payroll ERP posting fix):
 //   - the entry is dated with the POST DATE the user chooses ("YYYY-MM-DD"), never today;
-//   - every LIABILITY line of the entry (social insurance, income tax, Martyrs Fund, net salaries
-//     payable) also becomes one liability-type ERP Expense, linked to this entry - the entry already
-//     recognizes it, so the expense posts nothing of its own; it is paid later through Expenses >
-//     Add payment (Dr that liability account / Cr cash), like every liability expense.
+//   - what the entry leaves on each mapped payable account (social insurance, income tax, Martyrs
+//     Fund, net salaries payable; adjustments chosen on that account included) also becomes one
+//     liability-type ERP Expense, linked to this entry - the entry already recognizes it, so the
+//     expense posts nothing of its own; it is paid later through Expenses > Add payment (Dr that
+//     liability account / Cr cash), like every liability expense.
 
 const ACCOUNTING_ACTION = 'HR_PAYROLL_POST';
 const SOURCE_TYPE = 'HR_PAYROLL';
@@ -71,11 +72,11 @@ async function assertMappingUsable(payload, gl, session) {
   const used = [...new Set(payload.lines.map(l => l.key))];
   // A key whose every line carries its own account (chosen on the adjustment) needs no mapped account.
   const needsAccount = new Set(payload.lines.filter(l => !l.accountId).map(l => l.key));
-  // The mapped category is checked only where a line will carry it.
-  const needsCategory = new Set(payload.lines.filter(l => !l.accountId || carriesCategory(chosen.get(String(l.accountId)).account)).map(l => l.key));
+  // A mapped category is checked only where a line will carry it (a chosen account: its own key's).
+  const needsCategory = new Set(payload.lines.filter(l => !l.accountId || carriesCategory(chosen.get(String(l.accountId)).account)).map(l => l.accountKey || l.key));
   const failures = [];
   const oldText = [];
-  for (const key of used) {
+  for (const key of new Set([...used, ...needsCategory])) {
     const d = mapping.get(key);
     if (!d) failures.push(`${key || '(no mapping key)'}: not a payroll mapping.`);
     else {
@@ -95,16 +96,37 @@ async function assertMappingUsable(payload, gl, session) {
   if (refused.length) {
     throw new ApiError(`${refused.join(' ')} Make the account usable again, or choose another one for the adjustment (approved month: send it back to HR; closed month: the MD reopens it). Nothing was posted.`, 400);
   }
+  // Adjustments chosen on a payable's account can not take it below nothing: there is no negative expense.
+  const below = payableAmounts(payload, gl).filter(x => x.chosen < 0 && x.amount < 0)
+    .map(x => `${x.label}: payroll puts ${x.payroll} on its account and the adjustments chosen on it take ${-x.chosen}.`);
+  if (below.length) {
+    throw new ApiError(`${below.join(' ')} Choose another account for the adjustment, or lower it. Nothing was posted.`, 400);
+  }
   return { mapping, chosen };
+}
+
+/**
+ * The payable key a line on a chosen account counts for: the one mapped to that account (several: the
+ * line's accountKey if it is one of them, else the first), or none.
+ */
+function payableOfChosen(line, gl) {
+  const keys = LIABILITY_EXPENSE_KEYS.map(s => s.key).filter(k => gl[k]?.account && String(gl[k].account) === String(line.accountId));
+  return keys.includes(line.accountKey) ? line.accountKey : keys[0];
+}
+
+/** Per liability key: the payroll's own amount, the chosen-account lines on its account, and their sum. */
+function payableAmounts(payload, gl) {
+  const owed = lines => round2(lines.reduce((t, l) => t + (l.credit || 0) - (l.debit || 0), 0));
+  return LIABILITY_EXPENSE_KEYS.map(s => {
+    const payroll = owed(payload.lines.filter(l => !l.accountId && l.key === s.key));
+    const chosen = owed(payload.lines.filter(l => l.accountId && payableOfChosen(l, gl) === s.key));
+    return { ...s, account: gl[s.key]?.account || null, payroll, chosen, amount: round2(payroll + chosen) };
+  });
 }
 
 /** Liability amounts per key from a journal payload (lines carry their mapping key). */
 function liabilityAmountsFromPayload(payload, gl) {
-  return LIABILITY_EXPENSE_KEYS.map(s => ({
-    ...s,
-    account: gl[s.key]?.account || null,
-    amount: round2(payload.lines.filter(l => l.key === s.key).reduce((t, l) => t + (l.credit || 0) - (l.debit || 0), 0)),
-  })).filter(x => x.amount > 0);
+  return payableAmounts(payload, gl).filter(x => x.amount > 0);
 }
 
 /**
@@ -229,7 +251,7 @@ async function postHrPayrollJournal(month, payload, { session, gl, postDate, use
     const { carriesCategory } = require('../hr/hrGlMapping');
     const lines = payload.lines.map(line => {
       const d = mapping.get(line.key);
-      const category = !line.accountId || carriesCategory(chosen.get(String(line.accountId)).account) ? d.category : null;
+      const category = !line.accountId || carriesCategory(chosen.get(String(line.accountId)).account) ? (mapping.get(line.accountKey) || d).category : null;
       return {
         account: new mongoose.Types.ObjectId(line.accountId || d.account.id),
         debit: line.debit || 0,

@@ -289,6 +289,6 @@ export const monthOf = (d?: string) => String(d || "").slice(0, 7);
 export { mLabel };
 
 /* ---------- which drawer or modal is open (prototype `modal`) ---------- */
-export type ModalSpec = { type: string; id?: string; empId?: string; k?: string; ft?: string; course?: string; account?: string } | null;
+export type ModalSpec = { type: string; id?: string; empId?: string; k?: string; ft?: string; course?: string; account?: string; accountKey?: string | null } | null;
 export const ModalCtx = createContext<{ modal: ModalSpec; open: (m: ModalSpec) => void; close: () => void; go: (view: string, extra?: Record<string, string>) => void }>({ modal: null, open: () => {}, close: () => {}, go: () => {} });
 export const useModal = () => useContext(ModalCtx);

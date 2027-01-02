@@ -44,14 +44,14 @@ describe("Payroll table", () => {
     show(<Payroll />);
     await waitFor(() => expect(input("pay-adj-account-E1").value).toBe("40000003 - G&A Expenses (default)"));
     fireEvent.click(screen.getByTestId("pay-adjust-E1"));
-    expect(hr.open).toHaveBeenLastCalledWith({ type: "pay", id: "e1", account: "" });
+    expect(hr.open).toHaveBeenLastCalledWith({ type: "pay", id: "e1", account: "", accountKey: null });
     fireEvent.click(input("pay-adj-account-E1"));
     expect(screen.queryByText("3 - Salaries Payable")).toBeNull();
     expect(screen.queryByText(/4 - Old/)).toBeNull();
     fireEvent.click(await screen.findByText("50000002 - Labour Wages"));
     expect(input("pay-adj-account-E1").value).toBe("50000002 - Labour Wages");
     fireEvent.click(screen.getByTestId("pay-adjust-E1"));
-    expect(hr.open).toHaveBeenLastCalledWith({ type: "pay", id: "e1", account: "lab" });
+    expect(hr.open).toHaveBeenLastCalledWith({ type: "pay", id: "e1", account: "lab", accountKey: null });
   });
 
   it("is not offered once the month left draft, nor to Finance", () => {
@@ -76,7 +76,7 @@ describe("PayAdjustments", () => {
     fireEvent.change(input("f-label"), { target: { value: "Late" } });
     fireEvent.change(input("f-amount"), { target: { value: "20" } });
     fireEvent.click(screen.getByTestId("pay-adj-add"));
-    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("POST", "adjustments", { empId: "e1", month: "2026-12", label: "Late", type: "add", amount: 20, taxable: true, account: "lab" }));
+    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("POST", "adjustments", { empId: "e1", month: "2026-12", label: "Late", type: "add", amount: 20, taxable: true, account: "lab", accountKey: null }));
   });
 
   it("keeps an adjustment's account when it is edited", async () => {
@@ -86,7 +86,7 @@ describe("PayAdjustments", () => {
     expect(input("pay-adj-account").value).toBe("50000002 - Labour Wages");
     fireEvent.change(input("f-amount"), { target: { value: "120" } });
     fireEvent.click(screen.getByText("Save adjustment"));
-    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Penalty", type: "ded", amount: 120, taxable: true, account: "lab" }));
+    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Penalty", type: "ded", amount: 120, taxable: true, account: "lab", accountKey: null }));
   });
 });
 
@@ -101,7 +101,7 @@ describe("Adjustment account dropdown", () => {
 
   it("offers every eligible account under its type, default first, and no ineligible one", async () => {
     await open();
-    expect(offered()).toEqual(["40000003 - G&A Expenses (default)", "40000003 - G&A Expenses", "50000002 - Labour Wages", "10000001 - Staff Advances", "20000009 - Due to Staff"]);
+    expect(offered()).toEqual(["40000003 - G&A Expenses (default)", "sal: 40000003 - G&A Expenses", "allow: 40000003 - G&A Expenses", "net: 40000003 - G&A Expenses", "40000003 - G&A Expenses", "50000002 - Labour Wages", "10000001 - Staff Advances", "20000009 - Due to Staff"]);
     const group = (name: string) => screen.getByText(name).parentElement!.textContent;
     expect(group("Assets")).toBe("Assets10000001 - Staff Advances");
     expect(group("Liabilities")).toBe("Liabilities20000009 - Due to Staff");
@@ -133,7 +133,7 @@ describe("Adjustment account dropdown", () => {
     fireEvent.click(input("pay-adj-account"));
     fireEvent.click(await screen.findByText("10000001 - Staff Advances"));
     fireEvent.click(screen.getByText("Save adjustment"));
-    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Advance", type: "ded", amount: 100, taxable: true, account: "cash" }));
+    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Advance", type: "ded", amount: 100, taxable: true, account: "cash", accountKey: null }));
   });
 
   it("keeps a stored account that is no longer eligible selected, and sends it unchanged", async () => {
@@ -142,7 +142,7 @@ describe("Adjustment account dropdown", () => {
     fireEvent.click(screen.getByText("Edit"));
     expect(input("pay-adj-account").value).toBe("4 - Old (inactive)");
     fireEvent.click(screen.getByText("Save adjustment"));
-    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Penalty", type: "ded", amount: 100, taxable: true, account: "old" }));
+    await waitFor(() => expect(hr.call).toHaveBeenCalledWith("PATCH", "adjustments/a1", { label: "Penalty", type: "ded", amount: 100, taxable: true, account: "old", accountKey: null }));
   });
 });
 
@@ -165,5 +165,113 @@ describe("ERP link journal preview", () => {
     const cells = async (name: string) => (await screen.findByText(name)).closest("tr")!.querySelectorAll("td");
     expect((await cells("10000001 - Staff Advances"))[1].textContent).toBe("");
     expect((await cells("50000002 - Labour Wages"))[1].textContent).toBe("Payroll costs");
+  });
+});
+
+describe("Payroll accounts of the mapping", () => {
+  const TAX = { id: "tax", code: "31000016", name: "Payroll Taxes payable", type: "liability", isActive: true };
+  const category = (name: string) => ({ id: name, name, isActive: true });
+  const rowFor = (key: string, label: string, account: object, extra: object = {}) => ({ ...mapped(key), label, account, ...extra });
+  const rows = [
+    rowFor("sal", "Basic salaries", GA, { category: category("Salaries and wages") }),
+    rowFor("allow", "Allowances", GA, { category: category("Allowances") }),
+    rowFor("taxPay", "Income tax payable", TAX, { kind: "liability", category: category("Never shown") }),
+    rowFor("ot", "Overtime", LABOUR, { accountError: "not usable" }),
+    rowFor("site", "Site allowances", { id: "gone", missing: true }),
+    { ...mapped("reimb"), account: null },
+  ];
+  const withMapping = (over: object = {}) =>
+    hr.request.mockResolvedValue({ data: { ...mapping, mapping: rows, options: { ...mapping.options, adjustmentAccounts: [...chart, { ...TAX, nameAr: "ضرائب مستحقة", error: null }] }, ...over } });
+  const adjustment = (over: object = {}) => ({ _id: "a1", empId: "e1", label: "Bonus", type: "add", amount: 100, taxable: true, account: "ga", accountKey: "allow", ...over });
+  const ready = async (list: React.ComponentProps<typeof PayAdjustments>["list"] = []) => {
+    show(<PayAdjustments empId="e1" list={list} />);
+    await waitFor(() => expect(input("pay-adj-account").disabled).toBe(false));
+  };
+  const choose = async (text: string) => {
+    fireEvent.click(input("pay-adj-account"));
+    fireEvent.click(await screen.findByText(text));
+  };
+  const payrollGroup = () => screen.queryByText("Payroll accounts")?.parentElement;
+  const sent = async (button: string, body: object) => {
+    fireEvent.click(screen.getByText(button));
+    await waitFor(() => expect(hr.call.mock.calls.slice(-1)[0]?.[2]).toMatchObject(body));
+  };
+
+  it("lists every usable mapping row first, several on the same account", async () => {
+    withMapping();
+    await ready();
+    fireEvent.click(input("pay-adj-account"));
+    await screen.findByText("Payroll accounts");
+    expect(within(payrollGroup()!).getAllByRole("option", { hidden: true }).map((o) => o.textContent)).toEqual([
+      "Basic salaries: 40000003 - G&A Expenses",
+      "Allowances: 40000003 - G&A Expenses",
+      "Income tax payable: 31000016 - Payroll Taxes payable",
+    ]);
+  });
+
+  it("is not shown while the mapping is the old text one", async () => {
+    withMapping({ legacy: true });
+    await ready();
+    fireEvent.click(input("pay-adj-account"));
+    await screen.findByText("50000002 - Labour Wages");
+    expect(payrollGroup()).toBeUndefined();
+  });
+
+  it("is searched by classification and by the account's other name", async () => {
+    withMapping();
+    await ready();
+    fireEvent.click(input("pay-adj-account"));
+    await screen.findByText("Payroll accounts");
+    for (const q of ["income tax pay", "ضرائب"]) {
+      fireEvent.change(input("pay-adj-account"), { target: { value: q } });
+      expect(within(payrollGroup()!).getAllByRole("option", { hidden: true })).toHaveLength(1);
+    }
+  });
+
+  it("sends the account and its classification with a new adjustment", async () => {
+    withMapping();
+    await ready();
+    await choose("Income tax payable: 31000016 - Payroll Taxes payable");
+    await sent("Add adjustment", { account: "tax", accountKey: "taxPay" });
+  });
+
+  it("keeps the pair on edit, changes it, and goes back to the default", async () => {
+    withMapping();
+    await ready([adjustment()]);
+    expect(screen.getByTestId("pay-adj-a1").textContent).toContain("40000003 - G&A Expenses (Allowances)");
+    const edit = () => fireEvent.click(screen.getByText("Edit"));
+    edit();
+    expect(input("pay-adj-account").value).toBe("Allowances: 40000003 - G&A Expenses");
+    await sent("Save adjustment", { account: "ga", accountKey: "allow" });
+    edit();
+    await choose("Basic salaries: 40000003 - G&A Expenses");
+    await sent("Save adjustment", { account: "ga", accountKey: "sal" });
+    edit();
+    await choose("40000003 - G&A Expenses (default)");
+    await sent("Save adjustment", { account: "", accountKey: null });
+  });
+
+  it("keeps a stored pair that left the mapping selected, and sends it unchanged", async () => {
+    withMapping();
+    await ready([adjustment({ account: "lab", accountKey: "ot" })]);
+    fireEvent.click(screen.getByText("Edit"));
+    expect(input("pay-adj-account").value).toBe("50000002 - Labour Wages (Overtime)");
+    await sent("Save adjustment", { account: "lab", accountKey: "ot" });
+  });
+
+  it("splits one account by classification in the journal preview, each with its own category", async () => {
+    withMapping();
+    const adjAccounts = [
+      { account: "ga", accountKey: "sal", type: "add", amount: 30 },
+      { account: "ga", accountKey: "allow", type: "add", amount: 20 },
+      { account: "tax", accountKey: "taxPay", type: "add", amount: 10 },
+    ];
+    hr.state = stateOf({ role: "finance" }, "approved", [row({ addTx: 60, net: 1060, adjAccounts })]);
+    show(<Erp />);
+    const cells = async (label: string) => (await screen.findByText(`Manual payroll adjustments (additions), chosen account: ${label}`)).closest("tr")!.querySelectorAll("td");
+    const text = async (label: string) => [...(await cells(label))].map((c) => c.textContent).filter((_, i) => i !== 2);
+    expect(await text("Basic salaries")).toEqual(["40000003 - G&A Expenses", "Salaries and wages", "30", ""]);
+    expect(await text("Allowances")).toEqual(["40000003 - G&A Expenses", "Allowances", "20", ""]);
+    expect(await text("Income tax payable")).toEqual(["31000016 - Payroll Taxes payable", "", "10", ""]);
   });
 });
